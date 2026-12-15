@@ -1849,6 +1849,8 @@ class PipelineOptions:
     approximate_substitution: bool = False
     scan_terrain_vectors: bool = True
     pol_polygons: bool = False
+    ground_bake: bool = True          # fork: bake blended MSFS ground layers (ground_bake.py)
+    ground_bake_res: float = 0.15     # metres per pixel
     prompt_replacements: bool = False
     # apt.dat built from the package's own airport record: runways drawn as
     # transparent hard surface under the converted MSFS pavement
@@ -3005,6 +3007,20 @@ def _run_pipeline(opts, hooks):
         # draped_merge.py for what it does and doesn't cover.
         polygons_dir = obj_dir.parent / "polygons"
         tile_polygons = {}
+        # Ground bake (shizumaat fork): blended MSFS ground layers -> baked
+        # draped photo tiles per DSF tile; paint OBJs split at tile edges.
+        baked_polygons = {}
+        if dsf_tiles and opts.ground_bake:
+            try:
+                import ground_bake
+                baked_polygons = ground_bake.run(
+                    model_files, all_placements, _resolve_original_stem, converted_stems_map, dsf_tiles,
+                    obj_dir, tex_dir, [pkg] + ([Path(msfs_install_root)] if msfs_install_root else []),
+                    polygons_dir, temp_dir / "ground_bake", res=opts.ground_bake_res, log=hooks.log)
+            except Exception as e:
+                import traceback
+                hooks.log(f"Ground bake failed ({e}); the converted ground layers are kept as they are.\n"
+                          + traceback.format_exc(), "warning")
         if dsf_tiles:
             objects_before = sum(len(objs) for objs in dsf_tiles.values())
             for (t_lat, t_lon), objects in dsf_tiles.items():
@@ -3019,6 +3035,9 @@ def _run_pipeline(opts, hooks):
                 hooks.log(f"Cross-object draped-layer merge: {objects_before} placed objects "
                          f"reduced to {objects_after} after merging same-texture draped layers "
                          f"within each tile.", "info")
+            for _k, _polys in baked_polygons.items():          # under every merged layer: first in the stream
+                tile_polygons[_k] = _polys + tile_polygons.get(_k, [])
+                dsf_tiles.setdefault(_k, [])
             if tile_polygons:
                 total_polys = sum(len(p) for p in tile_polygons.values())
                 hooks.log(f"Converted {total_polys} draped triangle(s) across {len(tile_polygons)} "

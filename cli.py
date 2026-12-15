@@ -28,6 +28,10 @@ def build_parser():
     p.add_argument("--approximate-substitution", action="store_true",
                    help="fuzzy-match missing objects' names to X-Plane library objects")
     p.add_argument("--no-terrain-vectors", action="store_true", help="skip the TerrainVectorDb scan")
+    p.add_argument("--no-ground-bake", action="store_true",
+                   help="keep blended MSFS ground layers as converted draped objects (no bake)")
+    p.add_argument("--ground-bake-res", type=float, default=0.15, metavar="M",
+                   help="ground bake resolution, metres per pixel (default 0.15)")
     p.add_argument("--pol-polygons", action="store_true",
                    help="write draped ground as .pol DSF polygons instead of draped .obj")
     p.add_argument("--native-runways", action="store_true",
@@ -81,6 +85,7 @@ def main(argv=None):
         approximate_substitution=a.approximate_substitution,
         scan_terrain_vectors=not a.no_terrain_vectors,
         pol_polygons=a.pol_polygons,
+        ground_bake=not a.no_ground_bake, ground_bake_res=a.ground_bake_res,
         prompt_replacements=False,
         runway_surface="native" if a.native_runways else "transparent",
         native_painted_lines=a.painted_lines,
