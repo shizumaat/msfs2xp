@@ -306,7 +306,14 @@ def _primitive_triangles(gltf, buffers, node_idx, world, joints_world, part_of, 
         j = mc.read_accessor(gltf, buffers, attrs["JOINTS_0"]).astype(np.int64)
         w = mc.read_accessor(gltf, buffers, attrs["WEIGHTS_0"], force_normalized=True).astype(np.float64)
         dominant = j[np.arange(len(j)), np.argmax(w, axis=1)]
-        mats = [joints_world[d][0] if 0 <= d < len(joints_world) else world for d in dominant]
+        # fork: linear blend of every weighted joint (a bellows hood spread over several bones was placed by its
+        # dominant bone alone and came out torn off the cab)
+        mats = []
+        for jj, ww in zip(j, w):
+            tot = sum(float(x) for x in ww if x > 0)
+            m = sum((float(x) / tot) * joints_world[d][0] for d, x in zip(jj, ww) if x > 0 and 0 <= d < len(joints_world)) \
+                if tot > 0 else 0
+            mats.append(m if isinstance(m, np.ndarray) else world)
         vparts = [joints_world[d][1] if 0 <= d < len(joints_world) else part_of.get(node_idx, -1)
                   for d in dominant]
     else:
@@ -728,11 +735,10 @@ def rows_for(instances, stands=(), xplane_look=False):
     for jw, r_lat, r_lon, tunnel, _cab, size in placed_rows:
         size, length = valid_size(size, jw.parked_length)
         cab_heading = (tunnel + jw.cab_offset) % 360.0
-        ccw = (tunnel - cab_heading) % 360.0          # the spec allows the cab 0-90 deg counter-clockwise of the tunnel
-        if ccw > 90.0:
-            cab_heading = tunnel if ccw > 225.0 else (tunnel - 90.0) % 360.0
-        # apt.dat 1200: lat lon tunnel_heading style size 0(unused) parked_length cab_heading
-        rows.append(f"1500 {r_lat:.8f} {r_lon:.8f} {tunnel:.1f} {jw.style % 4} {size} 0 "
+        # apt.dat 1500: lat lon rotunda_heading style size parked_tunnel_heading parked_length cab_heading, as Laminar's own
+        # rows write it (Global Airports KPHX: "1500 33.4352476 -112.0139227 299.6 2 0 299.6 16.51 204.9"). Field 7 is NOT
+        # unused: a 0 there parked every tunnel pointing north, some with their cabs inside the building.
+        rows.append(f"1500 {r_lat:.8f} {r_lon:.8f} {tunnel:.1f} {jw.style % 4} {size} {tunnel:.1f} "
                     f"{length:.2f} {cab_heading:.1f}")
         if not xplane_look:
             rows.append(f"1501 objects/{jw.obj_name}.obj")
