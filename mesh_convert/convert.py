@@ -2306,6 +2306,9 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
     _NEAR_GROUND_FLAT_FRACTION_THRESHOLD = 0.90
     file_flat_fraction, file_reference_height, file_max_radius, file_max_horizontal_radius, node_flatness_stats, material_flatness_stats, file_min_height = compute_file_flatness_and_reference(gltf, buffers, world_transforms)
     file_is_flat_only = file_flat_fraction >= flat_fraction_threshold and file_reference_height is not None
+    # fork: a flat file well above its own ground (a mezzanine slab, a roof plate) is not ground paint
+    if file_is_flat_only and abs(file_reference_height) > 2.0:
+        file_is_flat_only = False
 
     # TILTED rotates the WHOLE rigid object around its local origin to
     # match the terrain normal X-Plane samples at ITS SINGLE placement
@@ -2715,6 +2718,9 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                             and _mat_ref_height is not None
                             and file_min_height is not None
                             and abs(_mat_ref_height - file_min_height) <= _NEAR_GROUND_FLAT_TOLERANCE_M
+                            # fork: and near the model's own ground (y=0, where MSFS stands it): an upper-floor
+                            # interior whose lowest vertex is its own floor 4 m up must not be draped to the terrain
+                            and abs(_mat_ref_height) <= _NEAR_GROUND_FLAT_TOLERANCE_M
                         )
                         # This flag now feeds is_draped directly (see the
                         # pre-pass a bit further down in convert()) instead
@@ -2764,7 +2770,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                         # entry on compute_file_flatness_and_reference.
                         builder.is_decal = _decal_name_matched and (
                             _mat_ref_height is None or file_min_height is None
-                            or abs(_mat_ref_height - file_min_height) <= _NEAR_GROUND_FLAT_TOLERANCE_M
+                            or (abs(_mat_ref_height - file_min_height) <= _NEAR_GROUND_FLAT_TOLERANCE_M
+                                and abs(_mat_ref_height) <= _NEAR_GROUND_FLAT_TOLERANCE_M)   # fork: see above
                         )
                         # CONFIRMED REAL BUG this fixes: an elevation-
                         # disqualified decal (positive elevation evidence,
