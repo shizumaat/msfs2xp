@@ -17,6 +17,7 @@ with its visible pavement anonymized (write_apt_dat).
 """
 
 import math
+import os
 from pathlib import Path
 
 import cache_utils
@@ -51,6 +52,31 @@ def find_xplane_root(out_dir: Path):
     for parent in [out_dir] + list(out_dir.parents):
         if parent.name == "Custom Scenery":
             return parent.parent
+    return find_installed_xplane_root()
+
+
+def find_installed_xplane_root():
+    """The X-Plane install X-Plane itself registered (its installer writes
+    every install path, newest version first, to x-plane_install_12.txt /
+    _11.txt in the user's preferences folder). Used when the output folder
+    is a dev folder outside Custom Scenery, so the Global Airports block
+    (ATC flows, frequencies, beacon, boundary) is still found."""
+    home = Path.home()
+    prefs = [home / "Library" / "Preferences",                       # macOS
+             Path(os.environ.get("LOCALAPPDATA", "")) if os.environ.get("LOCALAPPDATA") else None,  # Windows
+             home / ".x-plane"]                                      # Linux
+    for ver in ("12", "11"):
+        for d in prefs:
+            if d is None:
+                continue
+            try:
+                lines = (d / f"x-plane_install_{ver}.txt").read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                root = Path(line.strip())
+                if line.strip() and (root / "Custom Scenery").is_dir():
+                    return root
     return None
 
 

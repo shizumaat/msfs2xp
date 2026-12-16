@@ -543,15 +543,60 @@ def _frequency_rows(layout, stock_block, ident):
 
 
 def _flow_rows(layout, stock_block):
-    """ATC runway-use flows from the stock block, kept only when every
-    runway they name exists in this airport (MSFS has no flows at all)."""
+    """ATC runway-use flows from the stock block (MSFS has no flows at all).
+    A flow (a 1000 row and the rule rows under it) is dropped when one of
+    its runway rules names a runway this airport doesn't have; the other
+    flows are kept."""
     rows = _stock_rows(stock_block, {"1000", "1001", "1002", "1003", "1004", "1100", "1101", "1110"})
-    names = {e.name for rw in layout.runways for e in (rw.primary, rw.secondary)}
+    names = {_norm_rwy(e.name) for rw in layout.runways for e in (rw.primary, rw.secondary)}
+    flows, cur = [], None
     for line in rows:
         parts = line.split()
-        if parts[0] in ("1100", "1101") and len(parts) > 1 and parts[1] not in names:
-            return []
-    return rows
+        if parts[0] == "1000" or cur is None:
+            cur = []
+            flows.append(cur)
+        cur.append(line)
+    out = []
+    for flow in flows:
+        rules = [ln.split() for ln in flow]
+        if any(r[0] == "1100" and len(r) > 1 and _norm_rwy(r[1]) not in names for r in rules):
+            continue
+        out += flow
+    return out
+
+
+def _norm_rwy(name):
+    """'08R' and '8R' name the same runway end."""
+    n = str(name or "").strip().upper()
+    digits = n.rstrip("LCRWSGUT")
+    return (digits.lstrip("0") or "0") + n[len(digits):]
+
+
+def _on_runway_centreline(xa, xb, runway_geo, lateral_m=3.0, max_angle_deg=3.0):
+    """Index of the runway whose centreline this edge lies on (both ends
+    within `lateral_m` of it, between its ends, and parallel to it), else None."""
+    ex, ey = xb[0] - xa[0], xb[1] - xa[1]
+    elen = math.hypot(ex, ey)
+    if elen < 1e-6:
+        return None
+    for ri, (_rw, p, q) in enumerate(runway_geo):
+        rx, ry = q[0] - p[0], q[1] - p[1]
+        rlen = math.hypot(rx, ry)
+        if rlen < 1e-6:
+            continue
+        ux, uy = rx / rlen, ry / rlen
+        if abs(ex * uy - ey * ux) / elen > math.sin(math.radians(max_angle_deg)):
+            continue
+        ok = True
+        for x, y in (xa, xb):
+            dx, dy = x - p[0], y - p[1]
+            along = dx * ux + dy * uy
+            if abs(dx * uy - dy * ux) > lateral_m or along < -1.0 or along > rlen + 1.0:
+                ok = False
+                break
+        if ok:
+            return ri
+    return None
 
 
 def _width_class_from_width(width_m):
@@ -612,7 +657,14 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
             rname = f"{runway_geo[ri][0].primary.name}/{runway_geo[ri][0].secondary.name}" if ri is not None else p.name
             edges.append((a, b, "runway", rname, ri))
         else:
-            edges.append((a, b, f"taxiway_{_width_class_from_width(p.width_m)}", p.name, None))
+            ri = _on_runway_centreline(xa, xb, runway_geo)
+            if ri is not None:
+                # MSFS often types the runway's own centreline path as a taxi
+                # path; X-Plane's ATC needs it as a runway edge.
+                rw = runway_geo[ri][0]
+                edges.append((a, b, "runway", f"{rw.primary.name}/{rw.secondary.name}", ri))
+            else:
+                edges.append((a, b, f"taxiway_{_width_class_from_width(p.width_m)}", p.name, None))
     if not edges and not truck:
         return []
 
