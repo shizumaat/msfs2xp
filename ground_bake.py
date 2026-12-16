@@ -323,9 +323,9 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
     for (E, N), mi, UV, C, T in placed:
         one = np.zeros((H, W, 4), np.float32)
         _raster(one, (E - e0) / res, (n1 - N) / res, mi, texs.get(mi['albedo']), UV, C, T)
-        cls[one[..., 3] > .5] = {'asphalt': 1, 'concrete': 2}.get(material_class(mi), 0)
+        cls[one[..., 3] > .5] = {'asphalt': 1, 'concrete': 2}.get(material_class(mi), 3)   # 3: open ground
         del one
-    cv = np.zeros((H, W, 4), np.float32); cv[..., 3] = cls > 0
+    cv = np.zeros((H, W, 4), np.float32); cv[..., 3] = (cls == 1) | (cls == 2)
     lum = np.where(cls == 2, 1.0, 0.0).astype(np.float32)
     log(f'Ground bake: pavement type read from the package ground ({W} x {H} px at {res:g} m).', 'info')
 
@@ -340,15 +340,16 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         for i in range(len(x)):                                   # even-odd point in polygon
             c = ((y[i] > gy) != (y[j] > gy)) & (gx < (x[j] - x[i]) * (gy - y[i]) / (y[j] - y[i] + 1e-12) + x[i])
             inside ^= c; j = i
-        a = cv[y0:y1, x0:x1, 3][inside]; l = lum[y0:y1, x0:x1][inside]
-        if a.size == 0 or (a > .5).mean() < .3: return None
-        return 2 if np.median(l[a > .5]) > .5 else 1
+        c = cls[y0:y1, x0:x1][inside]
+        if c.size == 0 or (c > 0).mean() < .3: return None     # not the package's mesh ground: the caller decides
+        if ((c == 1) | (c == 2)).mean() < .5 * (c > 0).mean(): return TRANSPARENT_SURFACE   # open ground (infields)
+        return 2 if (c == 2).sum() >= (c == 1).sum() else 1
 
     def pavement(exclude=()):
         """The package's own pavement mesh outline as X-Plane pavement: [(surface, outer ring, [holes])] in (lat, lon),
         concrete where the base material is light, asphalt where dark; exclude: [(lat, lon) rings] cut out (runways)."""
         import pave_trace
-        base = cls > 0
+        base = (cls == 1) | (cls == 2)
         for ring in exclude:
             base &= ~_ring_mask(ring)
         conc = pave_trace.box_blur(cls == 2, 2) > .5
@@ -381,6 +382,7 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
 
 
 CONCRETE_LUM = 0.33
+TRANSPARENT_SURFACE = 15
 
 
 # ------------------------------------------------- per-tile draped OBJs ---
