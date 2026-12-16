@@ -245,7 +245,7 @@ def _marking_code(flags):
     return 0
 
 
-def _runway_rows(layout, transparent, report):
+def _runway_rows(layout, transparent, report, markings=True):
     rows, lights = [], []
     for rw in layout.runways:
         if not (rw.length_m > 1.0 and rw.width_m > 0.0):
@@ -257,13 +257,13 @@ def _runway_rows(layout, transparent, report):
             report["water runways"] = report.get("water runways", 0) + 1
             continue
         surface = TRANSPARENT if transparent else _SURFACE.get(rw.surface, 1)
-        markings = 0 if transparent else _marking_code(rw.marking_flags)
+        mark = 0 if (transparent or not markings) else _marking_code(rw.marking_flags)
         shoulder = 0 if transparent or not (rw.marking_flags & (1 << 7)) else (2 if surface == 2 else 1)
         row = (f"100 {rw.width_m:.2f} {surface} {shoulder} 0.25 {1 if rw.centre_lights else 0} "
                f"{min(rw.edge_lights, 3)} 0")
         for end, pos in ((rw.primary, p), (rw.secondary, s)):
             row += (f" {end.name} {pos[0]:.8f} {pos[1]:.8f} {min(end.displaced_m, rw.length_m * 0.9):.2f} "
-                    f"{max(end.blast_pad_m, end.overrun_m):.2f} {markings} {_ALS.get(end.approach_system, 0)} "
+                    f"{max(end.blast_pad_m, end.overrun_m):.2f} {mark} {_ALS.get(end.approach_system, 0)} "
                     f"{1 if end.touchdown_lights else 0} {1 if end.reil else 0}")
         rows.append(row)
         report["runways"] = report.get("runways", 0) + 1
@@ -386,14 +386,17 @@ def _line_rows(layout, plane, painted_lines, report):
     return rows
 
 
-def _pavement_rows(layout, report):
+def _pavement_rows(layout, report, apron_surface=None):
     rows = []
     for poly in layout.aprons:
         verts, _ = _closed(list(poly.vertices))
         if len(verts) < 3:
             continue
         verts = _counter_clockwise(verts)
-        rows.append(f"110 {TRANSPARENT} 0.25 0.00 Apron")
+        surface = (apron_surface(verts) if apron_surface else None) or TRANSPARENT
+        rows.append(f"110 {surface} 0.25 0.00 Apron")
+        if surface != TRANSPARENT:
+            report["apron polygons, X-Plane surface"] = report.get("apron polygons, X-Plane surface", 0) + 1
         for lat, lon in verts[:-1]:
             rows.append(f"111 {lat:.8f} {lon:.8f}")
         rows.append(f"113 {verts[-1][0]:.8f} {verts[-1][1]:.8f}")
@@ -694,7 +697,7 @@ def _ramp_rows(layout, report):
 
 
 def build_native_airport(layout, stock_block=None, runway_surface="transparent", painted_lines=False,
-                         flatten=False, boundary_points=()):
+                         flatten=False, boundary_points=(), apron_surface=None):
     """apt.dat rows for one airport from its decoded MSFS layout. Returns
     (rows, report) where report counts what was written, by kind.
     flatten: level the terrain inside the airport boundary (a fallback;
@@ -706,9 +709,12 @@ def build_native_airport(layout, stock_block=None, runway_surface="transparent",
     rows, ident, kind = _header(layout, stock_block)
     boundary = _boundary_rows(layout, boundary_points)
     rows += _metadata(layout, stock_block, ident, flatten and bool(boundary))
-    runway_rows, light_objects = _runway_rows(layout, runway_surface != "native", report)
+    # fork: with apron_surface (the ground bake's overlay mode) runways get X-Plane's own surface too, without its
+    # markings: the package's painted markings are draped on top
+    runway_rows, light_objects = _runway_rows(layout, runway_surface != "native" and apron_surface is None, report,
+                                              markings=apron_surface is None)
     rows += runway_rows
-    rows += _pavement_rows(layout, report)
+    rows += _pavement_rows(layout, report, apron_surface)
     rows += _line_rows(layout, plane, painted_lines, report)
     rows += boundary
     rows += _point_rows(layout, stock_block, kind, report)

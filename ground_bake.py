@@ -123,6 +123,19 @@ def primitives(glb):
 def is_paint(mi): return bool(PAINT_RE.search(mi['name'] or '')) or mi['mode'] == 'MASK'
 
 
+# Overlay mode (default): X-Plane's own pavement (apt.dat, with its close-up detail, rain, puddles and snow) carries the base
+# look, so the materials that ARE the pavement are left out of the bake and only grime, stains, cracks, wear and roads are
+# draped on top. A base material: an opaque one (except roads), or one named/textured as the pavement itself.
+BASE_RE = re.compile(r'concrete ?(tile|base)|groundbase|asphalt ?detail|^asphalt( dark)?$|pmdetail2', re.I)
+ROAD_RE = re.compile(r'road', re.I)
+
+
+def is_base(mi):
+    if ROAD_RE.search(mi['name'] or '') or ROAD_RE.search(mi['albedo'] or ''):
+        return False
+    return mi['mode'] == 'OPAQUE' or bool(BASE_RE.search(mi['name'] or '')) or bool(BASE_RE.search(mi['albedo'] or ''))
+
+
 def ground_model(glb):
     """the model's primitives if it is a flat ground layer whose look depends on vertex colour, else None"""
     try:
@@ -223,7 +236,7 @@ def _to_tile(P, lat, lon, hdg, tile_lat, tile_lon, m_lat, m_lon):
     return (lon + rx / pm_lon - tile_lon) * m_lon, (lat - rz / pm_lat - tile_lat) * m_lat
 
 
-def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15, px=2048, log=print):
+def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15, px=2048, log=print, skip=None):
     """ground: {model stem: primitives}; placements: [(stem, lat, lon, hdg)].
     Writes textures and .pol files; returns {(tile_lat, tile_lon): [DSF polygon dicts]}"""
     tex_dir, polygons_dir = Path(tex_dir), Path(polygons_dir)
@@ -235,7 +248,7 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
         for (st, lat, lon, hdg) in placements:
             if st != stem: continue
             for mi, P, UV, C, T in ground[stem]:
-                if is_paint(mi): continue
+                if is_paint(mi) or (skip is not None and skip(mi)): continue
                 items.append((lat, lon, hdg, mi, P, UV, C, T))
     if not items: return out
     tiles = {}
@@ -282,6 +295,45 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
     return out
 
 
+def surface_classifier(ground, placements, tex_roots, scratch, res=2.0, log=print):
+    """A coarse top-down render of the ground's BASE materials; returns f(vertices [(lat, lon)]) -> X-Plane surface code
+    (2 concrete, 1 asphalt) for the pavement those vertices enclose, or None where the package draws no pavement."""
+    texs = _Tex(tex_roots, scratch); order = sorted(ground, key=lambda s: (int(m.group(1)) if (m := re.search(r'LAYER(\d+)', s, re.I)) else 0, s))
+    items = [(lat, lon, hdg, mi, P, UV, C, T) for stem in order for (st, lat, lon, hdg) in placements if st == stem
+             for mi, P, UV, C, T in ground[stem] if not is_paint(mi) and is_base(mi)]
+    if not items: return lambda verts: None
+    lat0 = sum(i[0] for i in items) / len(items); lon0 = sum(i[1] for i in items) / len(items)
+    m_lat, m_lon = geo_transform.metres_per_degree(lat0)
+    placed = [(_to_tile(P, lat, lon, hdg, lat0, lon0, m_lat, m_lon), mi, UV, C, T) for lat, lon, hdg, mi, P, UV, C, T in items]
+    e0 = min(p[0][0].min() for p in placed); e1 = max(p[0][0].max() for p in placed)
+    n0 = min(p[0][1].min() for p in placed); n1 = max(p[0][1].max() for p in placed)
+    W, H = int((e1 - e0) / res) + 2, int((n1 - n0) / res) + 2
+    cv = np.zeros((H, W, 4), np.float32)
+    for (E, N), mi, UV, C, T in placed:
+        _raster(cv, (E - e0) / res, (n1 - N) / res, mi, texs.get(mi['albedo']), UV, C, T)
+    lum = cv[..., :3] @ np.array([.2126, .7152, .0722], np.float32)
+    log(f'Ground bake: pavement type read from the package ground ({W} x {H} px at {res:g} m).', 'info')
+
+    def classify(verts):
+        if len(verts) < 3: return None
+        la = np.array([v[0] for v in verts]); lo = np.array([v[1] for v in verts])
+        x = ((lo - lon0) * m_lon - e0) / res; y = (n1 - (la - lat0) * m_lat) / res
+        x0, x1 = max(int(x.min()), 0), min(int(x.max()) + 1, W); y0, y1 = max(int(y.min()), 0), min(int(y.max()) + 1, H)
+        if x0 >= x1 or y0 >= y1: return None
+        gx, gy = np.meshgrid(np.arange(x0, x1) + .5, np.arange(y0, y1) + .5)
+        inside = np.zeros(gx.shape, bool); j = len(x) - 1
+        for i in range(len(x)):                                   # even-odd point in polygon
+            c = ((y[i] > gy) != (y[j] > gy)) & (gx < (x[j] - x[i]) * (gy - y[i]) / (y[j] - y[i] + 1e-12) + x[i])
+            inside ^= c; j = i
+        a = cv[y0:y1, x0:x1, 3][inside]; l = lum[y0:y1, x0:x1][inside]
+        if a.size == 0 or (a > .5).mean() < .3: return None
+        return 2 if np.median(l[a > .5]) > CONCRETE_LUM else 1
+    return classify
+
+
+CONCRETE_LUM = 0.33
+
+
 # ------------------------------------------------- per-tile draped OBJs ---
 def split_cross_tile(dsf_tiles, obj_dir, log=print):
     """Copy the part of every draped ground OBJ that reaches into another DSF tile into that tile, as its own OBJ anchored inside it."""
@@ -322,21 +374,24 @@ def split_cross_tile(dsf_tiles, obj_dir, log=print):
 
 # ------------------------------------------------------------ pipeline ---
 def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tiles, obj_dir, tex_dir, pkg_roots,
-        polygons_dir, scratch, res=0.15, log=print):
+        polygons_dir, scratch, res=0.15, log=print, mode='overlay'):
     """Bake the blended ground layers, drop their converted non-paint OBJs, split paint per tile.
-    Returns {(tile_lat, tile_lon): [polygons]} to add to the DSF."""
+    mode 'overlay': base pavement materials left out (X-Plane pavement under it), 'full': everything baked.
+    Returns ({(tile_lat, tile_lon): [polygons]} to add to the DSF, surface classifier or None)."""
     ground = {}
     for f in model_files:
         prims = ground_model(f)
         if prims: ground[Path(f).stem] = prims
     if not ground:
-        split_cross_tile(dsf_tiles, obj_dir, log); return {}
+        split_cross_tile(dsf_tiles, obj_dir, log); return {}, None
     log(f'Ground bake: {len(ground)} blended ground model(s): ' + ', '.join(sorted(ground)[:8]) + (' ...' if len(ground) > 8 else ''), 'info')
     pl = []
     for p in all_placements:
         st = resolve_stem(p)
         if st in ground: pl.append((st, p['lat'], p['lon'], p['hdg']))
-    polys = bake(ground, pl, pkg_roots, tex_dir, polygons_dir, scratch, res=res, log=log)
+    overlay = mode == 'overlay'
+    polys = bake(ground, pl, pkg_roots, tex_dir, polygons_dir, scratch, res=res, log=log, skip=is_base if overlay else None)
+    classify = surface_classifier(ground, pl, pkg_roots, scratch, log=log) if overlay else None
     # the baked materials' own converted OBJs come out of the DSF
     baked_tex = {Path(mi['albedo']).name.split('.')[0].lower() for g in ground.values() for mi, *_ in g
                  if not is_paint(mi) and mi['albedo']}
@@ -355,4 +410,4 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
         keep = [e for e in entries if e.get('name') not in drop]; n += len(entries) - len(keep); dsf_tiles[k] = keep
     log(f'Ground bake: {n} converted draped object(s) replaced by the bake.', 'info')
     split_cross_tile(dsf_tiles, obj_dir, log)
-    return polys
+    return polys, classify

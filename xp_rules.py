@@ -70,6 +70,46 @@ def _relit(refs, old, new):
         p.write_text('\n'.join(out) + '\n')
 
 
+BRIDGE_RE = re.compile(r'(?<!jet)bridge(?!beam)', re.I)
+DECK_NY, DECK_Y = 0.85, 1.0      # an upward face (normal y) at least this high above the object's base is a deck
+
+
+def _hard_decks(path):
+    """Bridges: their up-facing faces above ground become hard concrete (ATTR_hard), so aircraft and vehicles roll on
+    the deck instead of falling through to the terrain. Returns the number of deck triangles."""
+    L = path.read_text(errors='replace').splitlines()
+    if any(l.strip().startswith(('ATTR_draped', 'ATTR_hard')) for l in L): return 0
+    V, I, head, body = [], [], [], []
+    for l in L:
+        w = l.split()
+        if w[:1] == ['VT']: V.append([float(x) for x in w[1:9]])
+        elif w[:1] in (['IDX10'], ['IDX']): I += [int(x) for x in w[1:]]
+        elif w[:1] == ['POINT_COUNTS'] or not w: continue
+        elif not V: head.append(l)
+        else: body.append(l)
+    if not V: return 0
+    V = np.array(V); y0 = 0.0; NI, out, n = [], [], 0    # msfs2xp objects keep their origin on the ground
+    for l in body:
+        w = l.split()
+        if w[:1] != ['TRIS']: out.append(l); continue
+        st, cnt = int(w[1]), int(w[2]); T = np.array(I[st:st + cnt]).reshape(-1, 3)
+        ny = V[T, 4].mean(1); hy = V[T, 1].min(1) - y0
+        deck = (ny > DECK_NY) & (hy > DECK_Y)
+        for grp, hard in ((T[~deck], False), (T[deck], True)):
+            if not len(grp): continue
+            a = len(NI); NI += grp.reshape(-1).tolist()
+            if hard: out += ['ATTR_hard concrete', f'TRIS {a} {len(grp) * 3}', 'ATTR_no_hard']; n += len(grp)
+            else: out.append(f'TRIS {a} {len(grp) * 3}')
+    if not n: return 0
+    txt = '\n'.join(head) + f'\nPOINT_COUNTS {len(V)} 0 0 {len(NI)}\n\n'
+    txt += ''.join('VT %.4f %.4f %.4f %.4f %.4f %.4f %.6f %.6f\n' % tuple(v) for v in V) + '\n'
+    k10 = len(NI) - len(NI) % 10
+    txt += ''.join('IDX10 ' + ' '.join(map(str, NI[k:k + 10])) + '\n' for k in range(0, k10, 10))
+    txt += ''.join(f'IDX {NI[k]}\n' for k in range(k10, len(NI)))
+    path.write_text(txt + '\n' + '\n'.join(out) + '\n')
+    return n
+
+
 def apply(pack, log=lambda m, lvl='info': print(m)):
     pack = Path(pack); obj_dir, tex_dir = pack / 'objects', pack / 'textures'
     _write_glass_textures(tex_dir)
@@ -87,6 +127,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             glass += 1
         L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules')
         p.write_text('\n'.join(L) + '\n')
+    decks = sum(_hard_decks(p) for p in sorted(obj_dir.glob('*.obj')) if BRIDGE_RE.search(p.name))
     kept = dimmed = dropped = 0
     for name, refs in lit_used.items():
         if LAMP_RE.search(name) or name.endswith(SOFT_SUFFIX):
@@ -102,7 +143,8 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
             _relit(refs, name, None); dropped += 1
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun; '
-        f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped.', 'info')
+        f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
+        f'bridge decks: {decks} triangle(s) made hard.', 'info')
     return glass, kept, dimmed, dropped
 
 

@@ -1853,6 +1853,7 @@ class PipelineOptions:
     xp_rules: bool = True             # fork: kit glass + night rules on the output (xp_rules.py)
     ground_bake: bool = True          # fork: bake blended MSFS ground layers (ground_bake.py)
     ground_bake_res: float = 0.15     # metres per pixel
+    ground_mode: str = 'overlay'      # fork: 'overlay' = X-Plane pavement + baked grime; 'full' = everything baked
     prompt_replacements: bool = False
     # apt.dat built from the package's own airport record: runways drawn as
     # transparent hard surface under the converted MSFS pavement
@@ -3023,13 +3024,15 @@ def _run_pipeline(opts, hooks):
         # Ground bake (shizumaat fork): blended MSFS ground layers -> baked
         # draped photo tiles per DSF tile; paint OBJs split at tile edges.
         baked_polygons = {}
+        apron_surface = None
         if dsf_tiles and opts.ground_bake:
             try:
                 import ground_bake
-                baked_polygons = ground_bake.run(
+                baked_polygons, apron_surface = ground_bake.run(
                     model_files, all_placements, _resolve_original_stem, converted_stems_map, dsf_tiles,
                     obj_dir, tex_dir, [pkg] + ([Path(msfs_install_root)] if msfs_install_root else []),
-                    polygons_dir, temp_dir / "ground_bake", res=opts.ground_bake_res, log=hooks.log)
+                    polygons_dir, temp_dir / "ground_bake", res=opts.ground_bake_res, log=hooks.log,
+                    mode=opts.ground_mode)
             except Exception as e:
                 import traceback
                 hooks.log(f"Ground bake failed ({e}); the converted ground layers are kept as they are.\n"
@@ -3455,7 +3458,8 @@ def _run_pipeline(opts, hooks):
             rows, apt_report = apt_native.build_native_airport(
                 native_airport_layout, stock_block=matched_apt_block,
                 runway_surface=opts.runway_surface, painted_lines=opts.native_painted_lines,
-                flatten=opts.flatten_airport, boundary_points=airport_boundary_points)
+                flatten=opts.flatten_airport, boundary_points=airport_boundary_points,
+                apron_surface=apron_surface)
             if jetway_instances:
                 _stands = [sp for sp in native_airport_layout.parkings if apt_native.is_aircraft_stand(sp.kind)]
                 rows += jetway_rig.rows_for(jetway_instances, stands=_stands, xplane_look=opts.xplane_jetways)
