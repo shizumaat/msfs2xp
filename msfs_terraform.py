@@ -1,0 +1,275 @@
+"""MSFS terraforming -> XPTerrainBuilder.
+
+Decodes the TerrainVectorDb sections (BGL section 0x65) of an MSFS package: flatten polygons, terraform lines (ramps,
+with width, falloff and a height profile), terraform heightmaps, and the exclusion / vegetation / rocks / material
+polygons, all georeferenced. Writes them as GeoJSON and as an Ortho4XP / XPTerrainBuilder patch (.patch.osm).
+
+Format (reverse-engineered on Jetbeam KPHX, 2026-12-16):
+- subsection = 28-byte header (version, qmid, ...), a u32 count + that many TLV properties (16-byte type GUID, u32
+  length, value), then more TLV properties: a property pool. Records reference pool entries by offset from byte 32.
+- record: u32 1, u32 kind (2 line, 3 polygon), u16 n, n u32 property refs, u32 point count, u8 ?, u8 2, u8 bits,
+  the points LSB-first bit-packed (bits per coordinate, x then y), then heights: one float (polygon) or one per point
+  (line), metres above MSL.
+- point coordinates: units of 1/2^23 of the subsection's QMID cell; the cell grid is 120/512 deg of longitude by
+  180/1024 deg of latitude, u = even bits and v = odd bits of the QMID below its top bit, v counted from the north.
+  lon = -180 + (u + x/2^23) * 120/512, lat = 90 - (v + 1 - y/2^23) * 180/1024.
+- property names from the MSFS SDK Scenery XML Properties page; a terraform line's heightmap (b7dcea33) is u16 w, u16 h,
+  f32 lo, f32 hi, then w*h int16, z = lo + v/32767 * (hi - lo), ellipsoid heights (MSL = z - geoid undulation).
+"""
+import json
+import math
+import re
+import struct
+import uuid
+from pathlib import Path
+
+import numpy as np
+
+import bgl_extractor as B
+
+NAMES = {
+    'ce85242f': 'Version', '359c73e8': 'UniqueGUID', '1b6a15bb': 'Texture', '5548fdb5': 'FlattenFalloff',
+    '065e9d4d': 'FlattenMode', '5c1a2387': 'ExcludeDetectedBuildings', 'f3c2635d': 'ExcludeOSMBuildings',
+    'f78a3074': 'ExcludeMSBuildings', '18b58cbf': 'ExcludeTIN', '4cacc252': 'ExclusionFlags', '4c252581': 'BuildingOnTIN',
+    '69a63edd': 'ForceDetectedBuilding', 'e5fa1b20': 'BiomeName', '0a685eb0': 'LandClassRemap', '6a043f59': 'AirportFlag',
+    '41eff715': 'VegetationScale', 'e82abe17': 'VegetationDensity', '63040596': 'VegetationFalloff',
+    'cd28efd0': 'MaterialGUID', '58d2d4ff': 'MaterialTiling', 'c17ebbde': 'MaterialFalloff', 'a27e9c0f': 'MaterialRotation',
+    '591218a9': 'MaterialOpacity', 'b140b3cc': 'MaterialColoration', 'f0de1339': 'MaterialStretchUV',
+    'b3915523': 'MaterialUOffset', '970da755': 'MaterialVOffset', '9e2b4c3e': 'Layer', '684afc09': 'IsWater',
+    '3f8514f8': 'WaterType', '972b7bac': 'IsWaterExclusion', '86a147e9': 'AirportSize', 'f8a7b13f': 'IsAirportInternational',
+    '390e5e85': 'SubjectPhotoGUID', '4d2a51d4': 'PreciseTerraforming', 'f60dbbc7': 'AffectRocks', 'f104723a': 'ExcludeRocks',
+    'd5f9fe69': 'RocksScale', 'dc8f839b': 'RocksDensity', 'dd4b2a9e': 'RocksFallOff', 'f0b11821': 'GeomeName',
+    '1a383a76': 'UseOldFalloff', '10ac14e9': 'ExcludeSecondaryHeightmap', '9460843d': 'ForceElevation',
+    '302ac02a': 'LineProfile', '99312e49': 'LineWidth', 'b7dcea33': 'Heightmap',
+}
+CELL_W, CELL_H = 120 / 512, 180 / 1024
+
+
+def _qmid_uv(q):
+    hb = q.bit_length() - 1; body = q & ((1 << hb) - 1); u = v = 0
+    for i in range(hb):
+        if i % 2 == 0: u |= ((body >> i) & 1) << (i // 2)
+        else: v |= ((body >> i) & 1) << (i // 2)
+    return u, v
+
+
+def _unpack(data, nb, count):
+    x = int.from_bytes(data, 'little'); m = (1 << nb) - 1
+    return [(x >> (i * nb)) & m for i in range(count)]
+
+
+def _value(name, v):
+    if name in ('LineProfile', 'Heightmap'): return v
+    if len(v) == 4:
+        f = struct.unpack('<f', v)[0]; i = struct.unpack('<I', v)[0]
+        return round(f, 4) if 1e-6 < abs(f) < 1e7 else i
+    if len(v) == 1: return v[0]
+    if len(v) == 16: return str(uuid.UUID(bytes_le=v))
+    try: return v.decode('ascii').rstrip('\0')
+    except Exception: return v.hex()
+
+
+def decode(bgl_path):
+    """[{kind: 'polygon'|'line', props: {name: value}, heights: [m MSL], points: [(lat, lon)]}]"""
+    d = Path(bgl_path).read_bytes(); out = []
+    for s in B.parse_bgl(d):
+        if s.type_name != 'TerrainVectorDb': continue
+        for ss in s.subsections:
+            b = d[ss.data_offset:ss.data_offset + ss.data_size]; u, v = _qmid_uv(ss.qmid1)
+            props, pos = {}, 32
+            while pos + 20 <= len(b):
+                L = struct.unpack_from('<I', b, pos + 16)[0]
+                if L > 4_000_000 or pos + 20 + L > len(b): break
+                gid = str(uuid.UUID(bytes_le=b[pos:pos + 16]))[:8]; name = NAMES.get(gid, gid)
+                props[pos - 32] = (name, _value(name, b[pos + 20:pos + 20 + L])); pos += 20 + L
+            for m in re.finditer(rb'\x01\x00\x00\x00([\x02\x03])\x00\x00\x00(.)\x00', b, re.S):
+                kind, n, p = m.group(1)[0], m.group(2)[0], m.end()
+                if not 0 < n < 64 or p + 4 * n + 7 > len(b): continue
+                refs = struct.unpack_from(f'<{n}I', b, p); p += 4 * n
+                if not all(r in props for r in refs): continue
+                npt = struct.unpack_from('<I', b, p)[0]; two, nb = b[p + 5], b[p + 6]
+                if not (2 <= npt < 100000 and two == 2 and 8 <= nb <= 32): continue
+                p += 7; L = (npt * 2 * nb + 7) // 8
+                P = np.array(_unpack(b[p:p + L], nb, 2 * npt), float).reshape(npt, 2); p += L
+                nh = npt if kind == 2 else 1
+                if p + 4 * nh > len(b): continue
+                hts = list(struct.unpack_from(f'<{nh}f', b, p))
+                lon = -180 + (u + P[:, 0] / 2 ** 23) * CELL_W; lat = 90 - (v + 1 - P[:, 1] / 2 ** 23) * CELL_H
+                out.append(dict(kind='line' if kind == 2 else 'polygon', props=dict(props[r] for r in refs),
+                                heights=hts, points=list(zip(lat.tolist(), lon.tolist()))))
+    return out
+
+
+def decode_package(pkg_dir):
+    feats = []
+    for f in sorted(Path(pkg_dir).rglob('*')):
+        if f.suffix.lower() == '.bgl':
+            try:
+                feats += decode(f)
+            except Exception:
+                pass
+    return feats
+
+
+def classify(f):
+    p = f['props']
+    if f['kind'] == 'line' and ('LineWidth' in p or 'Heightmap' in p): return 'terraform_line'
+    if f['kind'] == 'polygon' and (p.get('FlattenMode') or p.get('ForceElevation')): return 'flatten'
+    if 'MaterialGUID' in p: return 'material'
+    if any(k.startswith('Exclude') or k == 'ExclusionFlags' for k in p): return 'exclusion'
+    if 'AffectRocks' in p: return 'rocks'
+    if 'VegetationScale' in p or 'VegetationDensity' in p: return 'vegetation'
+    return 'other'
+
+
+def _profile(raw):
+    """LineProfile: 16-byte entries (height m MSL, t 0..1, nan, nan)"""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) < 16: return None
+    pts = [struct.unpack_from('<ff', raw, k) for k in range(0, len(raw) - 15, 16)]
+    return sorted((t, h) for h, t in pts if not math.isnan(h) and not math.isnan(t))
+
+
+def heightmap(raw):
+    w, h = struct.unpack_from('<HH', raw, 0); lo, hi = struct.unpack_from('<ff', raw, 4)
+    z = np.frombuffer(raw[12:12 + 2 * w * h], '<i2').reshape(h, w).astype(float) / 32767.0
+    return lo + z * (hi - lo)
+
+
+def geoid_undulation(feats):
+    """N (ellipsoid - MSL) from the package itself: a heightmap line's own height (MSL) against its lowest sample."""
+    ns = []
+    for f in feats:
+        raw = f['props'].get('Heightmap')
+        if isinstance(raw, (bytes, bytearray)):
+            ns.append(heightmap(raw).min() - min(f['heights']))
+    return float(np.median(ns)) if ns else None
+
+
+# ------------------------------------------------------------------ geometry
+def _enu(lat0, lon0):
+    ml = 111132.954 - 559.822 * math.cos(2 * math.radians(lat0)); mo = 111412.84 * math.cos(math.radians(lat0))
+    fwd = lambda la, lo: ((lo - lon0) * mo, (la - lat0) * ml)
+    inv = lambda x, y: (lat0 + y / ml, lon0 + x / mo)
+    return fwd, inv
+
+
+def _offset_ring(xy, d):
+    """outward offset of a closed ring (no repeated end) by d metres, miter capped"""
+    xy = np.asarray(xy, float); n = len(xy)
+    area = 0.5 * np.sum(xy[:, 0] * np.roll(xy[:, 1], -1) - np.roll(xy[:, 0], -1) * xy[:, 1])
+    s = 1.0 if area > 0 else -1.0; out = []
+    for i in range(n):
+        a, b, c = xy[i - 1], xy[i], xy[(i + 1) % n]
+        e1 = (b - a) / max(np.linalg.norm(b - a), 1e-9); e2 = (c - b) / max(np.linalg.norm(c - b), 1e-9)
+        n1 = s * np.array([e1[1], -e1[0]]); n2 = s * np.array([e2[1], -e2[0]])
+        m = n1 + n2; m /= max(np.linalg.norm(m), 1e-9)
+        k = min(1.0 / max(np.dot(m, n1), 0.3), 3.0)
+        out.append(b + m * d * k)
+    return np.array(out)
+
+
+def features_to_rings(feats, N=None):
+    """[(ring [(lat, lon, alt_abs or None)], tags)] in layer order: falloff rings carry None (the DEM)"""
+    if N is None: N = geoid_undulation(feats) or 0.0
+    rings = []
+    order = sorted(range(len(feats)), key=lambda i: (feats[i]['props'].get('Layer', 0) if isinstance(feats[i]['props'].get('Layer', 0), (int, float)) else 0, i))
+    for i in order:
+        f = feats[i]; c = classify(f); p = f['props']
+        if c not in ('flatten', 'terraform_line'): continue
+        pts = f['points']; lat0, lon0 = pts[0]; fwd, inv = _enu(lat0, lon0)
+        fall = float(p.get('FlattenFalloff', 0) or 0)
+        tags = {'role': f'msfs_{c}', 'msfs_layer': str(p.get('Layer', 0)), 'msfs_falloff': f'{fall:g}'}
+        if c == 'flatten':
+            xy = np.array([fwd(a, o) for a, o in pts])
+            if np.allclose(xy[0], xy[-1]): xy = xy[:-1]
+            if len(xy) < 3: continue
+            h = f['heights'][0]
+            rings.append(([(*inv(*q), h) for q in xy], dict(tags, cst_alt_abs=f'{h:.2f}')))
+            if fall > 0.5:
+                rings.append(([(*inv(*q), None) for q in _offset_ring(xy, fall)], dict(tags, role='msfs_falloff')))
+            continue
+        # terraform line: a ribbon of the line's width; heights from the heightmap, the profile or the points
+        xy = np.array([fwd(a, o) for a, o in pts]); W = float(p.get('LineWidth', 10) or 10)
+        seg = np.linalg.norm(np.diff(xy, axis=0), axis=1); s = np.concatenate([[0], np.cumsum(seg)]); Ltot = s[-1]
+        if Ltot < 0.5: continue
+        hm = p.get('Heightmap'); prof = _profile(p.get('LineProfile'))
+        nsamp = max(2, min(200, int(Ltot / 4) + 2))
+        ss_ = np.linspace(0, Ltot, nsamp)
+        C = np.column_stack([np.interp(ss_, s, xy[:, 0]), np.interp(ss_, s, xy[:, 1])])
+        T = np.gradient(C, axis=0); T /= np.maximum(np.linalg.norm(T, axis=1, keepdims=True), 1e-9)
+        Nrm = np.column_stack([-T[:, 1], T[:, 0]])
+        if isinstance(hm, (bytes, bytearray)):
+            Z = heightmap(hm) - N; nh, nw = Z.shape         # rows along the line, columns across (left to right)
+            for j in range(nw - 1):
+                ring = []
+                for col, rows in ((j, range(nh)), (j + 1, range(nh - 1, -1, -1))):
+                    off = W * (col / (nw - 1) - 0.5)
+                    for r in rows:
+                        t = r / (nh - 1); q = np.array([np.interp(t * Ltot, s, xy[:, 0]), np.interp(t * Ltot, s, xy[:, 1])])
+                        k = min(int(t * (nsamp - 1)), nsamp - 1)
+                        ring.append((*inv(*(q + Nrm[k] * off)), float(Z[r, col])))
+                rings.append((ring, dict(tags, role='msfs_heightmap')))
+            outline = [C[k] + Nrm[k] * W / 2 for k in range(nsamp)] + [C[k] - Nrm[k] * W / 2 for k in range(nsamp - 1, -1, -1)]
+        else:
+            if prof:
+                tt = [t for t, _ in prof]; hh = [h for _, h in prof]
+                Hs = np.interp(ss_ / Ltot, tt, hh)
+            else:
+                Hs = np.interp(ss_, s, f['heights'])
+            left = [C[k] + Nrm[k] * W / 2 for k in range(nsamp)]; right = [C[k] - Nrm[k] * W / 2 for k in range(nsamp)]
+            ring = [(*inv(*q), float(Hs[k])) for k, q in enumerate(left)] + \
+                   [(*inv(*q), float(Hs[k])) for k, q in reversed(list(enumerate(right)))]
+            rings.append((ring, tags))
+            outline = left + right[::-1]
+        if fall > 0.5:
+            rings.append(([(*inv(*q), None) for q in _offset_ring(np.array(outline), fall)], dict(tags, role='msfs_falloff')))
+    return rings
+
+
+def write_patch_osm(rings, path, icao=''):
+    lines = ["<?xml version='1.0' encoding='UTF-8'?>",
+             f"<osm version='0.6' upload='false' generator='msfs2xp msfs_terraform' o4_icao='{icao}'>"]
+    ways = []; nid = -1
+    for ring, tags in rings:
+        ids = []
+        for la, lo, h in ring:
+            lines.append(f"  <node id='{nid}' visible='true' lat='{la:.9f}' lon='{lo:.9f}'>" +
+                         (f"<tag k='alt_abs' v='{h:.2f}' />" if h is not None else "") + "</node>")
+            ids.append(nid); nid -= 1
+        ways.append((ids + [ids[0]], {k: v for k, v in tags.items() if k != 'cst_alt_abs'} if True else tags))
+    wid = -1_000_000
+    for ids, tags in ways:
+        lines.append(f"  <way id='{wid}' visible='true'>")
+        lines += [f"    <nd ref='{i}' />" for i in ids]
+        if tags.get('role') == 'msfs_falloff': tags = dict(tags, var_alt_rel='0')
+        lines += [f"    <tag k='{k}' v='{v}' />" for k, v in tags.items()]
+        lines.append("  </way>"); wid -= 1
+    lines.append("</osm>")
+    Path(path).write_text('\n'.join(lines))
+
+
+def write_geojson(feats, path, N=None):
+    fs = []
+    for f in feats:
+        c = classify(f); pts = [[lo, la] for la, lo in f['points']]
+        geom = {'type': 'LineString', 'coordinates': pts} if f['kind'] == 'line' else \
+               {'type': 'Polygon', 'coordinates': [pts if pts[0] == pts[-1] else pts + [pts[0]]]}
+        props = {k: (v if not isinstance(v, (bytes, bytearray)) else f'<{len(v)} bytes>') for k, v in f['props'].items()}
+        fs.append({'type': 'Feature', 'geometry': geom,
+                   'properties': dict(props, msfs_class=c, heights_msl=[round(h, 3) for h in f['heights']])})
+    Path(path).write_text(json.dumps({'type': 'FeatureCollection', 'geoid_undulation_m': N, 'features': fs}))
+
+
+if __name__ == '__main__':
+    import argparse
+    from collections import Counter
+    a = argparse.ArgumentParser(description='MSFS terraforming -> GeoJSON and XPTerrainBuilder patch')
+    a.add_argument('package'); a.add_argument('out_dir'); a.add_argument('--icao', default='')
+    x = a.parse_args()
+    feats = decode_package(x.package); N = geoid_undulation(feats)
+    print(len(feats), 'features', Counter(classify(f) for f in feats), 'geoid undulation', N)
+    out = Path(x.out_dir); out.mkdir(parents=True, exist_ok=True)
+    write_geojson(feats, out / f'{x.icao or "airport"}_msfs_terrain.geojson', N)
+    rings = features_to_rings(feats, N)
+    write_patch_osm(rings, out / f'{x.icao or "airport"}_msfs.patch.osm', x.icao)
+    print(len(rings), 'patch rings written to', out)
