@@ -2246,10 +2246,10 @@ def _run_pipeline(opts, hooks):
         hooks.log(f"\n--- 3. Converting {total_models} 3D Meshes (Multi-process) ---")
         offsets = {}
         converted_stems_map = {}
+        completed_models = 0   # fork: also defined for a package with no 3D models
+        failed_models = 0
 
         if total_models > 0:
-            completed_models = 0
-            failed_models = 0
 
             # extract_image's own texture search list (mesh_convert/
             # convert.py): the source package root FIRST (a texture can
