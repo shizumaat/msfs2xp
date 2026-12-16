@@ -103,14 +103,15 @@ def rings(mask):
 
 
 def simplify(ring, tol):
-    """Douglas-Peucker on a closed ring."""
+    """Douglas-Peucker on a closed ring; tol: one tolerance, or one per ring point."""
     pts = np.asarray(ring, np.float64)
     if len(pts) < 5:
         return ring
+    tol = np.broadcast_to(np.asarray(tol, np.float64), (len(pts),))
     # split at the point farthest from the first
     far = int(np.argmax(((pts - pts[0]) ** 2).sum(1)))
-    a = _dp(pts[:far + 1], tol)
-    b = _dp(np.vstack([pts[far:], pts[:1]]), tol)
+    a = _dp(pts[:far + 1], tol[:far + 1])
+    b = _dp(np.vstack([pts[far:], pts[:1]]), np.concatenate([tol[far:], tol[:1]]))
     return [tuple(p) for p in np.vstack([a[:-1], b[:-1]])]
 
 
@@ -130,8 +131,8 @@ def _dp(pts, tol):
             d = np.hypot(*(seg - a).T)
         else:
             d = np.abs(ab[0] * (seg[:, 1] - a[1]) - ab[1] * (seg[:, 0] - a[0])) / L
-        k = int(np.argmax(d))
-        if d[k] > tol:
+        k = int(np.argmax(d - tol[i + 1:j]))
+        if d[k] > tol[i + 1 + k]:
             keep[i + 1 + k] = True
             stack += [(i, i + 1 + k), (i + 1 + k, j)]
     return pts[keep]
@@ -227,7 +228,7 @@ def boundary_edges(X, Y, T):
     return np.c_[X[e[:, 0]], Y[e[:, 0]], X[e[:, 1]], Y[e[:, 1]]]
 
 
-def snap(ring, index, max_d=1.6):
+def snap(ring, index, max_d=1.6, flags=False):
     """Move a traced ring onto the mesh edges it follows: each step's edge midpoint is projected onto the nearest mesh
     edge within max_d px; where two neighbours land on different edges that meet, the mesh corner goes between them.
     Points with no edge nearby (an outline the texture's alpha cuts) keep their midpoint."""
@@ -236,20 +237,24 @@ def snap(ring, index, max_d=1.6):
         return ring
     mid = (p + np.roll(p, -1, 0)) / 2
     hits = [index.nearest(m, max_d) for m in mid]
-    out = []
+    out, on = [], []
     for i, h in enumerate(hits):
-        out.append(tuple(h[1]) if h else tuple(mid[i]))
+        out.append(tuple(h[1]) if h else tuple(mid[i])); on.append(bool(h))
         h2 = hits[(i + 1) % len(hits)]
         if h and h2 and h[0] != h2[0]:
             s1, s2 = index.s[h[0]], index.s[h2[0]]
             ends1 = (s1[:2], s1[2:]); ends2 = (s2[:2], s2[2:])
             best = min(((np.hypot(*(u - v)), u) for u in ends1 for v in ends2), key=lambda z: z[0])
             if best[0] < 1e-3 and np.hypot(*(best[1] - h[1])) < 3 * max_d:
-                out.append(tuple(best[1]))
-    return out
+                out.append(tuple(best[1])); on.append(True)
+    return (out, on) if flags else out
 
 
-def polygons_snapped(mask, index, tol=0.3, max_d=1.6):
-    """polygons(), with every ring snapped onto the mesh's own edges before simplifying."""
-    rs = [simplify(snap(r, index, max_d), tol) for r in rings(mask)]
+def polygons_snapped(mask, index, tol=0.3, max_d=1.6, loose=1.25):
+    """polygons(), with every ring snapped onto the mesh's own edges before simplifying. Stretches with no mesh edge
+    nearby are still raster steps: they simplify at `loose` px (CYXY: 490 of 946 vertices were 1 m steps at tol)."""
+    rs = []
+    for r in rings(mask):
+        pts, on = snap(r, index, max_d, flags=True)
+        rs.append(simplify(pts, np.where(on, tol, max(loose, tol))))
     return _nest(rs)

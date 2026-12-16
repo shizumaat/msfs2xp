@@ -47,8 +47,9 @@ class SnapTest(unittest.TestCase):
 
     def test_no_mesh_edge_nearby_keeps_the_trace(self):
         idx = pave_trace.EdgeIndex(np.array([[500, 500, 600, 500]]))
-        (outer, _), = pave_trace.polygons_snapped(_mask(self.c), idx, tol=0.6, max_d=1.6)
+        (outer, _), = pave_trace.polygons_snapped(_mask(self.c), idx, tol=0.3, max_d=1.6)
         self.assertLess(self._dist_to_outline(outer).max(), 1.5)
+        self.assertLessEqual(len(outer), 12)            # the raster's steps simplify away (CYXY: 1 m steps every 3 m)
 
 
 if __name__ == '__main__':

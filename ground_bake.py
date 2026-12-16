@@ -416,7 +416,7 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         out = []
         for surface, m in ((1, base & ~conc), (2, base & conc)):
             m = pave_trace.clean(m, r=2, min_px=int(150 / res ** 2))
-            traced = (pave_trace.polygons_snapped(m, index, tol=0.3 / res, max_d=1.6 / res) if index is not None
+            traced = (pave_trace.polygons_snapped(m, index, tol=0.3 / res, max_d=1.6 / res, loose=1.25 / res) if index is not None
                       else pave_trace.polygons(m, tol=0.6 / res))
             for outer, holes in traced:
                 out.append((surface, [_ll(p) for p in outer], [[_ll(p) for p in h] for h in holes]))
