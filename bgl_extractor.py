@@ -1679,10 +1679,20 @@ def _iter_simobject_models(target_path: Path, log_callback=None):
                 continue
             xml_path = model_dir / f"{model_value}.xml"
             if not xml_path.exists():
-                xml_candidates = list(model_dir.glob("*.xml"))
-                if not xml_candidates:
-                    continue
-                xml_path = xml_candidates[0]
+                # model.cfg names the model XML (normal=...); otherwise take an XML
+                # holding <ModelInfo>, never a *.behavior.xml (Jetbeam KPHX gates)
+                xml_path = None
+                for cfg in model_dir.glob("[mM][oO][dD][eE][lL].[cC][fF][gG]"):
+                    m = re.search(r"(?im)^\s*normal\s*=\s*([^\s;]+)", cfg.read_text(errors="replace"))
+                    if m and (model_dir / m.group(1)).exists():
+                        xml_path = model_dir / m.group(1)
+                if xml_path is None:
+                    xml_candidates = sorted(
+                        (p for p in model_dir.glob("*.xml") if not p.name.lower().endswith(".behavior.xml")),
+                        key=lambda p: "<ModelInfo" not in p.read_text(errors="replace")[:4000])
+                    if not xml_candidates:
+                        continue
+                    xml_path = xml_candidates[0]
 
             # Some of these files aren't well-formed XML: MSFS's own tooling
             # writes a <ModelInfo>...</ModelInfo> element (guid + LODs, all

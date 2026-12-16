@@ -248,7 +248,7 @@ def parse_model_file(path):
 
 def load_buffers(gltf, bin_chunk, glb_path):
     buffers = []
-    for buf in gltf.get("buffers", []):
+    for buf in (gltf.get("buffers") or []):
         uri = buf.get("uri")
         if uri is None:
             buffers.append(bin_chunk)
@@ -405,7 +405,7 @@ def autoplay_stages(chain, gltf, gltf_animations, world_transforms, global_rot_m
     with the geometry at rest. Applied in order (outer first), each stage
     moves the node and turns it about its own origin (autoplay.py)."""
     stages = []
-    nodes = gltf.get("nodes", [])
+    nodes = (gltf.get("nodes") or [])
     for a in chain:
         anim = gltf_animations[a]
         world = world_transforms.get(a, np.eye(4))
@@ -486,7 +486,7 @@ def _primitive_material_is_excluded(gltf, prim):
     dominate the node's triangle count. Both call sites now share this one
     check so they can never drift apart like that again."""
     mat_idx = prim.get("material")
-    mats = gltf.get("materials", [])
+    mats = (gltf.get("materials") or [])
     mat = mats[mat_idx] if mat_idx is not None and mat_idx < len(mats) else {}
     if "ASOBO_material_invisible" in mat.get("extensions", {}):
         return True
@@ -648,7 +648,7 @@ def compute_file_flatness_and_reference(gltf, buffers, world_transforms, flat_ep
     mat_flat_tris = {}
     mat_flat_y_values = {}
 
-    for node_idx, node in enumerate(gltf.get("nodes", [])):
+    for node_idx, node in enumerate((gltf.get("nodes") or [])):
         if "mesh" not in node:
             continue
         base_world = world_transforms.get(node_idx, np.eye(4))
@@ -873,7 +873,7 @@ def flag_stray_vertices(positions_world, percentile=1.0, pad_multiple=3.0, min_p
 
 
 def collect_world_transforms(gltf, gltf_animations=None):
-    nodes = gltf.get("nodes", [])
+    nodes = (gltf.get("nodes") or [])
     world = {}
 
     def visit(idx, parent_matrix):
@@ -900,7 +900,7 @@ def collect_node_parents(gltf):
     mesh node's own index (which read_gltf_animations, keyed by the node
     the glTF channel literally targets, would never match in that shape)."""
     parents = {}
-    for idx, node in enumerate(gltf.get("nodes", [])):
+    for idx, node in enumerate((gltf.get("nodes") or [])):
         for child in node.get("children", []):
             parents[child] = idx
     return parents
@@ -943,7 +943,7 @@ def sanitize_name(name):
 def material_name(gltf, material_index):
     if material_index is None:
         return "default_material"
-    materials = gltf.get("materials", [])
+    materials = (gltf.get("materials") or [])
     if material_index >= len(materials):
         return f"material_{material_index}"
     mat = materials[material_index]
@@ -1300,7 +1300,7 @@ def save_as_png(raw_bytes, out_png_path, fallback_color):
 def texture_image_index(gltf, texture_index):
     if texture_index is None:
         return None, False
-    textures = gltf.get("textures", [])
+    textures = (gltf.get("textures") or [])
     if not isinstance(texture_index, int) or texture_index < 0 or texture_index >= len(textures):
         return None, False
     tex = textures[texture_index]
@@ -1606,7 +1606,7 @@ def read_gltf_animations(gltf, buffers):
     "clip_length" its last key time over all its channels.
     """
     result = {}
-    for anim in gltf.get("animations", []):
+    for anim in (gltf.get("animations") or []):
         samplers = anim.get("samplers", [])
         clip_name = str(anim.get("name", "") or "")
         clip_end = None
@@ -1798,7 +1798,7 @@ def extract_image(gltf, buffers, image_index, glb_path, textures_dir, external_t
     if image_index in cache:
         return cache[image_index]
 
-    images = gltf.get("images", [])
+    images = (gltf.get("images") or [])
     if image_index is None or image_index >= len(images):
         return None
 
@@ -2217,7 +2217,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
         # animation detected" path as a model with no behavior XML at all.
         time_behavior = None
 
-    skins = gltf.get("skins", [])
+    skins = (gltf.get("skins") or [])
 
     def find_animated_ancestor(node_idx):
         """Walks node_idx up through node_parents looking for the nearest
@@ -2452,7 +2452,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
     khr_light_defs = gltf.get("extensions", {}).get("KHR_lights_punctual", {}).get("lights", [])
 
     light_entries = []
-    for node_idx, node in enumerate(gltf.get("nodes", [])):
+    for node_idx, node in enumerate((gltf.get("nodes") or [])):
         _node_ext = node.get("extensions", {})
         # ASOBO_advanced_light is MSFS 2024's light (same colour/intensity/
         # day-night fields, its cone given as inner/outer angles).
@@ -2536,7 +2536,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
             # TEXTURE_LIT case.
         })
 
-    for node_idx, node in enumerate(gltf.get("nodes", [])):
+    for node_idx, node in enumerate((gltf.get("nodes") or [])):
         if "mesh" not in node:
             continue
 
@@ -2592,7 +2592,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
 
                 mat_idx = prim.get("material")
 
-                mat = gltf.get("materials", [])[mat_idx] if mat_idx is not None and mat_idx < len(gltf.get("materials", [])) else {}
+                mat = (gltf.get("materials") or [])[mat_idx] if mat_idx is not None and mat_idx < len((gltf.get("materials") or [])) else {}
                 raw_mat_name = mat.get("name", "")
                 exts = mat.get("extensions", {})
 
