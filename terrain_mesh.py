@@ -305,12 +305,14 @@ class Mesh:
         ax, ay = tx[:, 0], ty[:, 0]
         bx, by = tx[:, 1], ty[:, 1]
         cx, cy = tx[:, 2], ty[:, 2]
-        det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
-        ok = np.abs(det) > 1e-18
-        det = np.where(ok, det, 1.0)
-        w1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / det
-        w2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / det
-        w3 = 1.0 - w1 - w2
+        # degenerate or non-finite triangles in the tile mesh are skipped quietly
+        with np.errstate(all="ignore"):
+            det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+            ok = np.isfinite(det) & (np.abs(det) > 1e-18)
+            det = np.where(ok, det, 1.0)
+            w1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / det
+            w2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / det
+            w3 = 1.0 - w1 - w2
         eps = -1e-9
         inside = ok & (w1 >= eps) & (w2 >= eps) & (w3 >= eps)
         if not inside.any():

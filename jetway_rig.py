@@ -467,9 +467,9 @@ def build(model_path, xml_text, objects_dir, textures_dir, external_textures, ob
     atlas, lit, cells, blend = _atlas(gltf, buffers, model_path, used, materials, textures_dir,
                                       external_textures, obj_name, glass_opacity)
     tex_names = (f"{obj_name}_atlas.png", f"{obj_name}_atlas_lit.png" if lit is not None else None)
-    atlas.save(Path(textures_dir) / tex_names[0])
+    atlas.save(Path(textures_dir) / tex_names[0], compress_level=3)
     if lit is not None:
-        lit.save(Path(textures_dir) / tex_names[1])
+        lit.save(Path(textures_dir) / tex_names[1], compress_level=3)
 
     _write_obj(Path(objects_dir) / f"{obj_name}.obj", tris, parts, cells, blend, materials, tex_names,
                parked, TUNNEL_SIZES[size], -elevation, cab_offset)

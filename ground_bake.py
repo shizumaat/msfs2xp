@@ -289,7 +289,7 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
                         _raster(cv, (E - qe0) / res, (qn0 + S - N) / res, mi, texs.get(mi['albedo']), UV, C, T[keep])
                 if cv[..., 3].max() <= 0.004: continue
                 name = f'ground_bake_{tl_lat:+03d}{tl_lon:+04d}_{kx}_{kn}.png'
-                Image.fromarray((np.clip(cv, 0, 1) * 255 + .5).astype(np.uint8), 'RGBA').save(tex_dir / name)
+                Image.fromarray((np.clip(cv, 0, 1) * 255 + .5).astype(np.uint8), 'RGBA').save(tex_dir / name, compress_level=3)
                 pol = pol_writer.write_pol_for_texture(polygons_dir, name, layer_group='taxiways')
                 # the square, clipped to the tile (squares are aligned with it, so clipping is a rectangle)
                 ce0, ce1 = max(qe0, 0.0), min(qe0 + S, m_lon); cn0, cn1 = max(qn0, 0.0), min(qn0 + S, m_lat)
@@ -553,7 +553,7 @@ def decal_decks(model_files, all_placements, resolve_stem, converted_stems_map, 
             base = (converted_stems_map.get(st) or [st])[0]
             base = re.match(r'(.*_[0-9a-f]{32})', base).group(1) if re.match(r'(.*_[0-9a-f]{32})', base) else st
             tname = f'{base}_deckpaint.png'
-            Image.fromarray((np.clip(img, 0, 1) * 255 + .5).astype(np.uint8), 'RGBA').save(tex_dir / tname)
+            Image.fromarray((np.clip(img, 0, 1) * 255 + .5).astype(np.uint8), 'RGBA').save(tex_dir / tname, compress_level=3)
             vt, idx = [], []
             for mi, P, UV, C, T in targets:
                 for t in T:

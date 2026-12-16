@@ -33,6 +33,9 @@ from .draped_ranking import draped_layer_offset, rank_draped_layer_offsets
 from . import mesh_ir as mesh_ir_module
 from . import autoplay
 
+# zlib level for written PNGs: 3 writes ~30% faster than the default 6 for ~3% more bytes (level 1: +46% bytes)
+PNG_LEVEL = 3
+
 logger = logging.getLogger(__name__)
 
 _EXPORT_LOCK = threading.Lock()
@@ -1014,7 +1017,7 @@ def decode_ktx2_bytes_to_png(raw_bytes, out_png_path):
             return False
 
         img = Image.frombytes("RGBA", (width, height), decoded, "raw", "BGRA")
-        img.save(str(out_png_path), "PNG")
+        img.save(str(out_png_path), "PNG", compress_level=PNG_LEVEL)
         return True
     except Exception:
         return False
@@ -1080,7 +1083,7 @@ def decode_dds_bytes_to_png(raw_bytes, out_png_path):
             return False
 
         img = Image.frombytes("RGBA", (width, height), decoded, "raw", "BGRA")
-        img.save(str(out_png_path), "PNG")
+        img.save(str(out_png_path), "PNG", compress_level=PNG_LEVEL)
         return True
     except Exception as e:
         logger.debug(f"DDS decoding exception: {e}")
@@ -1176,7 +1179,7 @@ def apply_glass_alpha(png_path, alpha_255):
         arr = np.array(Image.open(png_path).convert("RGBA"))
         arr[..., 3] = np.maximum(arr[..., 3], alpha_255)
         temp_path = new_path.with_name(f"{new_name}.tmp_{_unique_suffix()}")
-        Image.fromarray(arr, "RGBA").save(temp_path, "PNG")
+        Image.fromarray(arr, "RGBA").save(temp_path, "PNG", compress_level=PNG_LEVEL)
         _atomic_replace(temp_path, new_path)
         return new_name
     except Exception:
@@ -1218,7 +1221,7 @@ def _make_opaque_copy(textures_dir, texture_name):
     try:
         rgba.putalpha(255)
         temp_path = new_path.with_name(f"{new_name}.tmp_{_unique_suffix()}")
-        rgba.save(temp_path, "PNG")
+        rgba.save(temp_path, "PNG", compress_level=PNG_LEVEL)
         _atomic_replace(temp_path, new_path)
         return new_name
     except Exception:
@@ -1255,7 +1258,7 @@ def save_as_png(raw_bytes, out_png_path, fallback_color):
         try:
             img = Image.open(io.BytesIO(raw_bytes))
             img = img.convert("RGBA")
-            img.save(str(temp_path), "PNG")
+            img.save(str(temp_path), "PNG", compress_level=PNG_LEVEL)
             success = True
         except Exception:
             try:
@@ -1279,7 +1282,7 @@ def save_as_png(raw_bytes, out_png_path, fallback_color):
                     f"color stub for the whole texture."
                 )
                 img = Image.new("RGBA", (2, 2), fallback_color)
-                img.save(str(temp_path), "PNG")
+                img.save(str(temp_path), "PNG", compress_level=PNG_LEVEL)
                 success = True
             except Exception:
                 success = False
@@ -1442,7 +1445,7 @@ def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor,
         out[..., 3] = 255 - r8
     try:
         temp_path = new_path.with_name(f"{new_name}.tmp_{_unique_suffix()}")
-        Image.fromarray(out, "RGBA").save(temp_path, "PNG")
+        Image.fromarray(out, "RGBA").save(temp_path, "PNG", compress_level=PNG_LEVEL)
         _atomic_replace(temp_path, new_path)
         return new_name
     except Exception:
@@ -1974,7 +1977,7 @@ def extract_image(gltf, buffers, image_index, glb_path, textures_dir, external_t
                 )
                 img = Image.new("RGBA", (2, 2), fallback_color)
                 temp_path = out_png_path.with_name(f"{out_png_path.name}.tmp_{_unique_suffix()}")
-                img.save(str(temp_path), "PNG")
+                img.save(str(temp_path), "PNG", compress_level=PNG_LEVEL)
                 _atomic_replace(temp_path, out_png_path)
 
     cache[image_index] = out_name
@@ -2020,7 +2023,7 @@ def apply_color_factor(png_path, factor_rgb_255):
             arr[..., c] = (arr[..., c] * (factor_rgb_255[c] / 255.0)).clip(0, 255)
 
         temp_path = new_path.with_name(f"{new_name}.tmp_{_unique_suffix()}")
-        Image.fromarray(arr.astype(np.uint8), "RGBA").save(temp_path, "PNG")
+        Image.fromarray(arr.astype(np.uint8), "RGBA").save(temp_path, "PNG", compress_level=PNG_LEVEL)
         _atomic_replace(temp_path, new_path)
         return new_name
     except Exception:
@@ -2042,7 +2045,7 @@ def apply_alpha_factor(png_path, alpha_255):
         arr[..., 3] = (arr[..., 3].astype(np.float32) * (alpha_255 / 255.0)).clip(0, 255).astype(np.uint8)
 
         temp_path = new_path.with_name(f"{new_name}.tmp_{_unique_suffix()}")
-        Image.fromarray(arr, "RGBA").save(temp_path, "PNG")
+        Image.fromarray(arr, "RGBA").save(temp_path, "PNG", compress_level=PNG_LEVEL)
         _atomic_replace(temp_path, new_path)
         return new_name
     except Exception:
@@ -2118,7 +2121,7 @@ def apply_emissive_factor(png_path, factor_rgb):
         arr = arr.astype(np.uint8)
 
         temp_path = new_path.with_name(f"{new_name}.tmp_{_unique_suffix()}")
-        Image.fromarray(arr, "RGBA").save(temp_path, "PNG")
+        Image.fromarray(arr, "RGBA").save(temp_path, "PNG", compress_level=PNG_LEVEL)
         _atomic_replace(temp_path, new_path)
         return new_name
     except Exception:
@@ -3814,7 +3817,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 if not (fallback_path.exists() and _is_valid_image(fallback_path)):
                     img = Image.new("RGBA", (2, 2), swatch)
                     temp_path = fallback_path.with_name(f"{fallback_path.name}.tmp_{_unique_suffix()}")
-                    img.save(str(temp_path), "PNG")
+                    img.save(str(temp_path), "PNG", compress_level=PNG_LEVEL)
                     _atomic_replace(temp_path, fallback_path)
 
             builder.texture_name = fallback_name
