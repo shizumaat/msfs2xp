@@ -57,7 +57,7 @@ def _lod0(mdir, xml_text):
 
 def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None, log=print):
     """Convert each jetway type once and append (jetway, lat, lon, hdg) to instances. Returns the count placed."""
-    idx = index(pkg); built = {}; placed = 0; missing = set()
+    idx = index(pkg); built = {}; placed = 0; missing = set(); by_model = {}
     n_types = len({t.lower() for _a, _b, _c, t in jetways})
     for i, (lat, lon, hdg, title) in enumerate(jetways, 1):
         key = title.lower()
@@ -70,11 +70,19 @@ def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None
                 xml_text = xml.read_text(encoding='utf-8', errors='replace')
                 src = _lod0(mdir, xml_text)
                 if src is not None and jetway_rig.is_jetway_xml(xml_text):
-                    try:
-                        jw = jetway_rig.build(src, xml_text, obj_dir, tex_dir, [mdir.parent] + list(ext_roots),
-                                              f"{re.sub(r'[^A-Za-z0-9_]+', '_', title)}_jetway", glass_opacity)
-                    except Exception as e:
-                        log(f'Jetway {title}: rig not converted ({e}).', 'warning')
+                    # Many gate titles (KDFW: 227) share a handful of models
+                    # (KDFW: 16); the rig depends only on the model and its
+                    # XML, so each pair is converted once.
+                    same = (str(src), xml_text)
+                    if same in by_model:
+                        jw = by_model[same]
+                    else:
+                        try:
+                            jw = jetway_rig.build(src, xml_text, obj_dir, tex_dir, [mdir.parent] + list(ext_roots),
+                                                  f"{re.sub(r'[^A-Za-z0-9_]+', '_', src.parent.name + '_' + src.stem)}_jetway", glass_opacity)
+                        except Exception as e:
+                            log(f'Jetway {title}: rig not converted ({e}).', 'warning')
+                        by_model[same] = jw
             built[key] = jw
             if jw is None:
                 missing.add(title)
