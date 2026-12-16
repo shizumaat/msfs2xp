@@ -352,11 +352,12 @@ def _joints_world(gltf, buffers, node, world_of, part_of):
     if skin.get("inverseBindMatrices") is not None:
         flat = mc.read_accessor(gltf, buffers, skin["inverseBindMatrices"]).reshape(-1, 16)
         ibm = [m.reshape(4, 4).T for m in flat]
-    out = []
-    for k, jn in enumerate(joints):
-        inv = ibm[k] if ibm is not None and k < len(ibm) else np.eye(4)
-        out.append((world_of.get(jn, np.eye(4)) @ inv, part_of.get(jn, -1)))
-    return out
+    # fork: Asobo's skinned (BLEND4) vertices are stored in the skeleton root's space; world(joint) @ inverseBind put the
+    # KPHX bellows hood 4 m past the cab and the wheel leg off its bogie. At rest every joint sits in its bind pose, so the
+    # skeleton root's world places the whole mesh; each triangle still rides on its dominant joint's part.
+    root = skin.get("skeleton", joints[0] if joints else None)
+    rw = world_of.get(root, np.eye(4))
+    return [(rw, part_of.get(jn, -1)) for jn in joints]
 
 
 # --- the object ---------------------------------------------------------------

@@ -71,8 +71,17 @@ def _inner_panes(lines, centre=None):
         if w[:1] == ['ATTR_no_cull']: no_cull = True
         elif w[:1] == ['ATTR_cull']: no_cull = False
         if w[:1] != ['TRIS']: out.append(l); continue
-        st, cnt = int(w[1]), int(w[2]); a = len(NI); NI += I[st:st + cnt]; out.append(f'TRIS {a} {cnt}')
-        if out[-2:-1] != [f'ANIM_hide -90 {DUSK} {DREF}']: continue      # only the day panes _glass_obj wrapped
+        st, cnt = int(w[1]), int(w[2]); a = len(NI)
+        if out[-1:] != [f'ANIM_hide -90 {DUSK} {DREF}']:                  # only the day panes _glass_obj wrapped
+            NI += I[st:st + cnt]; out.append(f'TRIS {a} {cnt}'); continue
+        # back-to-back twins (MSFS models a pane twice, facing both ways): both drawn double-sided, they z-fight and the
+        # window flickers; keep one
+        keep, day_seen = [], set()
+        for k in range(st, st + cnt - 2, 3):
+            key = tuple(sorted(tuple(round(c, 2) for c in V[i][:3]) for i in I[k:k + 3]))
+            if key not in day_seen:
+                day_seen.add(key); keep += I[k:k + 3]
+        NI += keep; out.append(f'TRIS {a} {len(keep)}')
         inner = []
         for k in range(st, st + cnt - 2, 3):
             t = I[k:k + 3]
