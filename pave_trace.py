@@ -153,7 +153,10 @@ def inside(pt, ring):
 
 def polygons(mask, tol=0.75):
     """[(outer ring, [hole rings])] in pixel coordinates; rings simplified to tol pixels."""
-    rs = [simplify(r, tol) for r in rings(mask)]
+    return _nest([simplify(r, tol) for r in rings(mask)])
+
+
+def _nest(rs):
     rs = [r for r in rs if len(r) >= 3 and abs(area(r)) > 1.0]
     if not rs:
         return []
@@ -169,3 +172,84 @@ def polygons(mask, tol=0.75):
         if best is not None:
             res[best][1].append(h)
     return res
+
+
+# ---------------------------------------------------------------- snapping to the package's own mesh edges ---
+class EdgeIndex:
+    """The boundary edges of the package's pavement mesh (pixel coords), bucketed by cell for nearest-edge queries.
+    A traced ring follows the 1 m raster in steps; snapped onto these edges it follows the mesh's own straight borders
+    (Tailwind CYXY 'Asphalt_1': a 1.25 km layer whose outline came out saw-toothed every 3 to 5 m)."""
+
+    def __init__(self, segs, cell=4.0):
+        self.s = np.asarray(segs, np.float64).reshape(-1, 4)
+        self.cell = cell; self.grid = {}
+        for k, (x0, y0, x1, y1) in enumerate(self.s):
+            L = max(abs(x1 - x0), abs(y1 - y0))
+            n = int(L / cell) + 2
+            for t in np.linspace(0.0, 1.0, n):
+                c = (int((x0 + (x1 - x0) * t) // cell), int((y0 + (y1 - y0) * t) // cell))
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        self.grid.setdefault((c[0] + dx, c[1] + dy), set()).add(k)
+
+    def nearest(self, p, max_d):
+        """(segment index, projected point, t) of the nearest edge within max_d of p, else None."""
+        ks = self.grid.get((int(p[0] // self.cell), int(p[1] // self.cell)))
+        if not ks:
+            return None
+        S = self.s[list(ks)]
+        a, b = S[:, :2], S[:, 2:]
+        ab = b - a; L2 = (ab ** 2).sum(1)
+        t = np.clip(((p - a) * ab).sum(1) / np.maximum(L2, 1e-12), 0.0, 1.0)
+        q = a + ab * t[:, None]
+        d = np.hypot(*(q - p).T)
+        i = int(np.argmin(d))
+        if d[i] > max_d:
+            return None
+        return list(ks)[i], q[i], t[i]
+
+
+def boundary_edges(X, Y, T):
+    """Edges used by one triangle only (the outline of a triangle set), as (x0, y0, x1, y1)."""
+    T = np.asarray(T, np.int64).reshape(-1, 3)
+    if not len(T):
+        return np.zeros((0, 4))
+    e = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    # identical positions under different indices are one vertex: key edges by rounded coordinates
+    P = np.round(np.c_[X, Y] * 1000).astype(np.int64)
+    a, b = P[e[:, 0]], P[e[:, 1]]
+    swap = (a[:, 0] > b[:, 0]) | ((a[:, 0] == b[:, 0]) & (a[:, 1] > b[:, 1]))
+    lo = np.where(swap[:, None], b, a); hi = np.where(swap[:, None], a, b)
+    key = np.c_[lo, hi]
+    _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    one = cnt[inv.ravel()] == 1
+    e = e[one]
+    return np.c_[X[e[:, 0]], Y[e[:, 0]], X[e[:, 1]], Y[e[:, 1]]]
+
+
+def snap(ring, index, max_d=1.6):
+    """Move a traced ring onto the mesh edges it follows: each step's edge midpoint is projected onto the nearest mesh
+    edge within max_d px; where two neighbours land on different edges that meet, the mesh corner goes between them.
+    Points with no edge nearby (an outline the texture's alpha cuts) keep their midpoint."""
+    p = np.asarray(ring, np.float64)
+    if len(p) < 4:
+        return ring
+    mid = (p + np.roll(p, -1, 0)) / 2
+    hits = [index.nearest(m, max_d) for m in mid]
+    out = []
+    for i, h in enumerate(hits):
+        out.append(tuple(h[1]) if h else tuple(mid[i]))
+        h2 = hits[(i + 1) % len(hits)]
+        if h and h2 and h[0] != h2[0]:
+            s1, s2 = index.s[h[0]], index.s[h2[0]]
+            ends1 = (s1[:2], s1[2:]); ends2 = (s2[:2], s2[2:])
+            best = min(((np.hypot(*(u - v)), u) for u in ends1 for v in ends2), key=lambda z: z[0])
+            if best[0] < 1e-3 and np.hypot(*(best[1] - h[1])) < 3 * max_d:
+                out.append(tuple(best[1]))
+    return out
+
+
+def polygons_snapped(mask, index, tol=0.3, max_d=1.6):
+    """polygons(), with every ring snapped onto the mesh's own edges before simplifying."""
+    rs = [simplify(snap(r, index, max_d), tol) for r in rings(mask)]
+    return _nest(rs)

@@ -373,7 +373,11 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
     W, H = int((e1 - e0) / res) + 2, int((n1 - n0) / res) + 2
     # the topmost material class per pixel: 0 none / open ground, 1 asphalt, 2 concrete
     cls = np.zeros((H, W), np.uint8)
+    segs = []                                              # the pavement mesh's own outline edges, for snapping traces
     for (E, N), mi, UV, C, T in placed:
+        if material_class(mi) in ('asphalt', 'concrete'):
+            import pave_trace
+            segs.append(pave_trace.boundary_edges((E - e0) / res, (n1 - N) / res, T))
         one = np.zeros((H, W, 4), np.float32)
         _raster(one, (E - e0) / res, (n1 - N) / res, mi, texs.get(mi['albedo']), UV, C, T)
         # a translucent asphalt detail wash (Jetbeam's ASPHALT at ~50 %) tints what is under it; it is no surface of its own
@@ -408,10 +412,13 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         for ring in exclude:
             base &= ~_ring_mask(ring)
         conc = pave_trace.box_blur(cls == 2, 2) > .5
+        index = pave_trace.EdgeIndex(np.vstack(segs)) if segs else None
         out = []
         for surface, m in ((1, base & ~conc), (2, base & conc)):
             m = pave_trace.clean(m, r=2, min_px=int(150 / res ** 2))
-            for outer, holes in pave_trace.polygons(m, tol=0.6 / res):
+            traced = (pave_trace.polygons_snapped(m, index, tol=0.3 / res, max_d=1.6 / res) if index is not None
+                      else pave_trace.polygons(m, tol=0.6 / res))
+            for outer, holes in traced:
                 out.append((surface, [_ll(p) for p in outer], [[_ll(p) for p in h] for h in holes]))
         log(f'Ground bake: package pavement traced into {len(out)} X-Plane pavement polygon(s).', 'info')
         return out
