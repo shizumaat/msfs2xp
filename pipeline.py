@@ -2831,10 +2831,20 @@ def _run_pipeline(opts, hooks):
                     matched_count += 1
                     library_substitution_count += 1
                     tile_lat, tile_lon = math.floor(p["lat"]), math.floor(p["lon"])
-                    dsf_tiles.setdefault((tile_lat, tile_lon), []).append({
-                        "name": None, "library_path": lib_path,
-                        "lat": p["lat"], "lon": p["lon"], "hdg": p["hdg"], "agl": 0.0
-                    })
+                    _lib_entry = {"name": None, "library_path": lib_path,
+                                  "lat": p["lat"], "lon": p["lon"], "hdg": p["hdg"], "agl": 0.0}
+                    # the MSFS height: AGL as placed, or MSL inside the author's own ground / when MSFS gave MSL
+                    _h = float(p.get("height_offset", 0.0) or 0.0)
+                    if _authored is not None:
+                        if p.get("is_agl") is False and _apt_alt is not None:
+                            _lib_entry["msl"] = _apt_alt + _h
+                        else:
+                            _z = _authored.z_at(p["lat"], p["lon"])
+                            if _z is not None:
+                                _lib_entry["msl"] = _z + _h
+                    if "msl" not in _lib_entry and abs(_h) >= 0.01:
+                        _lib_entry["agl"] = _h
+                    dsf_tiles.setdefault((tile_lat, tile_lon), []).append(_lib_entry)
                 else:
                     if p["guid"]:
                         unmatched_guid_samples.add(p["guid"])
