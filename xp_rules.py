@@ -29,6 +29,7 @@ DAY_F0, DAY_GLOSS = 1.0, 0.98
 SOFT = 0.15
 LAMP_RE = re.compile(r'taxiwaysign|light_?s?_?sources?|beacon|wigwag|dynlights|genvehicles|bridges1', re.I)
 GLASS_RE = re.compile(r'_glass\d+\.png$', re.I)
+SOFT_SUFFIX = '_xpsoft.png'
 GLASS_TEX, GLASS_NML = 'xpab_day_glass.png', 'xpab_day_glass_nml.png'
 MARK = '# xp_rules'
 
@@ -57,45 +58,49 @@ def _glass_obj(lines):
     return out, n
 
 
+def _relit(refs, old, new):
+    """point each object's TEXTURE_LIT at new (None: drop the line)"""
+    for p in {p for p, _ in refs}:
+        L = p.read_text(errors='replace').splitlines(); out = []
+        for x in L:
+            if x.startswith('TEXTURE_LIT ') and x.endswith('/' + old):
+                if new is None: continue
+                x = x[: -len(old)] + new
+            out.append(x)
+        p.write_text('\n'.join(out) + '\n')
+
+
 def apply(pack, log=lambda m, lvl='info': print(m)):
     pack = Path(pack); obj_dir, tex_dir = pack / 'objects', pack / 'textures'
     _write_glass_textures(tex_dir)
     glass = 0; lit_used = {}
     for p in sorted(obj_dir.glob('*.obj')):
         L = p.read_text(errors='replace').splitlines()
+        for l in L:
+            if l.startswith('TEXTURE_LIT '):
+                lit_used.setdefault(l.split(None, 1)[1].split('/')[-1], []).append((p, 0))
         if any(l.startswith(MARK) for l in L[:6]):
             continue
         tex = next((l.split(None, 1)[1] for l in L if l.startswith('TEXTURE ') and len(l.split()) > 1), '')
-        blended = any(l.strip() == 'ATTR_blend' for l in L)
-        if blended and GLASS_RE.search(tex):
+        if any(l.strip() == 'ATTR_blend' for l in L) and GLASS_RE.search(tex):
             L, n = _glass_obj(L)
             glass += 1
-        else:
-            for i, l in enumerate(L):
-                if l.startswith('TEXTURE_LIT '):
-                    lit_used.setdefault(l.split(None, 1)[1].split('/')[-1], []).append((p, i))
         L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules')
         p.write_text('\n'.join(L) + '\n')
     kept = dimmed = dropped = 0
-    done_f = pack / 'xp_rules_dimmed.txt'
-    done = set(done_f.read_text().split()) if done_f.exists() else set()
     for name, refs in lit_used.items():
-        if name in done:
-            continue
-        if LAMP_RE.search(name):
-            kept += 1; continue
+        if LAMP_RE.search(name) or name.endswith(SOFT_SUFFIX):
+            kept += not name.endswith(SOFT_SUFFIX); continue
         f = tex_dir / name
         if f.suffix.lower() == '.png' and f.exists():
-            a = np.asarray(Image.open(f).convert('RGBA')).astype(np.float32)
-            a[..., :3] *= SOFT
-            Image.fromarray(a.round().astype(np.uint8), 'RGBA').save(f)
-            dimmed += 1; done.add(name)
+            soft = f.with_name(f.stem + SOFT_SUFFIX)        # a dimmed copy: re-running never dims twice
+            if not soft.exists() or soft.stat().st_mtime < f.stat().st_mtime:
+                a = np.asarray(Image.open(f).convert('RGBA')).astype(np.float32)
+                a[..., :3] *= SOFT
+                Image.fromarray(a.round().astype(np.uint8), 'RGBA').save(soft)
+            _relit(refs, name, soft.name); dimmed += 1
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
-            for p, _ in refs:
-                L = p.read_text(errors='replace').splitlines()
-                p.write_text('\n'.join(x for x in L if not (x.startswith('TEXTURE_LIT ') and x.endswith(name))) + '\n')
-            dropped += 1
-    done_f.write_text('\n'.join(sorted(done)) + '\n')
+            _relit(refs, name, None); dropped += 1
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun; '
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped.', 'info')
     return glass, kept, dimmed, dropped
