@@ -82,7 +82,9 @@ class TestNativeAirport(unittest.TestCase):
         edges = _rows("1202", self.rows)
         self.assertEqual(len(edges), 4)
         self.assertTrue(any(" runway 09L/27R" in e for e in edges))
-        self.assertTrue(any(e.endswith("taxiway_D A") for e in edges))
+        # MSFS path widths don't limit aircraft size: 18 m and wider is open to every size
+        self.assertTrue(any(e.endswith("taxiway_F A") for e in edges))
+        self.assertEqual(apt_native._width_class_from_width(16.0), "C")
         rows = self.rows
         i = rows.index(next(e for e in edges if e.split()[1:3] == ["1", "2"]))
         self.assertEqual(rows[i + 1], "1204 departure 09L,27R")
@@ -218,3 +220,49 @@ class TestRingWinding(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNetworkRepairs(unittest.TestCase):
+    """The network repairs added for KDFW: crossings, near misses, MSFS 2024 path sub-records."""
+
+    def _plane(self):
+        return apt_native._Plane(47.0, 19.0)
+
+    def test_crossing_routes_get_a_shared_node(self):
+        P = self._plane()
+        nodes = [P.latlon(-50, 0), P.latlon(50, 0), P.latlon(0, -50), P.latlon(0, 50)]
+        edges = [(0, 1, "taxiway_F", "A", None), (2, 3, "taxiway_F", "B", None)]
+        out = apt_native._split_crossings(edges, nodes, P)
+        self.assertEqual(len(out), 4)
+        self.assertEqual(len(nodes), 5)
+        self.assertEqual(sum(1 for e in out if 4 in e[:2]), 4)
+
+    def test_overshoot_becomes_a_t_junction(self):
+        P = self._plane()
+        nodes = [P.latlon(-50, 0), P.latlon(50, 0), P.latlon(0, -50), P.latlon(0, 0.5)]
+        edges = [(0, 1, "taxiway_F", "A", None), (2, 3, "taxiway_F", "B", None)]
+        out = apt_native._split_crossings(edges, nodes, P)
+        self.assertEqual(len(nodes), 4, "no new node: B's end is the join")
+        self.assertIn((0, 3, "taxiway_F", "A", None), out)
+        self.assertIn((3, 1, "taxiway_F", "A", None), out)
+
+    def test_near_miss_nodes_are_welded(self):
+        P = self._plane()
+        nodes = [P.latlon(0, 0), P.latlon(100, 0), P.latlon(101, 0), P.latlon(200, 0)]
+        edges = [(0, 1, "taxiway_F", "A", None), (2, 3, "taxiway_F", "A", None)]
+        out = apt_native._join_near_misses(edges, nodes, P)
+        self.assertEqual({n for e in out for n in e[:2]}, {0, 1, 3})
+
+    def test_msfs2024_path_sub_record_is_skipped(self):
+        import struct
+        def path(start, end, kind):
+            b = bytearray(48)
+            struct.pack_into("<HHB", b, 0, start, 0, kind)
+            struct.pack_into("<f", b, 8, 20.0)
+            struct.pack_into("<H", b, 46, end)
+            return bytes(b)
+        extra = struct.pack("<HI", 0x00D5, 44) + bytes(38)
+        body = path(0, 1, 1) + extra + path(1, 2, 2)
+        rec = struct.pack("<HIH", 0x00D4, 8 + len(body), 2) + body
+        out = al._parse_taxi_paths(rec)
+        self.assertEqual([(p["start"], p["end"], p["kind"]) for p in out], [(0, 1, 1), (1, 2, 2)])

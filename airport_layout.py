@@ -62,6 +62,7 @@ _AP_TAXI_POINT_P3D5 = 0x00AC
 _AP_TAXI_NAME = 0x001D
 _AP_TAXI_PATHS = (0x001C, 0x0040, 0x00AE, 0x00D4)
 _AP_TAXI_PATH_MSFS = 0x00D4
+_AP_TAXI_PATH_EXTRA_MSFS = 0x00D5  # optional per-path sub-record inside 0x00D4 (MSFS 2024)
 _AP_PARKINGS = (0x003D, 0x00AD, 0x00E7, 0x001B)
 _AP_PARKING_MSFS = 0x00E7
 _AP_PARKING_P3D5 = 0x00AD
@@ -99,6 +100,7 @@ _TAXI_POINT_SIZE_P3D5 = 16
 _TAXI_NAME_SIZE = 8
 _TAXI_PATH_SIZE = {0x001C: 20, 0x0040: 36, 0x00AE: 40, 0x00D4: 48}
 _TAXI_PATH_END_OFFSET_MSFS = 46
+_TAXI_PATH_EXTRA_SIZE_MSFS = 44
 
 # Within this many degrees of the airport reference point a decoded
 # coordinate is taken as genuine (~22 km -- larger than any airport).
@@ -614,11 +616,26 @@ def _parse_taxi_names(rec):
 def _parse_taxi_paths(rec):
     rec_id = _u16(rec, 0)
     count = _u16(rec, 6)
-    size = _element_size(rec, count, _TAXI_PATH_SIZE.get(rec_id, 20))
     msfs = rec_id == _AP_TAXI_PATH_MSFS
+    # MSFS paths are 48 bytes, plus optional sub-records, so the record size
+    # says nothing about the element size there
+    size = _TAXI_PATH_SIZE[rec_id] if msfs else _element_size(rec, count, _TAXI_PATH_SIZE.get(rec_id, 20))
     out = []
+    at = 8 - size
     for i in range(count):
-        at = 8 + i * size
+        at += size
+        if msfs and size == _TAXI_PATH_SIZE[_AP_TAXI_PATH_MSFS]:
+            # An MSFS 2024 path can be followed by its own 0x00D5 sub-record
+            # (44 bytes: a material GUID and factors). Step over it, or every
+            # later path is read out of step (KDFW: 64 of them; from path 1195
+            # on, kinds and nodes were garbage).
+            while at + 6 <= len(rec) and _u16(rec, at) == _AP_TAXI_PATH_EXTRA_MSFS:
+                extra = _u32(rec, at + 2)
+                # 44 bytes so far; a real path starting at node 0xD5 would need
+                # 44 in its flags and a zero type byte here, which no path has
+                if extra != _TAXI_PATH_EXTRA_SIZE_MSFS or at + extra > len(rec):
+                    break
+                at += extra
         if at + 20 > len(rec):
             break
         flags = _u16(rec, at + 2)

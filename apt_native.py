@@ -572,6 +572,300 @@ def _norm_rwy(name):
     return (digits.lstrip("0") or "0") + n[len(digits):]
 
 
+def _join_near_misses(edges, nodes, plane, join_m=2.0):
+    """MSFS routes that were meant to join but stop just short: weld nodes
+    closer than `join_m`, then join a dead end lying within `join_m` of
+    another route to it (splitting that route there). Without this they are
+    islands ATC can't use."""
+    xy = [plane.xy(*n) for n in nodes]
+    used = sorted({n for e in edges for n in e[:2]})
+    cell = {}
+    for n in used:
+        cell.setdefault((int(xy[n][0] // join_m), int(xy[n][1] // join_m)), []).append(n)
+    parent = {}
+
+    def find(n):
+        while parent.get(n, n) != n:
+            n = parent[n]
+        return n
+    for (cx, cy), ns in cell.items():
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for m in cell.get((cx + dx, cy + dy), ()):
+                    for n in ns:
+                        if n < m and math.dist(xy[n], xy[m]) < join_m:
+                            ra, rb = find(n), find(m)
+                            if ra != rb:
+                                parent[max(ra, rb)] = min(ra, rb)
+    out, seen = [], set()
+    for a, b, kind, name, ri in edges:
+        a, b = find(a), find(b)
+        key = (min(a, b), max(a, b))
+        if a == b or key in seen:
+            continue
+        seen.add(key)
+        out.append((a, b, kind, name, ri))
+    # dead ends close to another route's middle
+    degree = {}
+    for a, b, *_r in out:
+        degree[a] = degree.get(a, 0) + 1
+        degree[b] = degree.get(b, 0) + 1
+    grid = {}
+    G = 100.0
+    for e, (a, b, *_r) in enumerate(out):
+        (x0, y0), (x1, y1) = xy[a], xy[b]
+        for gx in range(int((min(x0, x1) - join_m) // G), int((max(x0, x1) + join_m) // G) + 1):
+            for gy in range(int((min(y0, y1) - join_m) // G), int((max(y0, y1) + join_m) // G) + 1):
+                grid.setdefault((gx, gy), []).append(e)
+    cuts = {}
+    for n, deg in degree.items():
+        if deg != 1:
+            continue
+        p = xy[n]
+        best = None
+        for e in grid.get((int(p[0] // G), int(p[1] // G)), ()):
+            a, b = out[e][:2]
+            if n in (a, b):
+                continue
+            d, t = _seg_dist(p, xy[a], xy[b])
+            L = math.dist(xy[a], xy[b])
+            if d < join_m and 0.0 < t < 1.0 and min(t, 1 - t) * L > 0.5 and (best is None or d < best[0]):
+                best = (d, e, t)
+        if best:
+            cuts.setdefault(best[1], []).append((best[2], n))
+    if not cuts:
+        return out
+    final = []
+    for e, (a, b, kind, name, ri) in enumerate(out):
+        if e not in cuts:
+            final.append((a, b, kind, name, ri))
+            continue
+        chain = [a] + [k for _t, k in sorted(cuts[e])] + [b]
+        final += [(chain[i], chain[i + 1], kind, name, ri) for i in range(len(chain) - 1) if chain[i] != chain[i + 1]]
+    return final
+
+
+def _bridge_islands(edges, nodes, plane, layout, reach_m=30.0, step_m=2.0):
+    """A small piece of network the author left unconnected (KDFW: stands
+    9-30 m short of the taxiway) is an island ATC can't use. Join it to the
+    nearest point of the network that reaches a runway, when that gap is
+    under `reach_m` (beyond 20 m only when the link lies mostly on drawn pavement)."""
+    xy = [plane.xy(*n) for n in nodes]
+    parent = {}
+
+    def find(n):
+        while parent.get(n, n) != n:
+            n = parent[n]
+        return n
+    for a, b, *_r in edges:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+    with_runway = {find(a) for a, b, kind, *_r in edges if kind == "runway"}
+    if not with_runway:
+        return edges
+    groups = {}
+    for a, b, *_r in edges:
+        groups.setdefault(find(a), set()).update((a, b))
+    islands = [ns for root, ns in groups.items() if root not in with_runway]
+    if not islands:
+        return edges
+    polys = []
+    for poly in layout.aprons:
+        ring = [plane.xy(lat, lon) for lat, lon in poly.vertices]
+        if len(ring) >= 3:
+            xs, ys = [p[0] for p in ring], [p[1] for p in ring]
+            polys.append((min(xs), min(ys), max(xs), max(ys), ring))
+
+    def on_pavement(p):
+        for x0, y0, x1, y1, ring in polys:
+            if x0 <= p[0] <= x1 and y0 <= p[1] <= y1 and _point_in_ring(p, ring):
+                return True
+        return False
+    main = [e for e, (a, *_r) in enumerate(edges) if find(a) in with_runway]
+    edges = list(edges)
+    for ns in islands:
+        best = None
+        for n in ns:
+            p = xy[n]
+            for e in main:
+                a, b = edges[e][:2]
+                d, t = _seg_dist(p, xy[a], xy[b])
+                if d < reach_m and (best is None or d < best[0]):
+                    best = (d, n, e, t)
+        if best is None:
+            continue
+        d, n, e, t = best
+        a, b, kind, name, ri = edges[e]
+        q = (xy[a][0] + t * (xy[b][0] - xy[a][0]), xy[a][1] + t * (xy[b][1] - xy[a][1]))
+        steps = max(1, int(d // step_m))
+        # mostly on drawn pavement (MSFS pavement is many polygons, with seams
+        # and some ground drawn by models instead)
+        on = sum(on_pavement((xy[n][0] + (q[0] - xy[n][0]) * i / steps, xy[n][1] + (q[1] - xy[n][1]) * i / steps))
+                 for i in range(steps + 1))
+        if d > 20.0 and on < 0.6 * (steps + 1):
+            continue  # a short link (under 20 m) needs no pavement check: some packs draw their pavement as models
+        L = math.dist(xy[a], xy[b])
+        if t * L < 1.0:
+            m = a
+        elif (1 - t) * L < 1.0:
+            m = b
+        else:
+            nodes.append(plane.latlon(*q)); xy.append(q)
+            m = len(nodes) - 1
+            edges[e] = (a, m, kind, name, ri)
+            edges.append((m, b, kind, name, ri))
+            main.append(len(edges) - 1)
+        link = kind if kind != "runway" else "taxiway_F"
+        edges.append((n, m, link, "", None))
+    return edges
+
+
+def _point_in_ring(p, ring):
+    x, y = p
+    inside = False
+    j = len(ring) - 1
+    for i in range(len(ring)):
+        xi, yi = ring[i]
+        xj, yj = ring[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def _seg_dist(p, a, b):
+    """(distance from p to segment a-b, t along it from 0 to 1)."""
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    L2 = vx * vx + vy * vy
+    t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / L2))
+    return math.dist(p, (a[0] + t * vx, a[1] + t * vy)), t
+
+
+def _widen_for_stands(edges, layout, nodes, plane):
+    """MSFS path widths don't limit aircraft size, but X-Plane's do: a stand
+    whose only way to a runway includes a narrower path would shut its
+    aircraft in (KDFW: a 9 m path past four D stands). For each stand that
+    can't reach a runway on paths of its size, widen the narrow paths on its
+    shortest way out (fewest narrow metres first) to the stand's size."""
+    import heapq
+    n_points = len(layout.taxi_points)
+    xy = [plane.xy(*n) for n in nodes]
+    adj = {}
+    for e, (a, b, *_r) in enumerate(edges):
+        adj.setdefault(a, []).append(e)
+        adj.setdefault(b, []).append(e)
+    runway_nodes = {n for a, b, kind, *_r in edges if kind == "runway" for n in (a, b)}
+    edges = list(edges)
+
+    def size_ok(kind, cls):
+        return kind == "runway" or not kind.startswith("taxiway_") or kind[-1] >= cls
+    for k, stand in enumerate(layout.parkings):
+        start = n_points + k
+        if start not in adj or not is_aircraft_stand(stand.kind):
+            continue
+        cls = _width_class_from_span(stand.radius_m * 2.0)
+        dist, prev, pq, hit = {start: 0.0}, {}, [(0.0, start)], None
+        while pq:
+            d, x = heapq.heappop(pq)
+            if d > dist[x]:
+                continue
+            if x in runway_nodes:
+                hit = x
+                break
+            for e in adj.get(x, ()):
+                a, b, kind, *_r = edges[e]
+                y = b if a == x else a
+                L = math.dist(xy[x], xy[y])
+                c = d + L + (0.0 if size_ok(kind, cls) else 1000.0 * L)
+                if c < dist.get(y, float("inf")):
+                    dist[y], prev[y] = c, e
+                    heapq.heappush(pq, (c, y))
+        y = hit
+        while y is not None and y in prev:
+            e = prev[y]
+            a, b, kind, name, ri = edges[e]
+            if not size_ok(kind, cls):
+                edges[e] = (a, b, f"taxiway_{cls}", name, ri)
+            y = a if b == y else b
+    return edges
+
+
+def _split_crossings(edges, nodes, plane, cell_m=200.0):
+    """Two aircraft routes that cross with no shared node: ATC never sees the
+    crossing (and a taxiway crossing a runway is never cleared across). Add a
+    node where they cross and split both edges there. `nodes` (a list of
+    (lat, lon)) gains the new nodes."""
+    xy = [plane.xy(*n) for n in nodes]
+    grid = {}
+    for e, (a, b, *_r) in enumerate(edges):
+        (x0, y0), (x1, y1) = xy[a], xy[b]
+        for gx in range(int(min(x0, x1) // cell_m), int(max(x0, x1) // cell_m) + 1):
+            for gy in range(int(min(y0, y1) // cell_m), int(max(y0, y1) // cell_m) + 1):
+                grid.setdefault((gx, gy), []).append(e)
+    cuts = {}  # edge -> [(t, node)]
+    done = set()
+    for cell in grid.values():
+        for i in range(len(cell)):
+            for j in range(i + 1, len(cell)):
+                e, f = cell[i], cell[j]
+                if (e, f) in done:
+                    continue
+                done.add((e, f))
+                a, b = edges[e][:2]
+                c, d = edges[f][:2]
+                if len({a, b, c, d}) < 4:
+                    continue
+                hit = _proper_cross(xy[a], xy[b], xy[c], xy[d])
+                if hit is None:
+                    continue
+                t, u = hit
+                le = math.dist(xy[a], xy[b]); lf = math.dist(xy[c], xy[d])
+                near_e = min(t, 1 - t) * le < 1.0
+                near_f = min(u, 1 - u) * lf < 1.0
+                if near_e and near_f:
+                    continue  # ends overlapping by under 1 m each: a join, left as drawn
+                if near_e or near_f:
+                    # one route overshoots the other by under 1 m: join it there (a T)
+                    if near_e:
+                        cuts.setdefault(f, []).append((u, a if t < 0.5 else b))
+                    else:
+                        cuts.setdefault(e, []).append((t, c if u < 0.5 else d))
+                    continue
+                px = xy[a][0] + t * (xy[b][0] - xy[a][0]); py = xy[a][1] + t * (xy[b][1] - xy[a][1])
+                nodes.append(plane.latlon(px, py)); xy.append((px, py))
+                k = len(nodes) - 1
+                cuts.setdefault(e, []).append((t, k))
+                cuts.setdefault(f, []).append((u, k))
+    if not cuts:
+        return edges
+    out = []
+    for e, (a, b, kind, name, ri) in enumerate(edges):
+        if e not in cuts:
+            out.append((a, b, kind, name, ri))
+            continue
+        chain = [a]
+        for _t, k in sorted(cuts[e]):
+            if k != chain[-1]:
+                chain.append(k)
+        if chain[-1] != b:
+            chain.append(b)
+        out += [(chain[i], chain[i + 1], kind, name, ri) for i in range(len(chain) - 1)]
+    return out
+
+
+def _proper_cross(p, q, r, s):
+    """(t, u) where segment p-q crosses r-s strictly inside both, else None."""
+    d = (q[0] - p[0]) * (s[1] - r[1]) - (q[1] - p[1]) * (s[0] - r[0])
+    if abs(d) < 1e-9:
+        return None
+    t = ((r[0] - p[0]) * (s[1] - r[1]) - (r[1] - p[1]) * (s[0] - r[0])) / d
+    u = ((r[0] - p[0]) * (q[1] - p[1]) - (r[1] - p[1]) * (q[0] - p[0])) / d
+    if 0.0 < t < 1.0 and 0.0 < u < 1.0:
+        return t, u
+    return None
+
+
 def _one_runway_chain(edges, runway_geo, nodes, plane, merge_m=1.0):
     """MSFS can lay two overlapping paths along one runway (its runway path
     and a taxi path for backtracking, each with exits attached). Rebuild
@@ -615,7 +909,7 @@ def _one_runway_chain(edges, runway_geo, nodes, plane, merge_m=1.0):
     return chains + out
 
 
-def _on_runway_centreline(xa, xb, runway_geo, lateral_m=3.0, max_angle_deg=3.0):
+def _on_runway_centreline(xa, xb, runway_geo, lateral_m=5.0, max_angle_deg=10.0):
     """Index of the runway whose centreline this edge lies on (both ends
     within `lateral_m` of it, between its ends, and parallel to it), else None."""
     ex, ey = xb[0] - xa[0], xb[1] - xa[1]
@@ -643,7 +937,11 @@ def _on_runway_centreline(xa, xb, runway_geo, lateral_m=3.0, max_angle_deg=3.0):
 
 
 def _width_class_from_width(width_m):
-    for limit, cls in ((10.5, "A"), (15.0, "B"), (18.0, "C"), (23.0, "D"), (25.0, "E")):
+    """X-Plane size class for an MSFS path width. MSFS doesn't use path width
+    to keep big aircraft off a taxiway, and authors draw main taxiways 20-30 m
+    wide whatever their real design group (KDFW: 20 and 25 m), so a path of
+    18 m or more is open to every size; narrower ones keep their limit."""
+    for limit, cls in ((10.5, "A"), (15.0, "B"), (18.0, "C")):
         if width_m < limit:
             return cls
     return "F"
@@ -707,10 +1005,20 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
                 rw = runway_geo[ri][0]
                 edges.append((a, b, "runway", f"{rw.primary.name}/{rw.secondary.name}", ri))
             else:
-                edges.append((a, b, f"taxiway_{_width_class_from_width(p.width_m)}", p.name, None))
+                cls = _width_class_from_width(p.width_m)
+                if p.kind == 3 and 0 <= p.end < len(layout.parkings):
+                    # a stand's own lead-in carries its aircraft: at least the stand's size
+                    cls = max(cls, _width_class_from_span(layout.parkings[p.end].radius_m * 2.0))
+                edges.append((a, b, f"taxiway_{cls}", p.name, None))
     if not edges and not truck:
         return []
     edges = _one_runway_chain(edges, runway_geo, nodes, plane)
+    nodes = list(nodes)
+    edges = _join_near_misses(edges, nodes, plane)
+    edges = _split_crossings(edges, nodes, plane)
+    edges = _bridge_islands(edges, nodes, plane, layout)
+    edges = _widen_for_stands(edges, layout, nodes, plane)
+    n_nodes = len(nodes)
 
     # Hot zones: from each runway's own edges, walk the network until a
     # hold-short node, staying within a band around the runway.
