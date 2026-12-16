@@ -162,6 +162,77 @@ def _relit(refs, old, new):
         p.write_text('\n'.join(out) + '\n')
 
 
+GIANT_EDGE_M = 150.0     # a triangle edge longer than this, and 3x the size of everything else in the object, is a helper sheet
+
+
+_sizes = {}
+
+
+def _ordinary_extent(path):
+    """(min, max) xyz of the triangles of one object with every edge under GIANT_EDGE_M, or None."""
+    V, I = [], []
+    for l in path.read_text(errors='replace').splitlines():
+        w = l.split()
+        if w[:1] == ['VT']: V.append([float(x) for x in w[1:4]])
+        elif w[:1] in (['IDX10'], ['IDX']): I += [int(x) for x in w[1:]]
+    if not V or len(I) < 3: return None
+    V = np.array(V); T = np.array(I[:len(I) - len(I) % 3]).reshape(-1, 3); P = V[T]
+    e = np.max([np.linalg.norm(P[:, a] - P[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))], axis=0)
+    T = T[e <= GIANT_EDGE_M]
+    if not len(T): return None
+    U = V[T.reshape(-1)]
+    return U.min(0), U.max(0)
+
+
+def _model_size(path):
+    """Diagonal of everything ordinary in path's whole model (every <model>_<hash>_*.obj), m."""
+    m = MODEL_RE.match(path.name)
+    group = m.group(1) if m else path.stem
+    if group not in _sizes:
+        ext = [x for x in (_ordinary_extent(q) for q in (path.parent.glob(group + '_*.obj') if m else [path])) if x]
+        _sizes[group] = float(np.linalg.norm(np.max([b for _, b in ext], 0) - np.min([a for a, _ in ext], 0))) if ext else 0.0
+    return _sizes[group]
+
+
+def _drop_giant_sheets(path):
+    """MSFS helper quads (shadow catchers, placeholder planes: KPHX's piers, beacon, sky train dummies and every jetway
+    carry one, 0.4-8 km^2, one-sided facing down) were drawn as solid geometry: seen from below, wherever the terrain
+    dips under the object's origin, they covered the sky with a stretched concrete texture. Drops every triangle of a
+    non-draped object with an edge longer than GIANT_EDGE_M. Returns the number dropped."""
+    L = path.read_text(errors='replace').splitlines()
+    if any(l.strip() == 'ATTR_draped' for l in L): return 0
+    V, I, head, body = [], [], [], []
+    for l in L:
+        w = l.split()
+        if w[:1] == ['VT']: V.append([float(x) for x in w[1:4]])
+        elif w[:1] in (['IDX10'], ['IDX']): I += [int(x) for x in w[1:]]
+        elif w[:1] == ['POINT_COUNTS'] or not w: continue
+        elif not V: head.append(l)
+        else: body.append(l)
+    if not V or not I: return 0
+    V = np.array(V); NI, out, n = [], [], 0
+    def edges(T):
+        P = V[T]
+        return np.max([np.linalg.norm(P[:, a] - P[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))], axis=0)
+    size = _model_size(path)
+    limit = max(GIANT_EDGE_M, 3.0 * size)          # a terminal's own long roof panels stay
+    for l in body:
+        w = l.split()
+        if w[:1] != ['TRIS']: out.append(l); continue
+        st, cnt = int(w[1]), int(w[2]); T = np.array(I[st:st + cnt - cnt % 3]).reshape(-1, 3)
+        e = edges(T)
+        keep = T[e <= limit]; n += int((e > limit).sum())
+        if len(keep):
+            out.append(f'TRIS {len(NI)} {keep.size}'); NI += keep.reshape(-1).tolist()
+    if not n: return 0
+    res = head + [f'POINT_COUNTS {len(V)} 0 0 {len(NI)}', '']
+    res += [l for l in L if l.startswith('VT ')] + ['']
+    res += ['IDX10 ' + ' '.join(map(str, NI[k:k + 10])) for k in range(0, len(NI) - len(NI) % 10, 10)]
+    res += [f'IDX {i}' for i in NI[len(NI) - len(NI) % 10:]] + [''] + out
+    path.write_text('\n'.join(res) + '\n')
+    return n
+
+
 BRIDGE_RE = re.compile(r'(?<!jet)bridge(?!beam)', re.I)
 DECK_NY, DECK_Y = 0.85, 1.0      # an upward face (normal y) at least this high above the object's base is a deck
 
@@ -221,6 +292,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules')
         p.write_text('\n'.join(L) + '\n')
     decks = sum(_hard_decks(p) for p in sorted(obj_dir.glob('*.obj')) if BRIDGE_RE.search(p.name))
+    giants = sum(_drop_giant_sheets(p) for p in sorted(obj_dir.glob('*.obj')))
     kept = dimmed = dropped = 0
     for name, refs in lit_used.items():
         if LAMP_RE.search(name) or name.endswith(SOFT_SUFFIX):
@@ -237,7 +309,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             _relit(refs, name, None); dropped += 1
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
-        f'bridge decks: {decks} triangle(s) made hard.', 'info')
+        f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 
 
