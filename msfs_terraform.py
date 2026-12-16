@@ -135,13 +135,28 @@ def heightmap(raw):
     return lo + z * (hi - lo)
 
 
+def _inside(pt, ring):
+    y, x = pt; c = False
+    for (y1, x1), (y2, x2) in zip(ring, ring[1:] + ring[:1]):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1: c = not c
+    return c
+
+
 def geoid_undulation(feats):
-    """N (ellipsoid - MSL) from the package itself: a heightmap line's own height (MSL) against its lowest sample."""
-    ns = []
+    """N (ellipsoid - MSL). Heightmaps are ellipsoid heights, everything else MSL: N = the heightmap's most common
+    height (its untouched ground) minus the height of the flatten polygon nearest it (KPHX -30.2, HECA +15.5)."""
+    flats = [f for f in feats if classify(f) == 'flatten']; ns = []
     for f in feats:
         raw = f['props'].get('Heightmap')
-        if isinstance(raw, (bytes, bytearray)):
-            ns.append(heightmap(raw).min() - min(f['heights']))
+        if not isinstance(raw, (bytes, bytearray)): continue
+        z = heightmap(raw); vals, cnt = np.unique(np.round(z, 1), return_counts=True); mode = vals[cnt.argmax()]
+        c = tuple(np.mean(f['points'], axis=0)); fwd, _ = _enu(*c)
+        def area(g):
+            xy = np.array([fwd(a, o) for a, o in g['points']])
+            return abs(0.5 * np.sum(xy[:, 0] * np.roll(xy[:, 1], -1) - np.roll(xy[:, 0], -1) * xy[:, 1]))
+        near = sorted((math.dist(c, np.mean(g['points'], axis=0)), g['heights'][0]) for g in flats)
+        if near and near[0][0] < 0.005:                  # the flatten polygon nearest the heightmap, within ~500 m
+            ns.append(mode - near[0][1])
     return float(np.median(ns)) if ns else None
 
 
@@ -199,17 +214,16 @@ def features_to_rings(feats, N=None):
         T = np.gradient(C, axis=0); T /= np.maximum(np.linalg.norm(T, axis=1, keepdims=True), 1e-9)
         Nrm = np.column_stack([-T[:, 1], T[:, 0]])
         if isinstance(hm, (bytes, bytearray)):
-            Z = heightmap(hm) - N; nh, nw = Z.shape         # rows along the line, columns across (left to right)
-            for j in range(nw - 1):
-                ring = []
-                for col, rows in ((j, range(nh)), (j + 1, range(nh - 1, -1, -1))):
-                    off = W * (col / (nw - 1) - 0.5)
-                    for r in rows:
-                        t = r / (nh - 1); q = np.array([np.interp(t * Ltot, s, xy[:, 0]), np.interp(t * Ltot, s, xy[:, 1])])
-                        k = min(int(t * (nsamp - 1)), nsamp - 1)
-                        ring.append((*inv(*(q + Nrm[k] * off)), float(Z[r, col])))
+            # footprint: a north-up square, side = LineWidth, centred on the line's midpoint; row 0 north, column 0 west
+            # (best correlation with SRTM at HECA, r 0.48; unconfirmed elsewhere)
+            Z = heightmap(hm) - N; nh, nw = Z.shape; cx, cy = xy.mean(axis=0)
+            X = lambda j: cx + W * (j / (nw - 1) - 0.5); Y = lambda i: cy + W * (0.5 - i / (nh - 1))
+            step = max(1, int(round(max(nh, nw) / 128)))
+            for j in range(0, nw - step, step):
+                ring = [(*inv(X(j), Y(i)), float(Z[i, j])) for i in range(0, nh, step)] + \
+                       [(*inv(X(j + step), Y(i)), float(Z[i, j + step])) for i in range(nh - 1 - (nh - 1) % step, -1, -step)]
                 rings.append((ring, dict(tags, role='msfs_heightmap')))
-            outline = [C[k] + Nrm[k] * W / 2 for k in range(nsamp)] + [C[k] - Nrm[k] * W / 2 for k in range(nsamp - 1, -1, -1)]
+            outline = [np.array([X(0), Y(0)]), np.array([X(nw - 1), Y(0)]), np.array([X(nw - 1), Y(nh - 1)]), np.array([X(0), Y(nh - 1)])]
         else:
             if prof:
                 tt = [t for t, _ in prof]; hh = [h for _, h in prof]
