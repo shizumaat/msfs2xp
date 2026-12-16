@@ -393,7 +393,7 @@ def _pavement_rows(layout, report, apron_surface=None):
         if len(verts) < 3:
             continue
         verts = _counter_clockwise(verts)
-        surface = (apron_surface(verts) if apron_surface else None) or TRANSPARENT
+        surface = (apron_surface(poly) if apron_surface else None) or TRANSPARENT
         rows.append(f"110 {surface} 0.25 0.00 Apron")
         if surface != TRANSPARENT:
             report["apron polygons, X-Plane surface"] = report.get("apron polygons, X-Plane surface", 0) + 1

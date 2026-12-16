@@ -1,0 +1,146 @@
+"""MSFS 2024 material ground (fork, shizumaat/msfs2xp, MIT).
+
+Packages like Sim Design Group's HECA draw their pavement with no mesh at all: the airport record's own ground polygons
+(0x00D0/0x00D3) are shaded at run time with a material, a tint and a texture repeat. This module turns them into
+X-Plane:
+- pavement polygons -> apt.dat 110 with an X-Plane surface (concrete or asphalt), so X-Plane's own close-up detail,
+  rain, puddles and snow apply;
+- decal polygons (the package's own markings, hatching, painted zones) -> draped DSF polygons on top, with the package
+  texture tiled at its own repeat and rotation.
+"""
+import math
+import re
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import geo_transform
+import pol_writer
+
+TRANSPARENT = 15
+CONCRETE_LUM = 97          # tint luminance (0-255) above which a stock pavement material is read as concrete
+PAINT_SAT = 80             # tint saturation (max - min) above which the polygon is a painted zone, not pavement
+_SURFACE_TYPE = {'CEMENT': 2, 'CONCRETE': 2, 'ASPHALT': 1, 'TARMAC': 1, 'BITUMINUS': 1, 'GRASS': 3,
+                 'DIRT': 4, 'SAND': 4, 'GRAVEL': 5}
+
+
+def load_libraries(pkg_roots):
+    """{material GUID: {'name', 'surface', 'texture'}} from every MaterialLibs/*/Library.xml under the package roots."""
+    mats = {}
+    for root in pkg_roots:
+        for lib in Path(root).glob('**/MaterialLibs/*/Library.xml'):
+            try:
+                tree = ET.parse(lib)
+            except ET.ParseError:
+                continue
+            for m in tree.iter('Material'):
+                try:
+                    g = str(uuid.UUID(m.get('Guid', '').strip('{}')))
+                except ValueError:
+                    continue
+                tex = None
+                for t in m.iter('Texture'):
+                    if 'DECAL0' in (t.get('Binding') or '') or 'ALBEDO' in (t.get('Binding') or '') or tex is None:
+                        fn = (t.get('FileName') or '').replace('\\', '/')
+                        cand = [p for p in lib.parent.glob('**/*') if p.name.lower() == Path(fn).name.lower()]
+                        if cand:
+                            tex = cand[0]
+                mats[g] = {'name': m.get('Name', ''), 'surface': (m.get('SurfaceType') or '').upper(), 'texture': tex}
+    return mats
+
+
+def _bgra(tint):
+    b, g, r, a = tint if len(tint) == 4 else (0, 0, 0, 0)
+    return r, g, b, a
+
+
+def classify(poly, mats, majority):
+    """('pavement', surface) | ('decal', None) | (None, None) for one apron polygon."""
+    m = mats.get(poly.material)
+    if m is not None:
+        s = _SURFACE_TYPE.get(m['surface'])
+        if s is not None:
+            return 'pavement', s
+        return ('decal', None) if m['texture'] else (None, None)
+    r, g, b, a = _bgra(poly.tint)
+    if a == 0:
+        return 'pavement', majority.get(poly.material, 2)          # untinted, unknown: aprons are mostly concrete
+    if max(r, g, b) - min(r, g, b) > PAINT_SAT:
+        return 'decal', None
+    return 'pavement', 2 if 0.2126 * r + 0.7152 * g + 0.0722 * b > CONCRETE_LUM else 1
+
+
+def majority_surface(aprons, mats):
+    """Stock materials with no tint on some records: the surface their tinted records mostly get."""
+    votes = {}
+    for p in aprons:
+        if p.material in mats or len(p.tint) != 4 or p.tint[3] == 0:
+            continue
+        kind, s = classify(p, mats, {})
+        if kind == 'pavement':
+            votes.setdefault(p.material, {}).setdefault(s, 0)
+            votes[p.material][s] += 1
+    return {g: max(v, key=v.get) for g, v in votes.items()}
+
+
+def apron_surface_fn(aprons, mats):
+    """f(polygon) -> X-Plane surface code for apt.dat (TRANSPARENT for decals)."""
+    maj = majority_surface(aprons, mats)
+
+    def f(poly):
+        kind, s = classify(poly, mats, maj)
+        return s if kind == 'pavement' else TRANSPARENT
+    return f
+
+
+def _texture_png(mat, tex_dir, done):
+    src = mat['texture']
+    name = 'msfsmat_' + re.sub(r'[^A-Za-z0-9_]+', '_', mat['name']).strip('_').lower() + '.png'
+    if name not in done:
+        from PIL import Image
+        Image.open(src).convert('RGBA').save(Path(tex_dir) / name)
+        done.add(name)
+    return name
+
+
+def _solid_png(rgba, tex_dir, done):
+    name = 'msfsmat_tint_%02x%02x%02x%02x.png' % rgba
+    if name not in done:
+        from PIL import Image
+        Image.new('RGBA', (8, 8), rgba).save(Path(tex_dir) / name)
+        done.add(name)
+    return name
+
+
+def decal_polygons(aprons, mats, tex_dir, polygons_dir, log=print):
+    """{(tile_lat, tile_lon): [DSF polygon dicts]} for the decal aprons, one dict per triangle, drawn in record order."""
+    maj = majority_surface(aprons, mats)
+    out, done, n = {}, set(), 0
+    for poly in aprons:
+        kind, _ = classify(poly, mats, maj)
+        if kind != 'decal' or not poly.triangles:
+            continue
+        m = mats.get(poly.material)
+        if m is not None:
+            tex = _texture_png(m, tex_dir, done)
+            rep = poly.tiling_m if poly.tiling_m > 0.01 else 25.0
+        else:
+            r, g, b, _a = _bgra(poly.tint)
+            tex = _solid_png((r, g, b, 230), tex_dir, done)
+            rep = 25.0
+        pol = pol_writer.write_pol_for_texture(polygons_dir, tex, layer_group='markings')
+        lat0, lon0 = poly.vertices[0]
+        m_lat, m_lon = geo_transform.metres_per_degree(lat0)
+        c, s = math.cos(poly.rotation), math.sin(poly.rotation)
+
+        def pt(v):
+            e, nn = (v[1] - lon0) * m_lon, (v[0] - lat0) * m_lat
+            return (v[1], v[0], (c * e + s * nn) / rep, (-s * e + c * nn) / rep)
+        for tri in poly.triangles:
+            vs = [poly.vertices[i] for i in tri]
+            tile = (math.floor(sum(v[0] for v in vs) / 3), math.floor(sum(v[1] for v in vs) / 3))
+            out.setdefault(tile, []).append({'pol_path': pol, 'points': [pt(v) for v in vs]})
+        n += 1
+    if n:
+        log(f'MSFS material ground: {n} decal polygon(s) draped ({len(done)} texture(s)).', 'info')
+    return out

@@ -110,6 +110,12 @@ _NEAR_DEG = 0.2
 @dataclass
 class Polygon:
     vertices: list  # [(lat, lon), ...]
+    # fork: MSFS 2024 ground polygon (0x00D0/0x00D3) material, shading and triangulation
+    material: str = ""      # material GUID, canonical text form ('' when none)
+    tint: tuple = ()        # (r, g, b, a) bytes at +8
+    tiling_m: float = 0.0   # texture repeat at +28
+    rotation: float = 0.0   # texture rotation (radians) at +32
+    triangles: list = _dc_field(default_factory=list)  # [(i, j, k)] into vertices, when the record carries them
 
 
 @dataclass
@@ -697,6 +703,28 @@ def _parse_apron(rec, near):
     return _vertices(rec, found[0], found[1]) if found else []
 
 
+def _apron_polygon(rec, verts):
+    """Polygon with the MSFS 2024 material fields of a 0x00D0/0x00D3 record (layout from HECA and KPHX: tint +8,
+    material GUID +12, tiling +28, rotation +32, n/t at +48, vertices +52, then t x 3 u16 triangle indices)."""
+    poly = Polygon(verts)
+    rec_id = _u16(rec, 0)
+    if rec_id not in _AP_APRON_MSFS or len(rec) < 0x34:
+        return poly
+    import uuid
+    g = bytes(rec[12:28])
+    poly.material = str(uuid.UUID(bytes_le=g)) if any(g) else ""
+    poly.tint = tuple(rec[8:12])
+    poly.tiling_m, poly.rotation = struct.unpack_from("<ff", rec, 28)
+    n, t = _u16(rec, 0x30), _u16(rec, 0x32)
+    end = 0x34 + 8 * n
+    if n == len(verts) and t and end + 6 * t <= len(rec):
+        idx = struct.unpack_from(f"<{3 * t}H", rec, end)
+        tris = [tuple(idx[i:i + 3]) for i in range(0, 3 * t, 3)]
+        if all(max(tr) < n for tr in tris):
+            poly.triangles = tris
+    return poly
+
+
 def _parse_light_string(rec, near):
     """Light string: vertex count at 8, preset-name length at 10, vertices
     from 24, then the MSFS light preset name."""
@@ -844,7 +872,7 @@ def decode_airport_layout(blob: bytes) -> AirportLayout:
             elif sub_type in _AP_APRONS:
                 verts = _parse_apron(sub, near)
                 if len(verts) >= 3:
-                    layout.aprons.append(Polygon(verts))
+                    layout.aprons.append(_apron_polygon(sub, verts))
             elif sub_type == _AP_LIGHT_STRING:
                 ls = _parse_light_string(sub, near)
                 if ls is not None and len(ls.vertices) >= 2:

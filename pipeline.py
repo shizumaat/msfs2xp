@@ -3037,6 +3037,28 @@ def _run_pipeline(opts, hooks):
                 import traceback
                 hooks.log(f"Ground bake failed ({e}); the converted ground layers are kept as they are.\n"
                           + traceback.format_exc(), "warning")
+        # MSFS 2024 material ground (fork): apron polygons with materials -> X-Plane surfaces in apt.dat, package
+        # decal materials and painted zones draped on top (HECA-style packages with no ground mesh).
+        _aprons = list(getattr(native_airport_layout, "aprons", None) or [])
+        if dsf_tiles and opts.ground_mode == "overlay" and any(getattr(a, "material", "") for a in _aprons):
+            try:
+                import ground_materials
+                _mats = ground_materials.load_libraries([pkg] + ([Path(msfs_install_root)] if msfs_install_root else []))
+                _by_material = ground_materials.apron_surface_fn(_aprons, _mats)
+                _by_bake = apron_surface
+
+                def apron_surface(poly, _a=_by_bake, _b=_by_material):
+                    s = _a(poly.vertices) if _a else None
+                    return s if s is not None else _b(poly)
+                for _k, _polys in ground_materials.decal_polygons(_aprons, _mats, tex_dir, polygons_dir,
+                                                                   log=hooks.log).items():
+                    baked_polygons[_k] = baked_polygons.get(_k, []) + _polys
+            except Exception as e:
+                import traceback
+                hooks.log(f"MSFS material ground failed ({e}).\n" + traceback.format_exc(), "warning")
+        elif apron_surface is not None:
+            _bake_fn = apron_surface
+            apron_surface = lambda poly, _a=_bake_fn: _a(poly.vertices)
         if dsf_tiles:
             objects_before = sum(len(objs) for objs in dsf_tiles.values())
             for (t_lat, t_lon), objects in dsf_tiles.items():
@@ -3457,7 +3479,9 @@ def _run_pipeline(opts, hooks):
             # and ground-vehicle routes MSFS has no equivalent for.
             rows, apt_report = apt_native.build_native_airport(
                 native_airport_layout, stock_block=matched_apt_block,
-                runway_surface=opts.runway_surface, painted_lines=opts.native_painted_lines,
+                runway_surface=opts.runway_surface,
+                painted_lines=opts.native_painted_lines or (opts.ground_mode == "overlay" and any(
+                    getattr(a, "material", "") for a in (native_airport_layout.aprons or []))),
                 flatten=opts.flatten_airport, boundary_points=airport_boundary_points,
                 apron_surface=apron_surface)
             if jetway_instances:
