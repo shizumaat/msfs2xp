@@ -758,15 +758,39 @@ def _parse_light_string(rec, near):
 def _parse_jetway(rec, near):
     """MSFS jetway (0x00DE, KPHX 2024 file, 128 bytes): the jetway SimObject placed as a library object --
     lat/lon doubles at 0x3E, heading u16 (x 360/65536) at 0x56, title length u16 at 0x5E, title from 0x64."""
-    if len(rec) < 0x66:
+    if len(rec) >= 0x66:
+        lat, lon = struct.unpack_from("<dd", rec, 0x3E)
+        if -90 <= lat <= 90 and -180 <= lon <= 180 and (near is None or near.accepts(lat, lon)):
+            hdg = _u16(rec, 0x56) * 360.0 / 65536.0
+            n = _u16(rec, 0x5E)
+            title = _string(rec[0x64:0x64 + n]) if 0 < n <= len(rec) - 0x64 else ""
+            if title:
+                return (lat, lon, hdg, title)
+    return _parse_jetway_2020(rec, near)
+
+
+def _parse_jetway_2020(rec, near):
+    """MSFS 2020 jetway (0x00DE in a 0x0056 airport record, FSimStudios CYYC: 96/104 bytes): gate name/number at 6,
+    then at 18 an embedded SimObject placement (id 0x0019, u16 size): lon/lat dwords at +4/+8, heading u16 at +22,
+    and at its end scale f32, title length u32, title, zero padding."""
+    if len(rec) < 18 + 0x24 or _u16(rec, 18) != 0x0019:
         return None
-    lat, lon = struct.unpack_from("<dd", rec, 0x3E)
-    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (near is not None and not near.accepts(lat, lon)):
+    size = _u16(rec, 20)
+    end = 18 + size
+    if end > len(rec):
         return None
-    hdg = _u16(rec, 0x56) * 360.0 / 65536.0
-    n = _u16(rec, 0x5E)
-    title = _string(rec[0x64:0x64 + n]) if 0 < n <= len(rec) - 0x64 else ""
-    return (lat, lon, hdg, title) if title else None
+    lon = _u32(rec, 22) * (360.0 / (3 * 0x10000000)) - 180.0
+    lat = 90.0 - _u32(rec, 26) * (180.0 / (2 * 0x10000000))
+    if near is not None and not near.accepts(lat, lon):
+        return None
+    hdg = _u16(rec, 18 + 22) * 360.0 / 65536.0
+    for at in range(18 + 0x24, end - 4):           # title length u32, then the title; only zero padding after it
+        n = _u32(rec, at)
+        if 0 < n <= end - at - 4 and not rec[at + 4 + n:end].strip(b"\0"):
+            title = rec[at + 4:at + 4 + n].rstrip(b"\0")
+            if title and all(32 <= c < 127 for c in title):
+                return (lat, lon, hdg, title.decode("ascii"))
+    return None
 
 
 def _parse_painted_line(rec, near):

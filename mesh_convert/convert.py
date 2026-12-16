@@ -1588,6 +1588,15 @@ _DOWNLIGHT_KW = ("streetlamp", "street_lamp", "apronlight", "apron_light",
                  "arealight", "area_light", "baselight", "base_light", "lamp")
 _NOT_DOWNLIGHT_KW = ("uplight", "up_light", "beacon", "facade", "wall", "spot_up")
 
+# fork: steady omni lights of intensity [ROOM_LIGHT_MIN_INTENSITY, ROOM_LIGHT_MAX_INTENSITY) are room lights (FSimStudios CYYC
+# ceiling points: 15-25); their reach is where intensity / d^2 falls to ROOM_LIGHT_FADE (15 -> 12 m), within
+# [ROOM_LIGHT_MIN_M, ROOM_LIGHT_MAX_M]. Small fixtures (edge lights, lamps: 0-5) keep their 1-3 m reach, and so do the
+# 1000+ intensity lights of newer packages (Jetbeam KPHX building lights 3000-10000, inibuilds KDFW 1000-2000), whose scale
+# is another one and which the owner has already looked at.
+ROOM_LIGHT_MIN_INTENSITY, ROOM_LIGHT_MAX_INTENSITY = 10.0, 1000.0
+ROOM_LIGHT_FADE, ROOM_LIGHT_MIN_M, ROOM_LIGHT_MAX_M = 0.1, 6.0, 30.0
+ROOM_LIGHT_BRIGHT = 1.5           # HDR radiance factor (stock warm floods ~1.0; apron floods here 1.5-4.5)
+
 
 def _is_downlight_fixture(model_name):
     n = (model_name or "").lower()
@@ -4269,11 +4278,18 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 # whose emissive lens sits low on the mesh (SHS_Floodlight
                 # _001) where `py` alone would miss.
                 _named_flood = _is_downlight_fixture(model_name)
+                _room = False
                 if dy < -0.3 and (py > 2.0 or _named_flood):
                     _mount = max(py, 12.0) if _named_flood else py
                     _floor = 40.0 if _named_flood else 25.0
                     size = max(size, min(120.0, max(_floor, _mount * 3.0)))
                     semi = min(semi, 0.12)
+                elif cone >= 359.0 and ROOM_LIGHT_MIN_INTENSITY <= entry["intensity"] < ROOM_LIGHT_MAX_INTENSITY:
+                    # fork: an omni room light (FSimStudios CYYC 'TerminalNewLighting': 90 ceiling points at 9-19 m,
+                    # intensity 15, no emissive interiors at all) lit nothing from the ceiling with a 1-3 m reach.
+                    # Reach to where MSFS's inverse-square falloff fades out, so the floors and walls around it light up.
+                    size = max(size, min(ROOM_LIGHT_MAX_M, max(ROOM_LIGHT_MIN_M, math.sqrt(entry["intensity"] / ROOM_LIGHT_FADE))))
+                    _room = True
 
                 # full_custom_halo's RGB is HDR radiance, not clamped [0,1]
                 # -- stock warm floods sit at ~1.0 (dim warehouse lamps).
@@ -4281,6 +4297,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 # reality, so over-drive it, scaled by the source
                 # macro_light intensity (user: "their light is low").
                 bright = min(1.5 + max(entry["intensity"], 0.0) / 10.0, 4.5)
+                if _room:
+                    bright = ROOM_LIGHT_BRIGHT              # fork: a lit room, not an over-driven apron flood
                 rb, gb, bb = min(r * bright, 6.0), min(g * bright, 6.0), min(b * bright, 6.0)
 
                 f.write(
