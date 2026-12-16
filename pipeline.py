@@ -3035,6 +3035,13 @@ def _run_pipeline(opts, hooks):
                     obj_dir, tex_dir, [pkg] + ([Path(msfs_install_root)] if msfs_install_root else []),
                     polygons_dir, temp_dir / "ground_bake", res=opts.ground_bake_res, log=hooks.log,
                     mode=opts.ground_mode)
+                try:
+                    ground_bake.decal_decks(model_files, all_placements, _resolve_original_stem, converted_stems_map, dsf_tiles, obj_dir,
+                                             tex_dir, [pkg] + ([Path(msfs_install_root)] if msfs_install_root else []),
+                                             temp_dir / "ground_bake", log=hooks.log)
+                except Exception as e:
+                    import traceback
+                    hooks.log(f"Decal decks failed ({e}).\n" + traceback.format_exc(), "warning")
             except Exception as e:
                 import traceback
                 hooks.log(f"Ground bake failed ({e}); the converted ground layers are kept as they are.\n"

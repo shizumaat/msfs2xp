@@ -3718,7 +3718,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
     # re-scan) and has no side effects, so doing it as a separate pass
     # ahead of the write loop (which DOES have side effects -- lazy
     # texture assignment) is safe.
-    _split_raised_ground_paint(builders, model_name)
+    # _split_raised_ground_paint(builders, model_name)  -- replaced by ground_bake.bridge_decks (owner: paint belongs to the bridge)
     draped_areas = {}
     builder_is_draped_map = {}
     for builder_key, builder in builders.items():

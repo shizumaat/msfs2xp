@@ -462,3 +462,119 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
     log(f'Ground bake: {n} converted draped object(s) replaced by the bake.', 'info')
     split_cross_tile(dsf_tiles, obj_dir, log)
     return polys, classify
+
+
+# ------------------------------------------------------- bridge decks ---
+DECK_NY, DECK_DY, DECK_RES, DECK_PX = 0.85, 0.2, 0.04, 4096
+
+
+def _decal_names(js):
+    return {m.get('name'): m.get('extensions', {}).get('ASOBO_material_draw_order', {}).get('drawOrderOffset', 0)
+            for m in js.get('materials', []) if 'ASOBO_material_geometry_decal' in m.get('extensions', {})}
+
+
+def _invisible(js):
+    return {m.get('name') for m in js.get('materials', []) if 'ASOBO_material_invisible' in m.get('extensions', {})}
+
+
+def _obj_tris(path):
+    V, I = [], []
+    for l in Path(path).read_text(errors='replace').splitlines():
+        w = l.split()
+        if w[:1] == ['VT']: V.append([float(x) for x in w[1:9]])
+        elif w[:1] in (['IDX10'], ['IDX']): I += [int(x) for x in w[1:]]
+    if not V or len(I) < 3: return None, None
+    return np.array(V), np.array(I[:len(I) - len(I) % 3]).reshape(-1, 3)
+
+
+def decal_decks(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tiles, obj_dir, tex_dir, pkg_roots,
+                scratch, log=print):
+    """Owner (KPHX, 2026-12-16): paint that MSFS lays on a raised surface with geometry decals (a taxiway bridge's
+    concrete, grime and taxi lines; roof grime) belongs to that surface. The converter drops such decals (they float
+    above the file's ground, like projector quads). Here every up-facing surface a decal lies on is rendered top down
+    with its decals, in MSFS draw order, into one texture, and a copy of those faces carrying it is written as
+    '<model>_deckpaint' with the model's own placement: it moves with the model and cannot float or sink.
+    Returns the number of models painted."""
+    obj_dir, tex_dir = Path(obj_dir), Path(tex_dir)
+    by_stem = {Path(f).stem: f for f in model_files}
+    texs = _Tex(pkg_roots, scratch); n = 0; done = {}
+    for p in all_placements:
+        st = resolve_stem(p)
+        if st not in by_stem: continue
+        if st not in done:
+            done[st] = None
+            try:
+                js, _ = _load_glb(by_stem[st]); dec = _decal_names(js)
+            except Exception:
+                continue
+            if not dec: continue
+            prims = [x for x in primitives(by_stem[st]) if x[0]['name'] not in _invisible(js)]
+            # only the decals the converter dropped (it keeps the ones it can place, e.g. shadow decals)
+            kept = {o.lower() for o in converted_stems_map.get(st, [])}
+            tag = lambda nm: re.sub(r'[^A-Za-z0-9]+', '_', nm or '').strip('_').lower()
+            dprims = [x for x in prims if x[0]['name'] in dec and not any(o.endswith(tag(x[0]['name'])) for o in kept)]
+            if not dprims: continue
+            ymin = min(float(P[T][:, :, 1].min()) for _, P, _, _, T in prims)
+            dh = np.unique(np.round(np.concatenate([P[T][:, :, 1].mean(1) for _, P, _, _, T in dprims]), 1))
+            dh = dh[dh > ymin + 1.0]                                  # decals on the ground are the ground bake's
+            if not len(dh): continue
+            # the surfaces the decals lie on: up-facing faces of the model's other materials at a decal's height
+            targets = []
+            for mi, P, UV, C, T in prims:
+                if mi['name'] in dec: continue
+                nrm = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+                ny = nrm[:, 1] / np.maximum(np.linalg.norm(nrm, axis=1), 1e-9)
+                y = P[T][:, :, 1].mean(1)
+                k = (np.abs(ny) > DECK_NY) & (np.abs(y[:, None] - dh[None, :]).min(1) < DECK_DY)
+                if k.any(): targets.append((mi, P, UV, C, T[k]))
+            if not targets: continue
+            # OBJ frame = (-x, y, -z) of glTF, plus whatever offset the converter applied: measured on a converted part
+            off = np.zeros(3)
+            for o in converted_stems_map.get(st, []):
+                tag = re.sub(r'[^A-Za-z0-9]+', '_', targets[0][0]['name']).strip('_')
+                if not o.endswith(tag): continue
+                V, _ = _obj_tris(obj_dir / f'{o}.obj')
+                if V is None: break
+                P0 = targets[0][1]; U = np.unique(np.concatenate([T.reshape(-1) for mi, P, UV, C, T in prims if mi['name'] == targets[0][0]['name']]))
+                G = np.column_stack([-P0[U, 0], P0[U, 1], -P0[U, 2]])
+                off = V[:, :3].min(0) - G.min(0)
+                break
+            X = np.concatenate([-P[np.unique(T), 0] for _, P, _, _, T in targets]); Z = np.concatenate([-P[np.unique(T), 2] for _, P, _, _, T in targets])
+            x0, x1, z0, z1 = X.min(), X.max(), Z.min(), Z.max()
+            res = max(DECK_RES, max(x1 - x0, z1 - z0) / DECK_PX)
+            W, H = int((x1 - x0) / res) + 1, int((z1 - z0) / res) + 1
+            cv = np.zeros((H, W, 4), np.float32)
+            order = targets + sorted(dprims, key=lambda d: dec.get(d[0]['name'], 0))
+            for mi, P, UV, C, T in order:
+                _raster(cv, (-P[:, 0] - x0) / res, (-P[:, 2] - z0) / res, mi, texs.get(mi['albedo']), UV, C, T)
+            if cv[..., 3].max() <= 0.004: continue
+            tw, th = 1 << max(3, (W - 1).bit_length()), 1 << max(3, (H - 1).bit_length())
+            img = np.zeros((th, tw, 4), np.float32); img[:H, :W] = cv
+            base = (converted_stems_map.get(st) or [st])[0]
+            base = re.match(r'(.*_[0-9a-f]{32})', base).group(1) if re.match(r'(.*_[0-9a-f]{32})', base) else st
+            tname = f'{base}_deckpaint.png'
+            Image.fromarray((np.clip(img, 0, 1) * 255 + .5).astype(np.uint8), 'RGBA').save(tex_dir / tname)
+            vt, idx = [], []
+            for mi, P, UV, C, T in targets:
+                for t in T:
+                    for v in t:
+                        x, y, z = -P[v, 0] + off[0], P[v, 1] + off[1], -P[v, 2] + off[2]
+                        vt.append('VT %.4f %.4f %.4f 0 1 0 %.6f %.6f' % (x, y, z, (-P[v, 0] - x0) / res / tw, 1.0 - (-P[v, 2] - z0) / res / th))
+                        idx.append(len(idx))
+            lines = ['I', '800', 'OBJ', '', f'TEXTURE ../textures/{tname}', f'POINT_COUNTS {len(vt)} 0 0 {len(idx)}', ''] + vt + ['']
+            lines += ['IDX10 ' + ' '.join(map(str, idx[k:k + 10])) for k in range(0, len(idx) - len(idx) % 10, 10)]
+            lines += [f'IDX {i}' for i in idx[len(idx) - len(idx) % 10:]]
+            lines += ['', 'ATTR_poly_os 2', 'ATTR_no_shadow', 'ATTR_no_cull', f'TRIS 0 {len(idx)}', '']
+            (obj_dir / f'{base}_deckpaint.obj').write_text('\n'.join(lines))
+            done[st] = f'{base}_deckpaint'; n += 1
+            log(f'Decal decks: {st}: {len(idx) // 3} surface face(s) with {sum(len(d[4]) for d in dprims)} decal triangle(s) baked at {res:.2f} m/px.', 'info')
+        name = done.get(st)
+        if not name: continue
+        parts = set(converted_stems_map.get(st, []))
+        for key, entries in dsf_tiles.items():
+            host = next((e for e in entries if e.get('name') in parts and abs(e['lat'] - p['lat']) < 1e-7
+                         and abs(e['lon'] - p['lon']) < 1e-7), None)
+            if host:
+                entries.append(dict(host, name=name)); break
+    log(f'Decal decks: {n} model(s) with decals on raised surfaces painted as part of the model.', 'info')
+    return n
