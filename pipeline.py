@@ -18,6 +18,7 @@ import logging
 import pickle
 import dataclasses
 import datetime
+import time
 from pathlib import Path
 from glob import escape as glob_escape
 from dataclasses import dataclass
@@ -2465,7 +2466,13 @@ def _run_pipeline(opts, hooks):
                 and apt_native.is_usable(native_airport_layout) and total_models):
             _model_by_stem = {m.stem: m for m in model_files}
             _ext_roots = [pkg] + ([Path(msfs_install_root)] if msfs_install_root else [])
-            for _stem in sorted(converted_stems_map):
+            _jw_stems = sorted(converted_stems_map)
+            hooks.log(f"Looking for jetway models among {len(_jw_stems)} converted model(s)...", "info")
+            _jw_t0 = time.monotonic()
+            for _jw_i, _stem in enumerate(_jw_stems, 1):
+                if _jw_i % 200 == 0 or time.monotonic() - _jw_t0 > 20:
+                    _jw_t0 = time.monotonic()
+                    hooks.log(f"Jetway check {_jw_i}/{len(_jw_stems)} models...", "info")
                 _src = _model_by_stem.get(_stem)
                 if _src is None:
                     continue
@@ -2476,6 +2483,8 @@ def _run_pipeline(opts, hooks):
                     _xml_text = ""
                 if not jetway_rig.is_jetway_xml(_xml_text):
                     continue
+                hooks.log(f"Jetway {len(jetway_models) + 1}: converting {_stem} "
+                          f"(model {_jw_i}/{len(_jw_stems)})...", "info")
                 try:
                     _jw = jetway_rig.build(_src, _xml_text, obj_dir, tex_dir, _ext_roots, f"{_stem}_jetway",
                                            opts.glass_opacity)
@@ -2663,7 +2672,12 @@ def _run_pipeline(opts, hooks):
             hooks.log(f"(MSFS authored ground unavailable: {e})", "warning")
         _apt_alt = native_airport_layout.alt_m if native_airport_layout is not None else None
 
-        for p in all_placements:
+        _pl_t0 = time.monotonic()
+        hooks.log(f"Placing {len(all_placements)} object placement(s)...", "info")
+        for _pl_i, p in enumerate(all_placements, 1):
+            if time.monotonic() - _pl_t0 > 15:
+                _pl_t0 = time.monotonic()
+                hooks.log(f"Placing objects {_pl_i}/{len(all_placements)}...", "info")
             original_stem = _resolve_original_stem(p)
             if original_stem in jetway_models:
                 jetway_instances.append((jetway_models[original_stem], p["lat"], p["lon"], p["hdg"]))
@@ -3549,6 +3563,9 @@ def _run_pipeline(opts, hooks):
             # block (if any) only contributes flows, metadata, the beacon
             # and ground-vehicle routes MSFS has no equivalent for.
             if opts.gate_airlines_dir: apt_native.GATE_AIRLINES_DIRS[:] = [opts.gate_airlines_dir]
+            hooks.log(f"Building the airport record: {len(native_airport_layout.runways)} runway(s), "
+                      f"{len(native_airport_layout.parkings)} stand(s), "
+                      f"{len(native_airport_layout.taxi_paths)} taxi path(s)...", "info")
             rows, apt_report = apt_native.build_native_airport(
                 native_airport_layout, stock_block=matched_apt_block,
                 runway_surface=opts.runway_surface,

@@ -58,9 +58,12 @@ def _lod0(mdir, xml_text):
 def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None, log=print):
     """Convert each jetway type once and append (jetway, lat, lon, hdg) to instances. Returns the count placed."""
     idx = index(pkg); built = {}; placed = 0; missing = set()
-    for lat, lon, hdg, title in jetways:
+    n_types = len({t.lower() for _a, _b, _c, t in jetways})
+    for i, (lat, lon, hdg, title) in enumerate(jetways, 1):
         key = title.lower()
         if key not in built:
+            log(f'Airport-record jetway type {len(built) + 1}/{n_types}: converting {title} '
+                f'(gate {i}/{len(jetways)})...', 'info')
             jw = None
             if key in idx:
                 mdir, xml = idx[key]
