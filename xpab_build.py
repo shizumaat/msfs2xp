@@ -15,7 +15,7 @@ on_event(dict): progress, as kit.msfs_pack:
     {'step': 'done', 'pack': pack}
 Without on_event the events go to stdout as JSON lines. Any PipelineOptions field can be passed in **options.
 """
-import json, re, sys
+import json, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -34,9 +34,6 @@ class _Events(PipelineHooks):
 
     def log(self, text, level='info'):
         self.ev({'step': 'log', 'level': level, 'text': str(text)})
-        m = re.search(r'Compiled DSF: (\S+\.dsf)', str(text))
-        if m:
-            self.ev({'step': 'dsf', 'tile': m.group(1), 'ok': True})
 
     def progress(self, step, value, maximum=100):
         self.ev({'step': 'convert', 'stage': step, 'i': int(value), 'n': int(maximum)})
@@ -49,6 +46,8 @@ def build(src, pack, jetways='convert', on_event=None, **options):
     opts = PipelineOptions(pkg_dir=str(src), out_dir=str(pack), prompt_replacements=False,
                            usable_jetways=True, xplane_jetways=(jetways == 'xplane'), **options)
     run_pipeline(opts, _Events(ev))
+    for d in sorted(Path(pack).glob('Earth nav data/*/*.dsf')):         # the compiler prints, not logs: report the tiles here
+        ev({'step': 'dsf', 'tile': d.name, 'ok': d.stat().st_size > 0})
     ev({'step': 'done', 'pack': str(pack)})
     return str(pack)
 
