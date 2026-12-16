@@ -144,14 +144,30 @@ _WEAR_KEYWORDS = ("decal", "dirt", "crack", "stain", "leak", "grud", "grunge", "
                   "tileseam", "manhole", "gutter", "grate", "drain")
 
 
-def _draped_group_for_texture(texture):
+_MARKING_MODEL_KEYWORDS = ("marking", "_lines", "lines_", "stripe", "paint")
+
+
+def _is_marking_model(names):
+    """True when a draped layer's model/object names say it is paint."""
+    return any(k in str(n).lower() for n in names or () for k in _MARKING_MODEL_KEYWORDS)
+
+
+def _draped_group_for_texture(texture, names=None):
     """Which of the five ordered draped draw bands a same-texture layer
     belongs in, by keyword match on its texture file name -- see the
     _DRAPED_GROUP_* comment. Order of the checks matters: a solid
     black/white 'ground' fill is base, not a marking; 'SignDecals' is
-    signage, not wear."""
+    signage, not wear.
+
+    names: the layer's model/object names. A plain white texture tinted per
+    material is also how some packages paint their lines (Tailwind CYXY's
+    'YellowMarkings' / 'RedMarkings' on cyxy_gp_white): a layer whose
+    model is named as markings stays a marking, or it was sent under the
+    asphalt and every taxi line at the airport disappeared."""
     name = Path(texture).name.lower()
     if any(k in name for k in _GROUND_FILL_KEYWORDS):
+        if _is_marking_model(names):
+            return _DRAPED_GROUP_LINES
         return _DRAPED_GROUP_GROUND
     if any(k in name for k in _SIGN_KEYWORDS):
         return _DRAPED_GROUP_SIGNS
@@ -255,7 +271,7 @@ def _marking_colour_role(texture):
     return _MARKING_ROLE_OTHER
 
 
-def _rank_band_by_family(band_area_by_stem, family_by_stem):
+def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=()):
     """Assign every draped stem in ONE draw band an ATTR_layer_group_draped
     offset. Stems collapse into ranking families (_family_key) FIRST -- so
     the ~50 per-placement bakes of one dirt decal, or the retint copies of
@@ -267,7 +283,13 @@ def _rank_band_by_family(band_area_by_stem, family_by_stem):
     shares that family's offset. Used for every band EXCEPT `markings`,
     which is ranked per-texture by footprint area (a coloured bed forced to
     the bottom) so colour variants of one marking keep distinct slots --
-    see the call site."""
+    see the call site.
+
+    cutout_stems: stems drawn with alpha (MASK/BLEND). A family made only of
+    them is an overlay, so it goes above every opaque family whatever its
+    area: Tailwind CYXY's alpha-edged 'AsphaltEdges' strips cover more
+    ground than the opaque asphalt they soften, and ranked by area alone
+    they went under it -- the asphalt's raw saw-toothed border showed."""
     if not band_area_by_stem:
         return {}
     fam_area = {}
@@ -276,8 +298,10 @@ def _rank_band_by_family(band_area_by_stem, family_by_stem):
         fam = family_by_stem.get(stem, stem)
         fam_area[fam] = fam_area.get(fam, 0.0) + area
         fam_members.setdefault(fam, []).append(stem)
+    cutout = set(cutout_stems)
+    fam_cutout = {f: all(m in cutout for m in ms) for f, ms in fam_members.items()}
     out = {}
-    for slot_i, fam in enumerate(sorted(fam_area, key=lambda f: fam_area[f], reverse=True)):
+    for slot_i, fam in enumerate(sorted(fam_area, key=lambda f: (fam_cutout[f], -fam_area[f]))):
         offset = max(-5, min(5, -5 + slot_i))
         for stem in fam_members[fam]:
             out[stem] = offset
@@ -1238,7 +1262,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
             merged_alpha_mode = "MASK"
         else:
             merged_alpha_mode = "OPAQUE"
-        merged_group = _draped_group_for_texture(texture)
+        merged_group = _draped_group_for_texture(texture, [ir.name for _, ir in members] + [e.get("name", "") for e, _ in members])
 
         # No vertex-to-vertex position weld for painted markings (not
         # needed -- _component_size_split reads the source objects' own
@@ -1332,7 +1356,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
             area = _mesh_surface_area(ir.positions, ir.indices)
         single_texture[key] = ir.texture
         single_areas[key] = area or 0.0
-        single_groups[key] = _draped_group_for_texture(ir.texture)
+        single_groups[key] = _draped_group_for_texture(ir.texture, [ir.name, entry.get("name", "")])
         single_families[key] = _family_key(ir.texture)
 
         # Seam-weld an unmerged base-pavement mesh's tiles too -- LHBP's
@@ -1360,6 +1384,9 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
     group_by_stem.update(single_groups)
     family_by_stem = {m["stem"]: _family_key(m["texture"]) for m in pending_merges}
     family_by_stem.update(single_families)
+
+    cutout_stems = {m["stem"] for m in pending_merges if m.get("alpha_mode") in ("MASK", "BLEND")}
+    cutout_stems |= {f"_single_{i}" for i, (_e, ir) in enumerate(singles) if ir.alpha_mode in ("MASK", "BLEND")}
 
     offsets_by_stem = {}
     for band in _DRAPED_GROUP_ORDER:
@@ -1423,7 +1450,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                  f"routed to the '{band}' draw band -- more than its 11 (-5..+5) offset slots, so the "
                  f"lowest-priority ones clamp onto the +5 slot together. Still far better than the whole "
                  f"tile's layers fighting for one band.", "warning")
-        offsets_by_stem.update(_rank_band_by_family(band_areas, family_by_stem))
+        offsets_by_stem.update(_rank_band_by_family(band_areas, family_by_stem, cutout_stems))
 
     def _to_tile_frame(ir, lat, lon, hdg):
         pos = np.empty((len(ir.positions), 3), dtype=np.float64)
@@ -1542,7 +1569,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                                     "positions": _pp, "indices": s_ir.indices})
         for entry in passthrough:
             ir = _load_candidate(obj_dir, entry.get("name", ""))
-            _pg = _draped_group_for_texture(ir.texture) if ir is not None else None
+            _pg = _draped_group_for_texture(ir.texture, [ir.name, entry.get("name", "")]) if ir is not None else None
             if (ir is None or not len(ir.positions) or _pg not in _PAVEMENT_FILL_BANDS):
                 continue
             pave_pieces.append({"texture": ir.texture, "alpha": ir.alpha_mode,
@@ -1575,7 +1602,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                 if ir is None or not len(ir.positions):
                     continue
                 allp.append({"kind": "passthrough", "stem": entry["name"], "texture": ir.texture,
-                             "group": _draped_group_for_texture(ir.texture), "alpha": ir.alpha_mode,
+                             "group": _draped_group_for_texture(ir.texture, [ir.name, entry.get("name", "")]), "alpha": ir.alpha_mode,
                              "pos": _to_tile_frame(ir, entry["lat"], entry["lon"], entry.get("hdg", 0.0)),
                              "idx": np.asarray(ir.indices)})
             for bi, bm in enumerate(bridge_meshes):

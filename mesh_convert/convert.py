@@ -365,6 +365,22 @@ def quat_to_matrix(q):
     return m
 
 
+def msfs_node_scale(scale):
+    """The scale MSFS draws a node with. MSFS has no non-uniform node scale
+    (SDK, glTF format: "hierarchical non-uniform scaling" unsupported) and
+    draws such a node uniformly at the geometric mean of its three scales.
+    Tailwind CYXY's terminal window frames (scale 0.618, 0.719, 0.618,
+    geometry ~500 m from the node's pivot like its siblings') line up with
+    the walls only that way: bounding-box overlap with the sibling walls
+    0.96 at the mean, 0.34 taken as authored (frames ~15 m off the
+    building). Mirrored (negative) scales are left as authored."""
+    s = [float(v) for v in scale]
+    if min(s) <= 0.0 or max(s) - min(s) <= 1e-4 * max(s):
+        return s
+    g = (s[0] * s[1] * s[2]) ** (1.0 / 3.0)
+    return [g, g, g]
+
+
 def node_local_matrix(node):
     if "matrix" in node:
         return np.array(node["matrix"], dtype=np.float64).reshape(4, 4, order="F")
@@ -374,7 +390,7 @@ def node_local_matrix(node):
     r = quat_to_matrix(node["rotation"]) if "rotation" in node else np.eye(4)
     s = np.eye(4)
     if "scale" in node:
-        sx, sy, sz = node["scale"]
+        sx, sy, sz = msfs_node_scale(node["scale"])
         s[0, 0], s[1, 1], s[2, 2] = sx, sy, sz
     return t @ r @ s
 
@@ -387,7 +403,7 @@ def _node_scale_only(node):
         m3 = np.array(node["matrix"], dtype=np.float64).reshape(4, 4, order="F")[:3, :3]
         return np.linalg.norm(m3, axis=0)
     if "scale" in node:
-        return np.array(node["scale"], dtype=np.float64)
+        return np.array(msfs_node_scale(node["scale"]), dtype=np.float64)
     return np.array([1.0, 1.0, 1.0])
 
 
@@ -1769,7 +1785,14 @@ def _external_texture_index(one_dir):
         try:
             for p in Path(one_dir).rglob("*"):
                 if p.suffix.lower() in _EXTERNAL_TEXTURE_EXTENSIONS and p.is_file():
-                    index.setdefault(clean_texture_stem(p.name), p)
+                    stem = clean_texture_stem(p.name)
+                    index.setdefault(stem, p)
+                    # extract_image looks textures up by their sanitized
+                    # stem: a file name with spaces or commas (Tailwind
+                    # CYXY "ATC TOWER MAIN_ALBD.PNG.DDS", "ATC ,
+                    # INETERIOR_ALBD") was never found -- the tower and
+                    # the Beringia centre came out untextured, white
+                    index.setdefault(sanitize_name(stem), p)
         except OSError:
             pass
         _EXTERNAL_TEXTURE_INDEX_CACHE[key] = index
@@ -2364,6 +2387,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
     # elevated flat surface (a roof, a bridge top) still can't qualify
     # just because it's flat.
     _NEAR_GROUND_FLAT_TOLERANCE_M = 2.0
+    _GROUND_PAINT_TOLERANCE_M = 0.25        # fork: a blended flat sheet this close to the model's y=0 is ground paint
+    _GLASS_NAME_HINT = re.compile(r'glass|glaz|window|skylight', re.I)
     # Deliberately looser than flat_fraction_threshold (0.98) -- see the
     # long comment where this is consumed (builder.is_near_ground_flat)
     # for the real measured numbers this was picked from.
@@ -2784,6 +2809,15 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                             # Ground-paint files (nearly all flat) follow MSFS's terrain metres above their origin: still draped
                             and (abs(_mat_ref_height) <= _NEAR_GROUND_FLAT_TOLERANCE_M or file_flat_fraction >= 0.9)
                         )
+                        # fork: a BLENDED flat sheet at the model's own ground is ground paint even when the model reaches
+                        # far below it (FSimStudios CYYC 'Terminal_Processed' FSS_CYYC_BaseAO1: a 1.4 km ambient-occlusion
+                        # sheet 5 cm up in a terminal that has parts metres underground). Left rigid it hovered and cast
+                        # blocky shadows across the aprons.
+                        if (not builder.is_near_ground_flat and mat.get("alphaMode") == "BLEND"
+                                and _mat_flat_fraction >= _NEAR_GROUND_FLAT_FRACTION_THRESHOLD
+                                and _mat_ref_height is not None and abs(_mat_ref_height) <= _GROUND_PAINT_TOLERANCE_M
+                                and not _GLASS_NAME_HINT.search(mat.get("name", "") or "")):
+                            builder.is_near_ground_flat = True
                         # This flag now feeds is_draped directly (see the
                         # pre-pass a bit further down in convert()) instead
                         # of triggering a rigid vertical snap -- CONFIRMED
