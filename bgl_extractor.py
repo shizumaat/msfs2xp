@@ -2008,7 +2008,8 @@ def _parse_one_bgl(bgl_path_str, models_dir_str, scan_terrain_vectors=True):
     bgl = Path(bgl_path_str)
     models_dir = Path(models_dir_str)
 
-    key_parts = (cache_utils.file_identity(bgl), cache_utils.module_version(__file__), str(scan_terrain_vectors))
+    key_parts = (cache_utils.file_identity(bgl), cache_utils.module_version(__file__),
+                 cache_utils.module_version(airport_layout.__file__), str(scan_terrain_vectors))   # fork: layout parse changes too
     cached = cache_utils.get("bgl_parse", *key_parts)
     if cached is not None:
         result, model_filenames = cached
