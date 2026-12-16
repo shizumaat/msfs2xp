@@ -572,6 +572,49 @@ def _norm_rwy(name):
     return (digits.lstrip("0") or "0") + n[len(digits):]
 
 
+def _one_runway_chain(edges, runway_geo, nodes, plane, merge_m=1.0):
+    """MSFS can lay two overlapping paths along one runway (its runway path
+    and a taxi path for backtracking, each with exits attached). Rebuild
+    each runway as ONE chain through all of its centreline nodes in order,
+    merging nodes closer than `merge_m`; every other edge is re-pointed at
+    the merged nodes."""
+    merged = {}
+    chains = []
+    keep = []
+    by_runway = {}
+    for e in edges:
+        if e[4] is None:
+            keep.append(e)
+        else:
+            by_runway.setdefault(e[4], []).append(e)
+    for ri, rs in by_runway.items():
+        _rw, ra, rb = runway_geo[ri]
+        ux, uy = rb[0] - ra[0], rb[1] - ra[1]
+        rl = math.hypot(ux, uy) or 1.0
+        ux, uy = ux / rl, uy / rl
+        pts = sorted({n for e in rs for n in e[:2]},
+                     key=lambda n: (plane.xy(*nodes[n])[0] - ra[0]) * ux + (plane.xy(*nodes[n])[1] - ra[1]) * uy)
+        order = []
+        for n in pts:
+            if order:
+                q, r = plane.xy(*nodes[order[-1]]), plane.xy(*nodes[n])
+                if math.hypot(q[0] - r[0], q[1] - r[1]) < merge_m:
+                    merged[n] = order[-1]
+                    continue
+            order.append(n)
+        name, kind = rs[0][3], rs[0][2]
+        chains += [(order[i], order[i + 1], kind, name, ri) for i in range(len(order) - 1)]
+    out = []
+    seen = set()
+    for a, b, kind, name, ri in keep:
+        a, b = merged.get(a, a), merged.get(b, b)
+        if a == b or (min(a, b), max(a, b)) in seen:
+            continue
+        seen.add((min(a, b), max(a, b)))
+        out.append((a, b, kind, name, ri))
+    return chains + out
+
+
 def _on_runway_centreline(xa, xb, runway_geo, lateral_m=3.0, max_angle_deg=3.0):
     """Index of the runway whose centreline this edge lies on (both ends
     within `lateral_m` of it, between its ends, and parallel to it), else None."""
@@ -667,6 +710,7 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
                 edges.append((a, b, f"taxiway_{_width_class_from_width(p.width_m)}", p.name, None))
     if not edges and not truck:
         return []
+    edges = _one_runway_chain(edges, runway_geo, nodes, plane)
 
     # Hot zones: from each runway's own edges, walk the network until a
     # hold-short node, staying within a band around the runway.
