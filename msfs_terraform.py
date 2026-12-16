@@ -287,3 +287,67 @@ if __name__ == '__main__':
     rings = features_to_rings(feats, N)
     write_patch_osm(rings, out / f'{x.icao or "airport"}_msfs.patch.osm', x.icao)
     print(len(rings), 'patch rings written to', out)
+
+
+# ------------------------------------------------------------------ XPTerrainBuilder authored ground
+def _line_with_z(f):
+    """[(lon, lat, z MSL)] along a terraform line: LineProfile (height, t along the line) where present, else the
+    per-point heights; vertices at every profile break"""
+    pts = f['points']; lat0, lon0 = pts[0]; fwd, inv = _enu(lat0, lon0)
+    xy = np.array([fwd(a, o) for a, o in pts]); s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))])
+    L = s[-1] or 1.0; prof = _profile(f['props'].get('LineProfile'))
+    ts = sorted(set((s / L).round(6).tolist()) | ({round(t, 6) for t, _ in prof} if prof else set()))
+    out = []
+    for t in ts:
+        x, y = np.interp(t * L, s, xy[:, 0]), np.interp(t * L, s, xy[:, 1])
+        z = np.interp(t, [p[0] for p in prof], [p[1] for p in prof]) if prof else np.interp(t * L, s, f['heights'])
+        la, lo = inv(x, y); out.append([round(lo, 9), round(la, 9), round(float(z), 3)])
+    return out
+
+
+def authored_ground(feats, icao='', N=None):
+    """XPTerrainBuilder's xptb.authored_ground/1 FeatureCollection: flatten plates, ribbons and heightmaps, every height
+    metres MSL, every feature with its exact footprint; exclusions left out; raw MSFS properties under 'msfs'."""
+    if N is None: N = geoid_undulation(feats)
+    out = []
+    for f in feats:
+        c = classify(f); p = f['props']
+        raw = {k: (v if not isinstance(v, (bytes, bytearray)) else f'<{len(v)} bytes>') for k, v in p.items()}
+        fall = float(p.get('FlattenFalloff') or 0)
+        if c == 'flatten':
+            ring = [[round(lo, 9), round(la, 9)] for la, lo in f['points']]
+            if ring[0] != ring[-1]: ring.append(ring[0])
+            out.append({'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [ring]},
+                        'properties': {'kind': 'flatten', 'z_m': round(f['heights'][0], 3), 'falloff_m': fall,
+                                       'layer': p.get('Layer', 0), 'msfs': raw}})
+        elif c == 'terraform_line' and isinstance(p.get('Heightmap'), (bytes, bytearray)):
+            if N is None: continue
+            Z = heightmap(p['Heightmap']) - N; nh, nw = Z.shape; W = float(p.get('LineWidth') or 0)
+            (la, lo) = np.mean(f['points'], axis=0); fwd, inv = _enu(la, lo)
+            corners = [inv(-W / 2, W / 2), inv(W / 2, W / 2), inv(W / 2, -W / 2), inv(-W / 2, -W / 2)]
+            ring = [[round(b, 9), round(a, 9)] for a, b in corners]; ring.append(ring[0])
+            out.append({'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [ring]},
+                        'properties': {'kind': 'heightmap', 'rows': nh, 'cols': nw, 'row0': 'north', 'col0': 'west',
+                                       'z_m': np.round(Z, 3).ravel().tolist(), 'falloff_m': fall,
+                                       'footprint_confirmed': False, 'layer': p.get('Layer', 0), 'msfs': raw}})
+        elif c == 'terraform_line':
+            out.append({'type': 'Feature', 'geometry': {'type': 'LineString', 'coordinates': _line_with_z(f)},
+                        'properties': {'kind': 'ribbon', 'width_m': float(p.get('LineWidth') or 0), 'falloff_m': fall,
+                                       'layer': p.get('Layer', 0), 'msfs': raw}})
+    return {'type': 'FeatureCollection', 'schema': 'xptb.authored_ground/1', 'source': 'msfs', 'icao': icao,
+            'height_datum': 'msl', 'geoid_undulation_m': None if N is None else round(N, 3), 'features': out}
+
+
+def write_authored_ground(pkg_dirs, out_path, icao='', log=print):
+    """Decode every BGL of the package(s) and write <pack>/msfs_terrain.geojson; nothing written without terrain."""
+    feats = []
+    for d in pkg_dirs:
+        feats += decode_package(d)
+    fc = authored_ground(feats, icao)
+    if not fc['features']:
+        return None
+    Path(out_path).write_text(json.dumps(fc))
+    from collections import Counter
+    log(f"MSFS terrain: {dict(Counter(f['properties']['kind'] for f in fc['features']))}, geoid {fc['geoid_undulation_m']} m "
+        f"-> {Path(out_path).name}")
+    return out_path

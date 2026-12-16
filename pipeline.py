@@ -2873,6 +2873,17 @@ def _run_pipeline(opts, hooks):
         except Exception as e:
             hooks.log(f"(couldn't write {PLACEMENT_REPORT_NAME}: {e})", "warning")
 
+        # MSFS terraforming (flatten plates, ramps, heightmaps) for XPTerrainBuilder, beside the placement report:
+        # inside these footprints its auto patch takes this as the ground and keeps our objects as authored.
+        try:
+            import msfs_terraform
+            msfs_terraform.write_authored_ground(
+                [pkg], out / "msfs_terrain.geojson",
+                native_airport_layout.ident if native_airport_layout is not None else "",
+                log=lambda m: hooks.log(m, "info"))
+        except Exception as e:
+            hooks.log(f"(couldn't write msfs_terrain.geojson: {e})", "warning")
+
         if agl_placement_count:
             hooks.log(f"{agl_placement_count} placement(s) use native DSF AGL height placement to fix floating/sunken SPB-attached or upper-floor objects.", "info")
         if _height_stats["msl"] or _height_stats["below_origin"]:
