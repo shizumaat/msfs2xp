@@ -2563,6 +2563,18 @@ def _run_pipeline(opts, hooks):
         # extent; grid posts around every placement; the grid levelled
         # under buildings on steep ground (largest first); then each
         # placement's fitted copies. The heavy steps run across processes.
+        # MSFS authored ground (msfs_terrain.geojson, read by XPTerrainBuilder): with it the terrain under our
+        # objects is the author's own, so heights are written as the author placed them -- MSL inside a flatten
+        # or ribbon core (its height + the MSFS AGL) and for MSFS MSL placements, AGL everywhere else.
+        _authored = None
+        _authored_msl = 0
+        try:
+            import msfs_terraform
+            _authored = msfs_terraform.AuthoredGround.from_package([pkg]) or None
+        except Exception as e:
+            hooks.log(f"(MSFS authored ground unavailable: {e})", "warning")
+        _apt_alt = native_airport_layout.alt_m if native_airport_layout is not None else None
+
         precomputed_fits = {}
         precomputed_lifts = {}
         ground = None        # the shared ground_grid.Grid
@@ -2632,6 +2644,9 @@ def _run_pipeline(opts, hooks):
 
                     _grid_path = temp_dir / "ground_grid.npz"
                     ground.save(_grid_path)
+                    if _authored is not None:
+                        # objects keep their MSFS heights on the author's ground: no fitted copies
+                        _jobs = {}
                     with ProcessPoolExecutor(max_workers=_workers) as _ex:
                         _futs = [
                             _ex.submit(_terrain_fit_group_worker, _st, _la, _lo, _hd, _skip_d, _obj_dir_s, _xp_s,
@@ -2660,17 +2675,6 @@ def _run_pipeline(opts, hooks):
         # in one pass after this loop -- see _per_object_exclusion_rects.
         _footprint_exclusion_candidates = []
 
-        # MSFS authored ground (msfs_terrain.geojson, read by XPTerrainBuilder): with it the terrain under our
-        # objects is the author's own, so heights are written as the author placed them -- MSL inside a flatten
-        # or ribbon core (its height + the MSFS AGL) and for MSFS MSL placements, AGL everywhere else.
-        _authored = None
-        _authored_msl = 0
-        try:
-            import msfs_terraform
-            _authored = msfs_terraform.AuthoredGround.from_package([pkg]) or None
-        except Exception as e:
-            hooks.log(f"(MSFS authored ground unavailable: {e})", "warning")
-        _apt_alt = native_airport_layout.alt_m if native_airport_layout is not None else None
 
         _pl_t0 = time.monotonic()
         hooks.log(f"Placing {len(all_placements)} object placement(s)...", "info")
@@ -2731,7 +2735,11 @@ def _run_pipeline(opts, hooks):
                 # never replaces the shared original other placements use.
                 _fit_gk = terrain_fit.group_key(generated_stems, abs_lat, abs_lon, p["hdg"], use_pol_polygons)
                 fit_results = precomputed_fits.get(_fit_gk)
-                if fit_results is None:
+                if _authored is not None:
+                    # placed as the author placed it (see below): no terrain-fitted copy
+                    fit_results = {s_: (s_, False, "authored_ground") for s_ in generated_stems}
+                    ground_lift = 0.0
+                elif fit_results is None:
                     fit_results = terrain_fit.get_or_create_fitted_group(
                         obj_dir, generated_stems, abs_lat, abs_lon, p["hdg"], xplane_root,
                         skip_draped_positions=use_pol_polygons, grid=ground,
@@ -3451,9 +3459,14 @@ def _run_pipeline(opts, hooks):
         try:
             _used = {e.get("name") for objs in dsf_tiles.values() for e in objs}
             _dropped = 0
-            for _tf in list(obj_dir.glob("*_tfit*.obj")):
-                if _tf.stem not in _used:
-                    for _side in obj_dir.glob(f"{glob_escape(_tf.stem)}.*"):
+            # one directory listing, grouped by stem: a glob per copy re-read
+            # the whole folder each time (KDFW: 15,495 copies x 40,000 files, 7 min)
+            _by_stem = {}
+            for _f in obj_dir.iterdir():
+                _by_stem.setdefault(_f.name.split(".", 1)[0], []).append(_f)
+            for _stem, _files in _by_stem.items():
+                if "_tfit" in _stem and _stem not in _used and any(f.suffix == ".obj" for f in _files):
+                    for _side in _files:
                         _side.unlink(missing_ok=True)
                     _dropped += 1
             if _dropped:
