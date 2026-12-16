@@ -151,7 +151,15 @@ def _build_pool_and_scal(tile_lat, tile_lon, objects, include_elevation):
     scal_payload += struct.pack('<ff', lat_scale, float(lat_off))
     scal_payload += struct.pack('<ff', 360.0, 0.0)
 
-    if include_elevation:
+    if include_elevation == 'msl':
+        # explicit MSL heights: the plane spans this pool's own range (snapped to whole metres, at least 64 m),
+        # so 16 bits give about a millimetre
+        zs = [o['msl'] for o in objects]
+        z_off = math.floor(min(zs)) - 1.0
+        z_span = float(max(64, math.ceil(max(zs) - z_off) + 1))
+        pool_payload += _encode_plane_raw(zs, z_off, z_off + z_span)
+        scal_payload += struct.pack('<ff', z_span, z_off)
+    elif include_elevation:
         pool_payload += _encode_plane_raw(
             [o['agl'] for o in objects], _AGL_HEIGHT_OFFSET, _AGL_HEIGHT_OFFSET + _AGL_HEIGHT_SCALE
         )
@@ -228,7 +236,7 @@ def _chunks(items, size):
     return [items[i:i + size] for i in range(0, len(items), size)]
 
 
-def build_geod_atom(tile_lat, tile_lon, draped_chunks, agl_chunks, polygon_chunks=None):
+def build_geod_atom(tile_lat, tile_lon, draped_chunks, agl_chunks, polygon_chunks=None, msl_chunks=None):
     """Builds the single GEOD atom. Pool order: every 3-plane terrain-draped
     object chunk (at least one, even if empty, so a tile with no objects
     still has the pool 0 it always had), then every 4-plane AGL object
@@ -243,6 +251,11 @@ def build_geod_atom(tile_lat, tile_lon, draped_chunks, agl_chunks, polygon_chunk
         inner += _build_pool_and_scal(tile_lat, tile_lon, chunk, include_elevation=False)
         draped_idx.append(next_index)
         next_index += 1
+    msl_idx = []
+    for chunk in (msl_chunks or []):
+        inner += _build_pool_and_scal(tile_lat, tile_lon, chunk, include_elevation='msl')
+        msl_idx.append(next_index)
+        next_index += 1
     for chunk in (agl_chunks or []):
         inner += _build_pool_and_scal(tile_lat, tile_lon, chunk, include_elevation=True)
         agl_idx.append(next_index)
@@ -251,6 +264,8 @@ def build_geod_atom(tile_lat, tile_lon, draped_chunks, agl_chunks, polygon_chunk
         inner += _build_polygon_pool_and_scal(tile_lat, tile_lon, chunk["points"])
         polygon_idx.append(next_index)
         next_index += 1
+    if msl_chunks is not None:
+        return pack_atom(b'DOEG', inner), draped_idx, agl_idx, polygon_idx, msl_idx
     return pack_atom(b'DOEG', inner), draped_idx, agl_idx, polygon_idx
 
 
@@ -296,7 +311,8 @@ def _set_definition(cmds, def_idx):
 
 
 def build_cmds_atom(draped_chunks, agl_chunks, unique_names, polygon_chunks=None,
-                    draped_pool_indices=None, agl_pool_indices=None, polygon_pool_indices=None):
+                    draped_pool_indices=None, agl_pool_indices=None, polygon_pool_indices=None,
+                    msl_chunks=None, msl_pool_indices=None):
     """draped_chunks/agl_chunks: object lists, one per pool, in the order
     build_geod_atom wrote them (their pool indices are passed back in
     alongside). polygon_chunks: list of {"points": [...], "ranges":
@@ -323,6 +339,13 @@ def build_cmds_atom(draped_chunks, agl_chunks, unique_names, polygon_chunks=None
     for chunk, pool_idx in zip(draped_chunks, draped_pool_indices):
         cmds += struct.pack('<BH', 1, pool_idx)
         emit(chunk)
+
+    if msl_chunks:
+        # explicit MSL: dsf_Comment_AGL(2) with want_agl=0 (MSL is the reader's default; said anyway)
+        cmds += struct.pack('<BBHi', 32, 6, 2, 0)
+        for chunk, pool_idx in zip(msl_chunks, msl_pool_indices):
+            cmds += struct.pack('<BH', 1, pool_idx)
+            emit(chunk)
 
     if agl_chunks:
         # dsf_Cmd_Comment8(32), commentLen=6, dsf_Comment_AGL(2), want_agl=1
@@ -462,8 +485,9 @@ def build_dsf(tile_lat, tile_lon, objects, out_path: Path, exclusions=None, excl
     # (a real "agl" value, in meters) go through the second, 4-plane AGL
     # pool built below; everything else keeps using the ordinary
     # terrain-draped pool exactly as before.
-    draped_objects = [o for o in objects if abs(o.get("agl", 0.0)) < 0.01]
-    agl_objects = [o for o in objects if abs(o.get("agl", 0.0)) >= 0.01]
+    msl_objects = [o for o in objects if o.get("msl") is not None]
+    draped_objects = [o for o in objects if o.get("msl") is None and abs(o.get("agl", 0.0)) < 0.01]
+    agl_objects = [o for o in objects if o.get("msl") is None and abs(o.get("agl", 0.0)) >= 0.01]
 
     polygons = polygons or []
     unique_pol_paths = []
@@ -503,11 +527,12 @@ def build_dsf(tile_lat, tile_lon, objects, out_path: Path, exclusions=None, excl
     atom_defn = pack_atom(b'NFED', atom_tert + atom_objt + atom_poly + atom_netw + atom_demn)
     draped_chunks = _chunks(draped_objects, _MAX_OBJECT_POOL_POINTS) or [[]]
     agl_chunks = _chunks(agl_objects, _MAX_OBJECT_POOL_POINTS)
-    atom_geod, draped_idx, agl_idx, polygon_pool_indices = build_geod_atom(
-        tile_lat, tile_lon, draped_chunks, agl_chunks, polygon_chunks)
+    msl_chunks = _chunks(msl_objects, _MAX_OBJECT_POOL_POINTS)
+    atom_geod, draped_idx, agl_idx, polygon_pool_indices, msl_idx = build_geod_atom(
+        tile_lat, tile_lon, draped_chunks, agl_chunks, polygon_chunks, msl_chunks=msl_chunks)
     atom_cmds = build_cmds_atom(
         draped_chunks, agl_chunks, unique_obj_names, polygon_chunks,
-        draped_idx, agl_idx, polygon_pool_indices)
+        draped_idx, agl_idx, polygon_pool_indices, msl_chunks=msl_chunks, msl_pool_indices=msl_idx)
 
     dsf_header = b'XPLNEDSF' + struct.pack('<I', 1)
     full_dsf_data = dsf_header + atom_head + atom_defn + atom_geod + atom_cmds

@@ -2651,6 +2651,18 @@ def _run_pipeline(opts, hooks):
         # in one pass after this loop -- see _per_object_exclusion_rects.
         _footprint_exclusion_candidates = []
 
+        # MSFS authored ground (msfs_terrain.geojson, read by XPTerrainBuilder): with it the terrain under our
+        # objects is the author's own, so heights are written as the author placed them -- MSL inside a flatten
+        # or ribbon core (its height + the MSFS AGL) and for MSFS MSL placements, AGL everywhere else.
+        _authored = None
+        _authored_msl = 0
+        try:
+            import msfs_terraform
+            _authored = msfs_terraform.AuthoredGround.from_package([pkg]) or None
+        except Exception as e:
+            hooks.log(f"(MSFS authored ground unavailable: {e})", "warning")
+        _apt_alt = native_airport_layout.alt_m if native_airport_layout is not None else None
+
         for p in all_placements:
             original_stem = _resolve_original_stem(p)
             if original_stem in jetway_models:
@@ -2758,6 +2770,20 @@ def _run_pipeline(opts, hooks):
                     }
                     if footprint_area is not None:
                         entry["footprint_area"] = footprint_area
+                    if _authored is not None:
+                        entry["name"] = obj_stem                   # unwarped: the ground is the author's own
+                    if _authored is not None and not part_is_draped:
+                        if p.get("is_agl") is False and _apt_alt is not None:
+                            entry["msl"] = _apt_alt + agl          # the MSFS absolute altitude (+ the part's own mid_y)
+                        else:
+                            _z = _authored.z_at(abs_lat, abs_lon)
+                            if _z is not None:
+                                entry["msl"] = _z + agl
+                        if "msl" in entry:
+                            entry["agl"] = 0.0
+                            _authored_msl += 1
+                        else:
+                            entry["agl"] = agl                     # MSFS AGL, no X-Plane terrain-fit lift
                     dsf_tiles.setdefault((tile_lat, tile_lon), []).append(entry)
                     dataref = proximity_sidecars.get(obj_stem)
                     if dataref:
@@ -2884,6 +2910,9 @@ def _run_pipeline(opts, hooks):
         except Exception as e:
             hooks.log(f"(couldn't write msfs_terrain.geojson: {e})", "warning")
 
+        if _authored is not None:
+            hooks.log(f"MSFS authored ground: {_authored_msl} object part(s) written at MSL (inside a flatten or "
+                      f"ribbon core, or placed MSL in MSFS); the rest keep their MSFS AGL height.", "info")
         if agl_placement_count:
             hooks.log(f"{agl_placement_count} placement(s) use native DSF AGL height placement to fix floating/sunken SPB-attached or upper-floor objects.", "info")
         if _height_stats["msl"] or _height_stats["below_origin"]:

@@ -351,3 +351,46 @@ def write_authored_ground(pkg_dirs, out_path, icao='', log=print):
     log(f"MSFS terrain: {dict(Counter(f['properties']['kind'] for f in fc['features']))}, geoid {fc['geoid_undulation_m']} m "
         f"-> {Path(out_path).name}")
     return out_path
+
+
+class AuthoredGround:
+    """Height lookup over the cores of the flatten plates and ribbons (falloff excluded): z_at(lat, lon) -> metres MSL
+    or None. Where cores overlap, the higher MSFS layer wins."""
+
+    def __init__(self, fc):
+        self.items = []
+        for f in fc.get('features', []):
+            k = f['properties'].get('kind'); layer = f['properties'].get('layer') or 0
+            layer = layer if isinstance(layer, (int, float)) else 0
+            if k == 'flatten':
+                ring = f['geometry']['coordinates'][0]
+                self.items.append(('flatten', layer, np.array(ring, float), float(f['properties']['z_m']), None))
+            elif k == 'ribbon':
+                c = np.array(f['geometry']['coordinates'], float)
+                self.items.append(('ribbon', layer, c, None, float(f['properties'].get('width_m') or 0)))
+        self.items.sort(key=lambda t: -t[1])
+
+    @classmethod
+    def from_package(cls, pkg_dirs):
+        feats = []
+        for d in pkg_dirs:
+            feats += decode_package(d)
+        return cls(authored_ground(feats))
+
+    def __bool__(self):
+        return bool(self.items)
+
+    def z_at(self, lat, lon):
+        for kind, _, g, z, w in self.items:
+            if kind == 'flatten':
+                bb = g[:, 0].min(), g[:, 0].max(), g[:, 1].min(), g[:, 1].max()
+                if not (bb[0] <= lon <= bb[1] and bb[2] <= lat <= bb[3]): continue
+                if _inside((lat, lon), [(b, a) for a, b in g[:-1]]): return z
+            else:
+                fwd, _ = _enu(lat, lon); xy = np.array([fwd(b, a) for a, b in g[:, :2]])
+                for i in range(len(xy) - 1):
+                    a, b = xy[i], xy[i + 1]; d = b - a; L2 = float(d @ d) or 1e-9
+                    t = float(np.clip(-(a @ d) / L2, 0, 1))
+                    if np.linalg.norm(a + t * d) <= w / 2:
+                        return float(g[i, 2] + t * (g[i + 1, 2] - g[i, 2]))
+        return None
