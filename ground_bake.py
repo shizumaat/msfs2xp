@@ -323,7 +323,8 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
     for (E, N), mi, UV, C, T in placed:
         one = np.zeros((H, W, 4), np.float32)
         _raster(one, (E - e0) / res, (n1 - N) / res, mi, texs.get(mi['albedo']), UV, C, T)
-        cls[one[..., 3] > .5] = {'asphalt': 1, 'concrete': 2}.get(material_class(mi), 3)   # 3: open ground
+        # a translucent asphalt detail wash (Jetbeam's ASPHALT at ~50 %) tints what is under it; it is no surface of its own
+        cls[one[..., 3] > (.75 if material_class(mi) == 'asphalt' else .5)] = {'asphalt': 1, 'concrete': 2}.get(material_class(mi), 3)
         del one
     cv = np.zeros((H, W, 4), np.float32); cv[..., 3] = (cls == 1) | (cls == 2)
     lum = np.where(cls == 2, 1.0, 0.0).astype(np.float32)
