@@ -3025,6 +3025,8 @@ def _run_pipeline(opts, hooks):
         # draped photo tiles per DSF tile; paint OBJs split at tile edges.
         baked_polygons = {}
         apron_surface = None
+        traced_pavement = None
+        material_lines = True
         if dsf_tiles and opts.ground_bake:
             try:
                 import ground_bake
@@ -3039,6 +3041,8 @@ def _run_pipeline(opts, hooks):
                           + traceback.format_exc(), "warning")
         # MSFS 2024 material ground (fork): apron polygons with materials -> X-Plane surfaces in apt.dat, package
         # decal materials and painted zones draped on top (HECA-style packages with no ground mesh).
+        traced_pavement = getattr(apron_surface, "pavement", None)
+        material_lines = apron_surface is None          # the package paints no mesh ground: its lines go in apt.dat
         _aprons = list(getattr(native_airport_layout, "aprons", None) or [])
         if dsf_tiles and opts.ground_mode == "overlay" and any(getattr(a, "material", "") for a in _aprons):
             try:
@@ -3480,10 +3484,10 @@ def _run_pipeline(opts, hooks):
             rows, apt_report = apt_native.build_native_airport(
                 native_airport_layout, stock_block=matched_apt_block,
                 runway_surface=opts.runway_surface,
-                painted_lines=opts.native_painted_lines or (opts.ground_mode == "overlay" and any(
+                painted_lines=opts.native_painted_lines or (opts.ground_mode == "overlay" and material_lines and any(
                     getattr(a, "material", "") for a in (native_airport_layout.aprons or []))),
                 flatten=opts.flatten_airport, boundary_points=airport_boundary_points,
-                apron_surface=apron_surface)
+                apron_surface=apron_surface, traced_pavement=traced_pavement)
             if jetway_instances:
                 _stands = [sp for sp in native_airport_layout.parkings if apt_native.is_aircraft_stand(sp.kind)]
                 rows += jetway_rig.rows_for(jetway_instances, stands=_stands, xplane_look=opts.xplane_jetways)

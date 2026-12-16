@@ -126,14 +126,24 @@ def is_paint(mi): return bool(PAINT_RE.search(mi['name'] or '')) or mi['mode'] =
 # Overlay mode (default): X-Plane's own pavement (apt.dat, with its close-up detail, rain, puddles and snow) carries the base
 # look, so the materials that ARE the pavement are left out of the bake and only grime, stains, cracks, wear and roads are
 # draped on top. A base material: an opaque one (except roads), or one named/textured as the pavement itself.
-BASE_RE = re.compile(r'concrete ?(tile|base)|groundbase|asphalt ?detail|^asphalt( dark)?$|pmdetail2', re.I)
+# A material is one of: concrete or asphalt pavement (X-Plane draws it), open ground (gravel, dirt: stays in the bake,
+# and cuts the pavement under it), or a detail layer (grime, cracks, roads, lines: stays in the bake).
+CONCRETE_RE = re.compile(r'concrete ?(tile|base)|cement|pmdetail2', re.I)
+ASPHALT_RE = re.compile(r'^asphalt( dark)?$|asphalt ?detail(dark)?(?!.*crack)|tarmac', re.I)
+GROUND_RE = re.compile(r'groundbase|gravel|dirt|sand|soil|grass', re.I)
 ROAD_RE = re.compile(r'road', re.I)
 
 
+def material_class(mi):
+    n, t = mi['name'] or '', Path(mi['albedo'] or '').name.split('.')[0]
+    if ROAD_RE.search(n) or ROAD_RE.search(t): return 'detail'
+    for cls, rx in (('ground', GROUND_RE), ('concrete', CONCRETE_RE), ('asphalt', ASPHALT_RE)):
+        if rx.search(n) or rx.search(t): return cls
+    return 'detail'
+
+
 def is_base(mi):
-    if ROAD_RE.search(mi['name'] or '') or ROAD_RE.search(mi['albedo'] or ''):
-        return False
-    return mi['mode'] == 'OPAQUE' or bool(BASE_RE.search(mi['name'] or '')) or bool(BASE_RE.search(mi['albedo'] or ''))
+    return material_class(mi) in ('concrete', 'asphalt')
 
 
 def ground_model(glb):
@@ -295,12 +305,12 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
     return out
 
 
-def surface_classifier(ground, placements, tex_roots, scratch, res=2.0, log=print):
+def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=print):
     """A coarse top-down render of the ground's BASE materials; returns f(vertices [(lat, lon)]) -> X-Plane surface code
     (2 concrete, 1 asphalt) for the pavement those vertices enclose, or None where the package draws no pavement."""
     texs = _Tex(tex_roots, scratch); order = sorted(ground, key=lambda s: (int(m.group(1)) if (m := re.search(r'LAYER(\d+)', s, re.I)) else 0, s))
     items = [(lat, lon, hdg, mi, P, UV, C, T) for stem in order for (st, lat, lon, hdg) in placements if st == stem
-             for mi, P, UV, C, T in ground[stem] if not is_paint(mi) and is_base(mi)]
+             for mi, P, UV, C, T in ground[stem] if not is_paint(mi) and material_class(mi) != 'detail']
     if not items: return lambda verts: None
     lat0 = sum(i[0] for i in items) / len(items); lon0 = sum(i[1] for i in items) / len(items)
     m_lat, m_lon = geo_transform.metres_per_degree(lat0)
@@ -308,10 +318,15 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=2.0, log=prin
     e0 = min(p[0][0].min() for p in placed); e1 = max(p[0][0].max() for p in placed)
     n0 = min(p[0][1].min() for p in placed); n1 = max(p[0][1].max() for p in placed)
     W, H = int((e1 - e0) / res) + 2, int((n1 - n0) / res) + 2
-    cv = np.zeros((H, W, 4), np.float32)
+    # the topmost material class per pixel: 0 none / open ground, 1 asphalt, 2 concrete
+    cls = np.zeros((H, W), np.uint8)
     for (E, N), mi, UV, C, T in placed:
-        _raster(cv, (E - e0) / res, (n1 - N) / res, mi, texs.get(mi['albedo']), UV, C, T)
-    lum = cv[..., :3] @ np.array([.2126, .7152, .0722], np.float32)
+        one = np.zeros((H, W, 4), np.float32)
+        _raster(one, (E - e0) / res, (n1 - N) / res, mi, texs.get(mi['albedo']), UV, C, T)
+        cls[one[..., 3] > .5] = {'asphalt': 1, 'concrete': 2}.get(material_class(mi), 0)
+        del one
+    cv = np.zeros((H, W, 4), np.float32); cv[..., 3] = cls > 0
+    lum = np.where(cls == 2, 1.0, 0.0).astype(np.float32)
     log(f'Ground bake: pavement type read from the package ground ({W} x {H} px at {res:g} m).', 'info')
 
     def classify(verts):
@@ -327,7 +342,41 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=2.0, log=prin
             inside ^= c; j = i
         a = cv[y0:y1, x0:x1, 3][inside]; l = lum[y0:y1, x0:x1][inside]
         if a.size == 0 or (a > .5).mean() < .3: return None
-        return 2 if np.median(l[a > .5]) > CONCRETE_LUM else 1
+        return 2 if np.median(l[a > .5]) > .5 else 1
+
+    def pavement(exclude=()):
+        """The package's own pavement mesh outline as X-Plane pavement: [(surface, outer ring, [holes])] in (lat, lon),
+        concrete where the base material is light, asphalt where dark; exclude: [(lat, lon) rings] cut out (runways)."""
+        import pave_trace
+        base = cls > 0
+        for ring in exclude:
+            base &= ~_ring_mask(ring)
+        conc = pave_trace.box_blur(cls == 2, 2) > .5
+        out = []
+        for surface, m in ((1, base & ~conc), (2, base & conc)):
+            m = pave_trace.clean(m, r=2, min_px=int(150 / res ** 2))
+            for outer, holes in pave_trace.polygons(m, tol=0.6 / res):
+                out.append((surface, [_ll(p) for p in outer], [[_ll(p) for p in h] for h in holes]))
+        log(f'Ground bake: package pavement traced into {len(out)} X-Plane pavement polygon(s).', 'info')
+        return out
+
+    def _ll(p):
+        x, y = p
+        return (lat0 + (n1 - y * res) / m_lat, lon0 + (e0 + x * res) / m_lon)
+
+    def _ring_mask(ring):
+        la = np.array([v[0] for v in ring]); lo = np.array([v[1] for v in ring])
+        x = ((lo - lon0) * m_lon - e0) / res; y = (n1 - (la - lat0) * m_lat) / res
+        x0, x1 = max(int(x.min()), 0), min(int(x.max()) + 2, W); y0, y1 = max(int(y.min()), 0), min(int(y.max()) + 2, H)
+        mk = np.zeros((H, W), bool)
+        if x0 >= x1 or y0 >= y1: return mk
+        gx, gy = np.meshgrid(np.arange(x0, x1) + .5, np.arange(y0, y1) + .5)
+        ins = np.zeros(gx.shape, bool); j = len(x) - 1
+        for i in range(len(x)):
+            ins ^= ((y[i] > gy) != (y[j] > gy)) & (gx < (x[j] - x[i]) * (gy - y[i]) / (y[j] - y[i] + 1e-12) + x[i]); j = i
+        mk[y0:y1, x0:x1] = ins
+        return mk
+    classify.pavement = pavement
     return classify
 
 

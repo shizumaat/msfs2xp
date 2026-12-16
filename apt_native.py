@@ -386,6 +386,35 @@ def _line_rows(layout, plane, painted_lines, report):
     return rows
 
 
+def _runway_quad(rw):
+    """The runway's paved rectangle (with blast pads and overruns) as a (lat, lon) ring."""
+    p, s = runway_ends(rw)
+    ext_p = max(rw.primary.blast_pad_m, rw.primary.overrun_m)
+    ext_s = max(rw.secondary.blast_pad_m, rw.secondary.overrun_m)
+    a = _move(p[0], p[1], rw.heading_true + 180.0, ext_p)
+    b = _move(s[0], s[1], rw.heading_true, ext_s)
+    h = rw.width_m / 2.0
+    return [_move(*a, rw.heading_true - 90, h), _move(*b, rw.heading_true - 90, h),
+            _move(*b, rw.heading_true + 90, h), _move(*a, rw.heading_true + 90, h)]
+
+
+def _traced_rows(polys, report):
+    """apt.dat 110 rows for traced pavement: [(surface, outer, [holes])], rings as (lat, lon)."""
+    rows = []
+    for surface, outer, holes in polys:
+        outer = _counter_clockwise(outer)
+        rows.append(f"110 {surface} 0.25 0.00 Pavement")
+        for ring, ccw in [(outer, True)] + [(h, False) for h in holes]:
+            r = _counter_clockwise(ring)
+            if not ccw:
+                r = r[::-1]
+            for lat, lon in r[:-1]:
+                rows.append(f"111 {lat:.8f} {lon:.8f}")
+            rows.append(f"113 {r[-1][0]:.8f} {r[-1][1]:.8f}")
+        report["pavement traced from the package ground"] = report.get("pavement traced from the package ground", 0) + 1
+    return rows
+
+
 def _pavement_rows(layout, report, apron_surface=None):
     rows = []
     for poly in layout.aprons:
@@ -697,7 +726,7 @@ def _ramp_rows(layout, report):
 
 
 def build_native_airport(layout, stock_block=None, runway_surface="transparent", painted_lines=False,
-                         flatten=False, boundary_points=(), apron_surface=None):
+                         flatten=False, boundary_points=(), apron_surface=None, traced_pavement=None):
     """apt.dat rows for one airport from its decoded MSFS layout. Returns
     (rows, report) where report counts what was written, by kind.
     flatten: level the terrain inside the airport boundary (a fallback;
@@ -715,6 +744,8 @@ def build_native_airport(layout, stock_block=None, runway_surface="transparent",
                                               markings=apron_surface is None)
     rows += runway_rows
     rows += _pavement_rows(layout, report, apron_surface)
+    if traced_pavement is not None:
+        rows += _traced_rows(traced_pavement([_runway_quad(rw) for rw in layout.runways if rw.surface != _WATER]), report)
     rows += _line_rows(layout, plane, painted_lines, report)
     rows += boundary
     rows += _point_rows(layout, stock_block, kind, report)
