@@ -689,13 +689,19 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
     return rows
 
 
+GATE_AIRLINES_DIRS = []   # fork: extra folders searched first (set from PipelineOptions.gate_airlines_dir / XPAB_GATE_AIRLINES)
+
+
 def _gate_airlines(ident):
     """fork: {name regex: [ICAO airline codes]} from data/gate_airlines/<ICAO>.json, for packages whose parking records
     carry no airlines (Jetbeam KPHX: 212 of 249 empty)."""
     import json as _json
     from pathlib import Path as _P
-    f = _P(__file__).parent / "data" / "gate_airlines" / f"{(ident or '').upper()}.json"
-    if not f.exists():
+    import os as _os
+    dirs = list(GATE_AIRLINES_DIRS) + [d for d in _os.environ.get("XPAB_GATE_AIRLINES", "").split(_os.pathsep) if d]
+    dirs.append(str(_P(__file__).parent / "data" / "gate_airlines"))
+    f = next((_P(d) / f"{(ident or '').upper()}.json" for d in dirs if (_P(d) / f"{(ident or '').upper()}.json").exists()), None)
+    if f is None:
         return []
     return [(re.compile(k), v) for k, v in _json.loads(f.read_text()).items() if not k.startswith("_")]
 

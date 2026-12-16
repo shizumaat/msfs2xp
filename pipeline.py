@@ -1892,6 +1892,10 @@ class PipelineOptions:
     lamp_glow: bool = True
     # A lights-only model placed near a lamp post is attached to its lamp.
     attach_bare_lights: bool = True
+    # fork: convert only these models (file stems or fnmatch patterns, case-insensitive); empty converts all
+    models: tuple = ()
+    # fork: extra folder of <ICAO>.json gate-airline tables, read before the fork's own data/gate_airlines
+    gate_airlines_dir: str = ""
 
 
 class PipelineHooks:
@@ -2243,6 +2247,12 @@ def _run_pipeline(opts, hooks):
         # _copy_simobject_model keeps whatever extension case the
         # source package shipped it with.
         model_files = bgl_extractor.glob_ci(temp_dir, ".glb") + bgl_extractor.glob_ci(temp_dir, ".gltf")
+        if opts.models:
+            import fnmatch
+            _pats = [m.lower() for m in opts.models]
+            model_files = [f for f in model_files if any(fnmatch.fnmatch(Path(f).stem.lower(), q) or Path(f).stem.lower() == q
+                                                         or Path(f).stem.lower().split('_lod')[0] == q for q in _pats)]
+            hooks.log(f"Model subset: {len(model_files)} model(s) match {len(_pats)} name(s)/pattern(s).")
         total_models = len(model_files)
         hooks.log(f"\n--- 3. Converting {total_models} 3D Meshes (Multi-process) ---")
         offsets = {}
@@ -3488,6 +3498,7 @@ def _run_pipeline(opts, hooks):
             # ATC network and stands all come from MSFS; the matched stock
             # block (if any) only contributes flows, metadata, the beacon
             # and ground-vehicle routes MSFS has no equivalent for.
+            if opts.gate_airlines_dir: apt_native.GATE_AIRLINES_DIRS[:] = [opts.gate_airlines_dir]
             rows, apt_report = apt_native.build_native_airport(
                 native_airport_layout, stock_block=matched_apt_block,
                 runway_surface=opts.runway_surface,
