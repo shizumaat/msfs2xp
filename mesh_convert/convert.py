@@ -153,6 +153,58 @@ class MatBuilder:
         self.proximity_dataref = None  # custom plugin-driven dataref name, or None
 
 
+RAISED_PAINT_M = 4.0      # fork: ground paint this far above the ground around it is on a bridge deck
+_RAISED_CELL_M = 40.0
+
+
+def _split_raised_ground_paint(builders, model_name):
+    """fork: ground paint that X-Plane would drape (flat, near-ground or decal builders) but that lies on a bridge deck,
+    metres above the paint around it, moves to its own rigid builder ("<name>_deck") at its authored height: draped,
+    the KPHX taxiway bridges' deck paint and markings landed on the road beneath and the decks were bare. The ground
+    under a triangle is the lowest 20th-percentile paint height of the 40 m cells around it."""
+    import copy
+    for key, b in list(builders.items()):
+        if not b.vertices or not b.indices or b.anim_translate_keys or b.anim_rotate or b.anim_chain:
+            continue
+        if not (b.all_source_nodes_flat or b.is_decal or b.is_near_ground_flat):
+            continue
+        V = np.asarray(b.vertices, dtype=np.float64)
+        ay = getattr(b, "authored_y", None)
+        if ay is None or len(ay) != len(V):
+            continue
+        V[:, 1] = ay                                     # heights as authored, before any flattening
+        T = np.asarray(b.indices, dtype=np.int64)
+        c = V[T].mean(axis=1)
+        cells = {}
+        ij = np.floor(c[:, [0, 2]] / _RAISED_CELL_M).astype(np.int64)
+        for (i, j), y in zip(map(tuple, ij), c[:, 1]):
+            cells.setdefault((i, j), []).append(y)
+        low = {k: float(np.percentile(v, 20)) for k, v in cells.items()}
+        ground = np.array([min(low.get((i + di, j + dj), np.inf) for di in (-1, 0, 1) for dj in (-1, 0, 1))
+                           for i, j in map(tuple, ij)])
+        raised = (c[:, 1] - ground) > RAISED_PAINT_M
+        n = int(raised.sum())
+        if not n or n > 0.5 * len(T):
+            continue
+        d = copy.copy(b)
+        used = np.unique(T[raised])
+        remap = {int(o): k for k, o in enumerate(used)}
+        d.vertices = [tuple(V[i]) for i in used]
+        d.uvs = [b.uvs[i] for i in used] if len(b.uvs) == len(b.vertices) else list(b.uvs)
+        d.normals = [b.normals[i] for i in used] if len(b.normals) == len(b.vertices) else list(b.normals)
+        d.indices = [tuple(remap[int(x)] for x in t) for t in T[raised]]
+        d.name = f"{b.name}_deck"
+        d.is_decal = d.is_near_ground_flat = False
+        d.all_source_nodes_flat = False
+        d.block_footprint_areas = []
+        d.vertex_blocks = {}
+        d.poly_os = 2
+        b.indices = [tuple(int(x) for x in t) for t in T[~raised]]
+        builders[(key, "deck") if not isinstance(key, tuple) else key + ("deck",)] = d
+        logger.info(f"{model_name}: {n} ground-paint triangle(s) of {b.name} sit on a deck "
+                    f"(> {RAISED_PAINT_M:g} m above the paint around them) -- kept at their height, not draped")
+
+
 def parse_glb(path):
     data = Path(path).read_bytes()
     magic, version, total_len = struct.unpack_from("<4sII", data, 0)
@@ -3261,6 +3313,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                         positions_world = (world @ positions_h.T).T[:, :3]
                     positions_world = apply_global_rotation(positions_world)
 
+                    _authored_y = positions_world[:, 1].copy()   # fork: kept for _split_raised_ground_paint
                     if this_node_is_flat:
                         # The whole FILE (not just this node) is confirmed
                         # nothing-but-flat: compress every vertex onto the
@@ -3391,6 +3444,10 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                         builder.block_footprint_areas.append(block_area)
 
                     v_start = len(builder.vertices)
+                    if not hasattr(builder, "authored_y"):
+                        builder.authored_y = []
+                    if len(builder.authored_y) == v_start:
+                        builder.authored_y.extend(float(y) for y in _authored_y)
                     if builder.anim_pivot is not None:
                         pvx, pvy, pvz = builder.anim_pivot
                         for p_v in positions_world:
@@ -3661,6 +3718,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
     # re-scan) and has no side effects, so doing it as a separate pass
     # ahead of the write loop (which DOES have side effects -- lazy
     # texture assignment) is safe.
+    _split_raised_ground_paint(builders, model_name)
     draped_areas = {}
     builder_is_draped_map = {}
     for builder_key, builder in builders.items():
@@ -3875,6 +3933,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 f.write("ATTR_no_blend 0.5\n")
                 f.write("ATTR_shiny_rat 0.5\n")
 
+            if getattr(builder, "poly_os", 0) and not builder_is_draped:
+                f.write(f"ATTR_poly_os {builder.poly_os}\n")   # fork: deck paint over the deck it lies on
             if builder_is_draped:
                 # ATTR_draped is a geometry-stream state command (it has to
                 # sit right before the TRIS it applies to, not up in the
