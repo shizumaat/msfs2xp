@@ -342,8 +342,7 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
             inside ^= c; j = i
         c = cls[y0:y1, x0:x1][inside]
         if c.size == 0 or (c > 0).mean() < .3: return None     # not the package's mesh ground: the caller decides
-        if ((c == 1) | (c == 2)).mean() < .5 * (c > 0).mean(): return TRANSPARENT_SURFACE   # open ground (infields)
-        return 2 if (c == 2).sum() >= (c == 1).sum() else 1
+        return TRANSPARENT_SURFACE      # under the package's mesh ground: its traced pavement (pavement()) stands for it
 
     def pavement(exclude=()):
         """The package's own pavement mesh outline as X-Plane pavement: [(surface, outer ring, [holes])] in (lat, lon),
