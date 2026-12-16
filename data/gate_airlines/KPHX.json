@@ -1,0 +1,9 @@
+{
+  "_source": "Phoenix Sky Harbor, Dec 2026: T4 A1-A30 and B1-B22 American; T4 C and D (incl. eighth concourse D11-D18) Southwest; T3 north concourse (E gates; United Club near E3) United, Alaska, Air Canada, Contour, Hawaiian; T3 south concourse (F gates; Delta Sky Club near F8) Delta, Frontier, JetBlue, Sun Country. skyharbor.com media kits, phoenix.gov newsroom. Shared-use gates may serve others.",
+  "^A": ["AAL"],
+  "^B": ["AAL"],
+  "^C": ["SWA"],
+  "^D": ["SWA"],
+  "^E": ["UAL", "ASA", "ACA", "VTE", "HAL"],
+  "^F": ["DAL", "FFT", "JBU", "SCX"]
+}

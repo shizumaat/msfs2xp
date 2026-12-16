@@ -24,6 +24,7 @@ the package defines none.
 """
 
 import math
+import re
 from collections import deque
 
 import apt_dat
@@ -688,8 +689,20 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
     return rows
 
 
+def _gate_airlines(ident):
+    """fork: {name regex: [ICAO airline codes]} from data/gate_airlines/<ICAO>.json, for packages whose parking records
+    carry no airlines (Jetbeam KPHX: 212 of 249 empty)."""
+    import json as _json
+    from pathlib import Path as _P
+    f = _P(__file__).parent / "data" / "gate_airlines" / f"{(ident or '').upper()}.json"
+    if not f.exists():
+        return []
+    return [(re.compile(k), v) for k, v in _json.loads(f.read_text()).items() if not k.startswith("_")]
+
+
 def _ramp_rows(layout, report):
     rows = []
+    by_name = _gate_airlines(getattr(layout, "ident", ""))
     names = {}
     for p in layout.parkings:
         if not is_aircraft_stand(p.kind):
@@ -719,7 +732,11 @@ def _ramp_rows(layout, report):
         else:
             types = "props|helos"
         rows.append(f"1300 {p.lat:.8f} {p.lon:.8f} {p.heading % 360.0:.2f} {location} {types} {_text(name)}")
-        airlines = " ".join(a.lower() for a in p.airlines if len(a) == 3 and a.isalpha())
+        airlines = " ".join(a.lower() for a in p.airlines if len(a) == 3 and a.isalpha() and a.isascii())
+        if not airlines and ops == "airline":
+            airlines = next((" ".join(c.lower() for c in codes) for rx, codes in by_name if rx.search(name)), "")
+            if airlines:
+                report["gates given airlines"] = report.get("gates given airlines", 0) + 1
         rows.append(f"1301 {_width_class_from_span(r * 2.0)} {ops} {airlines}".rstrip())
         report["ramp starts"] = report.get("ramp starts", 0) + 1
     return rows
