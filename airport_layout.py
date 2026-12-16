@@ -425,6 +425,8 @@ def light_code_for_preset(name):
         return 103
     if has("orange", "amber", "yellow", "exit", "leadoff"):
         return 105
+    if has("edge"):            # DEFAULT_TAXI_EDGE: 'taxi' below would make it green
+        return 102
     if has("green", "cent", "taxi"):
         return 101
     return 102
