@@ -29,6 +29,8 @@ DAY_F0, DAY_GLOSS = 1.0, 0.98
 SOFT = 0.15
 LAMP_RE = re.compile(r'taxiwaysign|light_?s?_?sources?|beacon|wigwag|dynlights|genvehicles|bridges1', re.I)
 GLASS_RE = re.compile(r'_glass\d+\.png$', re.I)
+# fork: a glass MATERIAL by name (msfs2xp names each object <model>_<material>.obj): SDG's M_Glass, Translucent_Glass_Gray
+GLASS_NAME_RE = re.compile(r'_[^_]*(glass|glaz)[^/]*\.obj$', re.I)
 SOFT_SUFFIX = '_xpsoft.png'
 GLASS_TEX, GLASS_NML = 'xpab_day_glass.png', 'xpab_day_glass_nml.png'
 MARK = '# xp_rules'
@@ -52,6 +54,11 @@ def _glass_obj(lines):
             continue
         if w[0] == 'ATTR_layer_group':
             out.append('ATTR_layer_group blended'); continue
+        if w[0] == 'ATTR_no_blend':                  # fork: opaque glass materials (SDG's M_Glass) become kit glass too
+            out.append('ATTR_blend')
+            if not any(x.startswith('ATTR_layer_group') for x in lines):
+                out.append('ATTR_layer_group blended')
+            continue
         if w[0] == 'TRIS':
             out += ['ANIM_begin', f'ANIM_hide -90 {DUSK} {DREF}', l, 'ANIM_end']; n += 1; continue
         out.append(l)
@@ -122,7 +129,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         if any(l.startswith(MARK) for l in L[:6]):
             continue
         tex = next((l.split(None, 1)[1] for l in L if l.startswith('TEXTURE ') and len(l.split()) > 1), '')
-        if any(l.strip() == 'ATTR_blend' for l in L) and GLASS_RE.search(tex):
+        if (any(l.strip() == 'ATTR_blend' for l in L) and GLASS_RE.search(tex)) or GLASS_NAME_RE.search(p.name):
             L, n = _glass_obj(L)
             glass += 1
         L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules')
