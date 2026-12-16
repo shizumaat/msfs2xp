@@ -36,9 +36,67 @@ GLASS_TEX, GLASS_NML = 'xpab_day_glass.png', 'xpab_day_glass_nml.png'
 MARK = '# xp_rules'
 
 
+# inner pane at night (KMSO v40, kit.night_glass inside=, owner 2026-12-14: "you can see straight through the building"): an inward
+# copy of every pane, shown only below DUSK, a dark mirror 65 % opaque (22, 24, 27), F0 .5, gloss .97 (kit.pbr INNER_N_*). Culled, so
+# from outside the night glass stays invisible and lit interiors show; from inside the windows read as dark glass, not holes.
+INNER_N_RGBA, INNER_N_F0, INNER_N_GLOSS = (22, 24, 27, 166), 0.5, 0.97
+DAY_UV, INNER_UV = (0.25, 0.5), (0.75, 0.5)       # glass texture: left half day pane, right half night mirror
+
+
 def _write_glass_textures(tex_dir):
-    Image.new('RGBA', (8, 8), DAY_RGBA).save(tex_dir / GLASS_TEX)
-    Image.new('RGBA', (8, 8), (128, 128, int(DAY_F0 * 255), int(DAY_GLOSS * 255))).save(tex_dir / GLASS_NML)
+    im = Image.new('RGBA', (16, 8), DAY_RGBA); im.paste(INNER_N_RGBA, (8, 0, 16, 8)); im.save(tex_dir / GLASS_TEX)
+    nm = Image.new('RGBA', (16, 8), (128, 128, int(DAY_F0 * 255), int(DAY_GLOSS * 255)))
+    nm.paste((128, 128, int(INNER_N_F0 * 255), int(INNER_N_GLOSS * 255)), (8, 0, 16, 8)); nm.save(tex_dir / GLASS_NML)
+
+
+def _inner_panes(lines, centre=None):
+    """Glass object lines (after _glass_obj): every pane gets one copy facing into the building (toward centre, the model's plan
+    centre (x, z); skylights face down), drawn culled at night only. MSFS glass is often modelled twice, back to back: such twins
+    get a single inner pane. Returns (lines, panes)."""
+    V, I, head, body = [], [], [], []
+    for l in lines:
+        w = l.split()
+        if w[:1] == ['VT']: V.append([float(x) for x in w[1:9]])
+        elif w[:1] in (['IDX10'], ['IDX']): I += [int(x) for x in w[1:]]
+        elif w[:1] == ['POINT_COUNTS'] or not w: continue
+        elif not V: head.append(l)
+        else: body.append(l)
+    if not V: return lines, 0
+    nv = len(V)
+    for v in V[:nv]: v[6], v[7] = DAY_UV
+    NI, out, n, no_cull, skip_end, seen = [], [], 0, False, False, set()
+    for l in body:
+        w = l.split()
+        if skip_end and w[:1] == ['ANIM_end']: skip_end = False; continue     # the day pane's, already closed above
+        if w[:1] == ['ATTR_no_cull']: no_cull = True
+        elif w[:1] == ['ATTR_cull']: no_cull = False
+        if w[:1] != ['TRIS']: out.append(l); continue
+        st, cnt = int(w[1]), int(w[2]); a = len(NI); NI += I[st:st + cnt]; out.append(f'TRIS {a} {cnt}')
+        if out[-2:-1] != [f'ANIM_hide -90 {DUSK} {DREF}']: continue      # only the day panes _glass_obj wrapped
+        inner = []
+        for k in range(st, st + cnt - 2, 3):
+            t = I[k:k + 3]
+            key = tuple(sorted(tuple(round(c, 2) for c in V[i][:3]) for i in t))
+            if key in seen: continue
+            seen.add(key)
+            nx, ny, nz = (sum(V[i][3 + j] for i in t) / 3 for j in range(3))
+            if abs(ny) > 0.5 or centre is None:
+                inward = ny < 0
+            else:
+                cx, cz = (sum(V[i][0] for i in t) / 3, sum(V[i][2] for i in t) / 3)
+                inward = nx * (centre[0] - cx) + nz * (centre[1] - cz) > 0
+            for i in (t if inward else reversed(t)):
+                x = V[i]; inner.append(len(V))
+                V.append(x[:3] + (x[3:6] if inward else [-c for c in x[3:6]]) + list(INNER_UV))
+        out.append('ANIM_end')
+        b = len(NI); NI += inner; n += len(inner) // 3
+        out += (['ATTR_cull'] if no_cull else []) + ['ANIM_begin', f'ANIM_hide {DUSK} 90 {DREF}', f'TRIS {b} {len(inner)}']
+        out += ['ANIM_end'] + (['ATTR_no_cull'] if no_cull else []); skip_end = True
+    res = head + [f'POINT_COUNTS {len(V)} 0 0 {len(NI)}', '']
+    res += ['VT %.4f %.4f %.4f %.4f %.4f %.4f %.5f %.5f' % tuple(v) for v in V] + ['']
+    res += ['IDX10 ' + ' '.join(map(str, NI[k:k + 10])) for k in range(0, len(NI) - len(NI) % 10, 10)]
+    res += [f'IDX {i}' for i in NI[len(NI) - len(NI) % 10:]] + [''] + out
+    return res, n
 
 
 def _glass_obj(lines):
@@ -63,6 +121,24 @@ def _glass_obj(lines):
             out += ['ANIM_begin', f'ANIM_hide -90 {DUSK} {DREF}', l, 'ANIM_end']; n += 1; continue
         out.append(l)
     return out, n
+
+
+MODEL_RE = re.compile(r'^(.*_[0-9a-f]{32})_')
+_centres = {}
+
+
+def _model_centre(p):
+    """Plan centre (x, z) of the bounding box of every object converted from p's model (msfs2xp: <model>_<hash>_<material>.obj)."""
+    m = MODEL_RE.match(p.name)
+    if not m: return None
+    if m.group(1) not in _centres:
+        xs, zs = [], []
+        for q in p.parent.glob(m.group(1) + '_*.obj'):
+            for l in q.read_text(errors='replace').splitlines():
+                if l.startswith('VT '):
+                    w = l.split(); xs.append(float(w[1])); zs.append(float(w[3]))
+        _centres[m.group(1)] = ((min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2) if xs else None
+    return _centres[m.group(1)]
 
 
 def _relit(refs, old, new):
@@ -120,7 +196,7 @@ def _hard_decks(path):
 def apply(pack, log=lambda m, lvl='info': print(m)):
     pack = Path(pack); obj_dir, tex_dir = pack / 'objects', pack / 'textures'
     _write_glass_textures(tex_dir)
-    glass = 0; lit_used = {}
+    glass = inner = 0; lit_used = {}
     for p in sorted(obj_dir.glob('*.obj')):
         L = p.read_text(errors='replace').splitlines()
         for l in L:
@@ -131,7 +207,8 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         tex = next((l.split(None, 1)[1] for l in L if l.startswith('TEXTURE ') and len(l.split()) > 1), '')
         if (any(l.strip() == 'ATTR_blend' for l in L) and GLASS_RE.search(tex)) or GLASS_NAME_RE.search(p.name):
             L, n = _glass_obj(L)
-            glass += 1
+            L, k = _inner_panes(L, _model_centre(p))
+            glass += 1; inner += k
         L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules')
         p.write_text('\n'.join(L) + '\n')
     decks = sum(_hard_decks(p) for p in sorted(obj_dir.glob('*.obj')) if BRIDGE_RE.search(p.name))
@@ -149,7 +226,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             _relit(refs, name, soft.name); dimmed += 1
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
             _relit(refs, name, None); dropped += 1
-    log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun; '
+    log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
         f'bridge decks: {decks} triangle(s) made hard.', 'info')
     return glass, kept, dimmed, dropped
