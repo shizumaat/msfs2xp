@@ -247,6 +247,17 @@ class TestFit(_Base):
         self.assertGreater(len(hall.positions), len(original.positions))
         self.assertLess(base + float(hall.positions[:, 1].min()), min(ground) + 0.3)
 
+    def test_a_spread_of_buildings_is_not_levelled(self):
+        # one model, many buildings over a large area (CYXY hangar rows):
+        # its box is not one building, so it follows the ground
+        xp = _install(self.td / "XP", _ridge_dsf(height=20.0))
+        grid = self._grid(xp)
+        one = {"x0": -15.0, "x1": 15.0, "z0": -15.0, "z1": 15.0, "rigid": (0.0, 6.0)}
+        spread = {"x0": -180.0, "x1": 180.0, "z0": -15.0, "z1": 15.0, "rigid": (0.0, 6.0)}
+        lat, lon = local_offset_to_latlon(LAT, LON, 0.0, 0.0, -20.0)
+        self.assertIsNotNone(terrain_fit.steep_level(grid, lat, lon, 0.0, one))
+        self.assertIsNone(terrain_fit.steep_level(grid, lat, lon, 0.0, spread))
+
     def test_gentle_slope_follows_the_ground(self):
         xp = _install(self.td / "XP", _ridge_dsf(height=1.0))
         _save(self.obj_dir, _quad_ir("hall", 40, 40, walls=6.0))

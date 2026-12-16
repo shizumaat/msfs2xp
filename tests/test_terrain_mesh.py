@@ -76,6 +76,23 @@ class TestTerrainMesh(unittest.TestCase):
         # no base triangle covers this point: raster fallback
         self.assertAlmostEqual(self._elev(data, 47.25, 8.75), 7.0, places=3)
 
+    def test_pools_written_before_their_scals(self):
+        # X-Plane 12's +60-136 (CYXY) writes every POOL, then every SCAL;
+        # the Nth SCAL scales the Nth POOL. Pool 1 holds the real square,
+        # pool 0 a decoy far off it, so a misread pairing shows.
+        from dsf_fixture import _pool_atom, pack_atom
+        decoy = [(8.9, 47.9, 900.0), (8.95, 47.9, 900.0), (8.95, 47.95, 900.0)]
+        a = _pool_atom(decoy, [1.0, 1.0, 1000.0], [8.0, 47.0, 0.0])
+        b = _pool_atom(SQUARE, [1.0, 1.0, 1000.0], [8.0, 47.0, 0.0])
+        def split(atoms):
+            n = struct.unpack_from("<I", atoms, 4)[0]
+            return atoms[:n], atoms[n:]
+        (pa, sa), (pb, sb) = split(a), split(b)
+        geod = pack_atom(b"DOEG", pa + pb + sa + sb)
+        cmds = bytes([1]) + struct.pack("<H", 1) + _patch() + _tri(0, 1, 2, 0, 2, 3)
+        data = b"XPLNEDSF" + struct.pack("<I", 1) + geod + pack_atom(b"SDMC", cmds)
+        self.assertAlmostEqual(self._elev(data, 47.5, 8.5), 115.0, places=1)
+
     def test_strips_fans_and_differenced_pools(self):
         strip = bytes([26, 4]) + struct.pack("<4H", 0, 1, 3, 2)
         data = build_mesh_dsf(SQUARE, _patch() + strip, pool_mode=3)

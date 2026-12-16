@@ -402,7 +402,7 @@ def _mesh_for(dsf_path):
                         return np.full(len(lats), np.nan)
                     return layer.bilinear_many(np.asarray(lats) - tile_lat, np.asarray(lons) - tile_lon, grid)
 
-                parsed = terrain_mesh.parse_mesh(raw, from_raster)
+                parsed = terrain_mesh.parse_mesh(raw, from_raster, (tile_lon, tile_lat))
                 if parsed is not None:
                     parsed = _crop(parsed)
                 if parsed is not None and len(parsed[0]):

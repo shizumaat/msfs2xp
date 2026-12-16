@@ -61,6 +61,12 @@ _SKIRT_MIN_HEIGHT_M = 1.0
 _SKIRT_MIN_GRADIENT = 0.03  # 3 % (~1.7 degrees): about 1 m across a 30 m building
 _SKIRT_MIN_SPREAD_M = 0.3
 _SKIRT_MAX_AGL_M = 0.5      # only things standing on the ground get a skirt
+# ...and only one building is levelled: a model whose footprint runs longer
+# than this is a spread of buildings (Tailwind CYXY's 'Hangers_SectionC':
+# hangars over 350 x 760 m), and levelling its whole box at its highest
+# ground lifted every hangar -- and the terminal standing inside that box --
+# ~10 m into the air. Such a model follows the grid like any other.
+_SKIRT_MAX_SPAN_M = 300.0
 _SKIRT_BAND_M = 0.25  # how far above the object's lowest point a wall edge still counts as its bottom
 _SKIRT_WALL_NY = 0.5  # a triangle whose normal's |y| is below this is a wall
 _SKIRT_MIN_DROP_M = 0.05  # no skirt piece where the wall already meets the ground
@@ -167,6 +173,8 @@ def steep_level(grid, lat, lon, heading_deg, ext, agl=0.0):
         return None
     y0, y1 = ext["rigid"]
     if y1 - y0 <= _SKIRT_MIN_HEIGHT_M:
+        return None
+    if max(ext["x1"] - ext["x0"], ext["z1"] - ext["z0"]) > _SKIRT_MAX_SPAN_M:
         return None
     pts = [(x, z) for x in (ext["x0"], (ext["x0"] + ext["x1"]) / 2, ext["x1"])
            for z in (ext["z0"], (ext["z0"] + ext["z1"]) / 2, ext["z1"])]

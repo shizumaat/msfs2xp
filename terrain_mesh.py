@@ -38,7 +38,7 @@ _SCAL = b"LACS"
 _CMDS = b"SDMC"
 _RASTER_ELEVATION = -32768.0
 _CELL_DEG = 1.0 / 256.0
-FORMAT_VERSION = "1"
+FORMAT_VERSION = "2"  # 2: POOLs paired with SCALs by position (CYXY); 1-era caches of such tiles are garbage
 
 # argument sizes of commands with fixed-size arguments
 _FIXED = {1: 2, 2: 4, 3: 1, 4: 2, 5: 4, 6: 1, 7: 2, 8: 4, 10: 4, 13: 6, 16: 0, 17: 1, 18: 9,
@@ -98,18 +98,30 @@ def _decode_pool(payload):
 
 
 def _pools(data, start, end):
-    """Decoded 16-bit point pools of a GEOD atom, in order."""
-    pools, raw = [], None
+    """Decoded 16-bit point pools of a GEOD atom, in order. The Nth SCAL
+    atom scales the Nth POOL atom: some DSFs interleave them (POOL SCAL
+    POOL SCAL ...), others write every POOL first and then every SCAL
+    (X-Plane 12's +60-136, CYXY) -- pairing only a SCAL that directly
+    follows its POOL kept 4 of that tile's 330 pools, so every pool index
+    after them pointed at the wrong points and the "terrain" there was
+    garbage (objects lifted ~200 m, skirts 200 m tall, 1e9 m spikes)."""
+    raws, scals = [], []
     for atom_id, s, e in _iter_atoms(data, start, end):
         if atom_id == _POOL:
-            raw = _decode_pool(data[s:e])
-        elif atom_id == _SCAL and raw is not None:
-            planes = raw.shape[1]
-            sc = struct.unpack_from(f"<{2 * planes}f", data, s)
-            scale = np.array(sc[0::2], dtype=np.float64)
-            offset = np.array(sc[1::2], dtype=np.float64)
-            pools.append(raw / 65535.0 * scale + offset)
-            raw = None
+            raws.append(_decode_pool(data[s:e]))
+        elif atom_id == _SCAL:
+            scals.append((s, e))
+    if len(raws) != len(scals):
+        return []
+    pools = []
+    for raw, (s, e) in zip(raws, scals):
+        planes = raw.shape[1]
+        if e - s < 8 * planes:
+            return []
+        sc = struct.unpack_from(f"<{2 * planes}f", data, s)
+        scale = np.array(sc[0::2], dtype=np.float64)
+        offset = np.array(sc[1::2], dtype=np.float64)
+        pools.append(raw / 65535.0 * scale + offset)
     return pools
 
 
@@ -221,11 +233,12 @@ def _triangles(cmds, pools):
     return np.concatenate(out)
 
 
-def parse_mesh(dsf_bytes, raster_elevation=None):
+def parse_mesh(dsf_bytes, raster_elevation=None, tile=None):
     """(lon, lat, elev) arrays of shape (N, 3) for the base terrain
     triangles of one decompressed DSF, or None. raster_elevation(lats,
     lons) (arrays; nan where unknown) supplies the height of points whose
-    elevation is "from the raster"."""
+    elevation is "from the raster". tile: (lon, lat) of the tile's
+    south-west corner, to drop triangles with points off the tile."""
     if dsf_bytes is None or dsf_bytes[:8] != b"XPLNEDSF":
         return None
     pools, cmds = [], None
@@ -250,6 +263,10 @@ def parse_mesh(dsf_bytes, raster_elevation=None):
     valid = np.ones(len(tris), dtype=bool)
     for pi, pts in enumerate(pools):
         if pts.shape[1] < 3:
+            # not terrain points (no elevation plane): a triangle using
+            # them is no terrain, and its rows above stay unset
+            for k in range(3):
+                valid[tris[:, k, 0] == pi] = False
             continue
         for k in range(3):
             sel = tris[:, k, 0] == pi
@@ -262,6 +279,12 @@ def parse_mesh(dsf_bytes, raster_elevation=None):
             lat[sel, k] = pts[idx, 1]
             elev[sel, k] = pts[idx, 2]
     lon, lat, elev = lon[valid], lat[valid], elev[valid]
+    # a point outside the tile (+ a margin) is a misread, never terrain
+    if len(lon) and tile is not None:
+        lon0, lat0 = tile
+        inside = ((lon >= lon0 - 0.01) & (lon <= lon0 + 1.01) & (lat >= lat0 - 0.01) & (lat <= lat0 + 1.01)
+                  & np.isfinite(elev)).all(axis=1)
+        lon, lat, elev = lon[inside], lat[inside], elev[inside]
     from_raster = elev < _RASTER_ELEVATION + 0.5
     if from_raster.any():
         if raster_elevation is None:
