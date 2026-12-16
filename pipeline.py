@@ -2523,7 +2523,7 @@ def _run_pipeline(opts, hooks):
         # for this package (pick_replacements.py writes them). Checked
         # before the built-in keyword table, and a "SKIP" pick stops
         # an object being re-listed as unresolved.
-        object_replacements = load_object_replacements(pkg, _SCRIPT_DIR)
+        object_replacements = load_object_replacements(_SCRIPT_DIR / "data", pkg, _SCRIPT_DIR)
         if object_replacements:
             hooks.log(f"Loaded {len(object_replacements)} saved object-replacement pick(s) from "
                      f"object_replacements.json.", "info")
@@ -3033,7 +3033,7 @@ def _run_pipeline(opts, hooks):
 
                 # Re-resolve the still-unmatched placements against the
                 # freshly-saved picks and place the ones that now hit.
-                object_replacements = load_object_replacements(pkg, _SCRIPT_DIR)
+                object_replacements = load_object_replacements(_SCRIPT_DIR / "data", pkg, _SCRIPT_DIR)
                 _readded = 0
                 _skipped = 0
                 for _p in unmatched_placements:

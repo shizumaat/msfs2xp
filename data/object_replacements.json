@@ -1,0 +1,185 @@
+{
+ "_comment": "Stock MSFS library objects (by placement GUID) -> X-Plane library paths. Lowest priority: a package's own object_replacements.json wins.",
+ "replacements": {
+  "2c943c169a1880438b03fdee4abc525b": {
+   "library_path": "lib/g10/streetlights/HwyLt1GndMnt.obj",
+   "guess": "street light along roads",
+   "confidence": "medium",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "36c65804d2d86048ab9cc6e4f3b0ee75": {
+   "library_path": "lib/street/streetlights/ParkingLot_01.obj",
+   "guess": "car park light pole",
+   "confidence": "high",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "925b07ae21df65448ab56ed2c20dcadf": {
+   "library_path": "SKIP",
+   "guess": "light fitting on terminal edge, 6 m up",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "f9afb0c4c983374e95cfa8dc0863e695": {
+   "library_path": "lib/g10/forests/Date_palm_medium.obj",
+   "guess": "large tree",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "2e804b102992f848a4cdfac6ad213532": {
+   "library_path": "lib/airport/Common_Elements/Barriers/concrete/grey_3m.obj",
+   "guess": "fence or wall panel, about 2.4 m",
+   "confidence": "medium",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "0fe329559a5318468d0bad659704100d": {
+   "library_path": "SKIP",
+   "guess": "row along apron-edge road, facing the apron (unclear)",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "af69a3f3af402446b28f9f00103e49e6": {
+   "library_path": "lib/airport/Ramp_Equipment/Luggage_Cart_Pkng.obj",
+   "guess": "row of parked baggage carts",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "bd4b8e002d22b84293ed67354e28172c": {
+   "library_path": "SKIP",
+   "guess": "ground equipment cluster",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "0e450f5dcba401449d8f0aa8c094c561": {
+   "library_path": "SKIP",
+   "guess": "vehicles in line on service road",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "83e0993c3bb78c44bafe82ce4e2070fc": {
+   "library_path": "lib/airport/Common_Elements/Barriers/concrete/grey_1_5m.obj",
+   "guess": "barrier or cone line, 2 m",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "82fe886e9dbdc046a8850e2277696f45": {
+   "library_path": "lib/g10/forests/Mexican_palm_small.obj",
+   "guess": "hedge or shrub row",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "0b8a056d603a22478c60d0fd2e9fb859": {
+   "library_path": "SKIP",
+   "guess": "row along apron-edge road (same family as #5)",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "7e95d24bb7fec542a7c40f39f9fbc9f3": {
+   "library_path": "lib/g10/forests/Date_palm_tall.obj",
+   "guess": "tree",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "2927a4ad192a3f42af81b73fc0aebed1": {
+   "library_path": "lib/airport/Common_Elements/Barriers/concrete/grey_6m.obj",
+   "guess": "fence panel around yard, about 4.8 m",
+   "confidence": "medium",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "6ebdf2a7c55529448f63f9f6d852ade7": {
+   "library_path": "lib/g10/forests/Date_palm_small.obj",
+   "guess": "tree in road median",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "adbdef338c733a45bb27c7bf0e705ad2": {
+   "library_path": "lib/g10/forests/Mexican_palm_small.obj",
+   "guess": "shrub along road edge",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "655ddf5be761c34baf4c7443e125699e": {
+   "library_path": "lib/g10/forests/Date_palm_medium.obj",
+   "guess": "tree",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "bbc6c17ac8a336448b22c072cc9b32d0": {
+   "library_path": "SKIP",
+   "guess": "rocks or bushes on dirt (scale up to 7)",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "61b1326132259648abd967a0270d91f7": {
+   "library_path": "lib/g10/forests/Date_palm_tall.obj",
+   "guess": "tree",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "e76201dba291e94681b755a66cec8839": {
+   "library_path": "SKIP",
+   "guess": "something 37 m up over aprons (high-mast light heads?)",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "4bbe47c78eda994fa17a50e6dfcf8f89": {
+   "library_path": "SKIP",
+   "guess": "row beside apron building, 4 m below ground",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "e253b12c990a2d4d9a8b38d4df7da662": {
+   "library_path": "SKIP",
+   "guess": "parked ground equipment",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "3fabce192efca84c8d7e6c6b96d0b2d8": {
+   "library_path": "lib/airport/Ramp_Equipment/PAX_bus_1.obj",
+   "guess": "row along apron edge, scale 2.5 (buses?)",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "38c6d6ed1ec83c45bca4571b7f6f67be": {
+   "library_path": "SKIP",
+   "guess": "rooftop units",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "e94c4c31cd023b4aa28eeb33386ea37e": {
+   "library_path": "SKIP",
+   "guess": "posts or lights around a compound",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "06980dc6878c2049b0ccfa7c849803fc": {
+   "library_path": "lib/airport/Common_Elements/Misc_Buildings/roof_units_28x28_1.obj",
+   "guess": "rooftop units on hangar, 10 m up",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "4be795e8264fbf4db5d992eec7c47f06": {
+   "library_path": "SKIP",
+   "guess": "item on tower building, 5.5 m up",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "4d7ba9693a2ef54692a6466b33b3526b": {
+   "library_path": "lib/cars/car_static.obj",
+   "guess": "parked cars",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "624555f43ec0364ea38fd6ec9ec370a7": {
+   "library_path": "lib/cars/car_static.obj",
+   "guess": "parked cars",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  },
+  "58837fa4038d284fbf15af0c3f65578a": {
+   "library_path": "SKIP",
+   "guess": "rooftop items on houses, 12 m up",
+   "confidence": "low",
+   "source": "guessed from placement layout at HECA, accepted by the owner 2026-12-16; replace with real names when known"
+  }
+ }
+}
