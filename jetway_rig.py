@@ -673,6 +673,21 @@ def placed(jetway, lat, lon, heading):
     return r_lat, r_lon, (heading + jetway.tunnel_bearing) % 360.0
 
 
+def valid_size(size, length):
+    """(size code 0-3, parked length) that X-Plane accepts: the given code if the length is within its reach, else the
+    smallest code whose reach holds it; the length is clamped into the reach of the code returned."""
+    size = int(size) % 10
+    if not 0 <= size <= 3:
+        size = 3
+    lo, hi = TUNNEL_SIZES[size]
+    if not lo <= length <= hi:
+        fits = [k for k, (a, b) in enumerate(TUNNEL_SIZES) if a <= length <= b]
+        if fits:
+            size = fits[0]
+    lo, hi = TUNNEL_SIZES[size]
+    return size, min(max(length, lo), hi)
+
+
 def rows_for(instances, stands=(), xplane_look=False):
     """xplane_look (fork): X-Plane's own jetway models (no 1501 row), same positions and reach.
     apt.dat rows (1500 + 1501 each) for placed jetways: instances are
@@ -707,13 +722,18 @@ def rows_for(instances, stands=(), xplane_look=False):
             first = max(members)[1]
             for _, k in members:
                 if k != first:
-                    placed_rows[k][5] += DOOR_2
+                    pass   # fork: the size code is 0-3 only (apt.dat 1200 spec); a +10 "door 2" code crashed X-Plane 12
 
     rows = []
     for jw, r_lat, r_lon, tunnel, _cab, size in placed_rows:
+        size, length = valid_size(size, jw.parked_length)
         cab_heading = (tunnel + jw.cab_offset) % 360.0
-        rows.append(f"1500 {r_lat:.8f} {r_lon:.8f} {tunnel:.1f} {jw.style} {size} {tunnel:.1f} "
-                    f"{jw.parked_length:.2f} {cab_heading:.1f}")
+        ccw = (tunnel - cab_heading) % 360.0          # the spec allows the cab 0-90 deg counter-clockwise of the tunnel
+        if ccw > 90.0:
+            cab_heading = tunnel if ccw > 225.0 else (tunnel - 90.0) % 360.0
+        # apt.dat 1200: lat lon tunnel_heading style size 0(unused) parked_length cab_heading
+        rows.append(f"1500 {r_lat:.8f} {r_lon:.8f} {tunnel:.1f} {jw.style % 4} {size} 0 "
+                    f"{length:.2f} {cab_heading:.1f}")
         if not xplane_look:
             rows.append(f"1501 objects/{jw.obj_name}.obj")
     return rows
