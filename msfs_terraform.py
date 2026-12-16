@@ -406,8 +406,11 @@ class AuthoredGround:
             else:
                 fwd, _ = _enu(lat, lon); xy = np.array([fwd(b, a) for a, b in g[:, :2]])
                 for i in range(len(xy) - 1):
-                    a, b = xy[i], xy[i + 1]; d = b - a; L2 = float(d @ d) or 1e-9
-                    t = float(np.clip(-(a @ d) / L2, 0, 1))
-                    if np.linalg.norm(a + t * d) <= w / 2:
+                    # square caps: the segment extended by W/2 at each end of the line, W wide
+                    a, b = xy[i], xy[i + 1]; d = b - a; L = float(np.hypot(*d)) or 1e-9; u = d / L
+                    s_ = float(-(a @ u)); off = abs(float(a[0] * u[1] - a[1] * u[0]))
+                    lo_ = -w / 2 if i == 0 else 0.0; hi_ = L + w / 2 if i == len(xy) - 2 else L
+                    if lo_ <= s_ <= hi_ and off <= w / 2:
+                        t = min(max(s_ / L, 0.0), 1.0)
                         return fid, kind, float(g[i, 2] + t * (g[i + 1, 2] - g[i, 2]))
         return None

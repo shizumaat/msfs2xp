@@ -2574,7 +2574,9 @@ def _run_pipeline(opts, hooks):
         except Exception as e:
             hooks.log(f"(MSFS authored ground unavailable: {e})", "warning")
         _apt_alt = native_airport_layout.alt_m if native_airport_layout is not None else None
-        _OFFCORE_GROUND_M = 3.0  # MSFS MSL within this of X-Plane's ground, off every core: a ground object
+        # MSFS MSL off every core: kept MSL (XPTerrainBuilder's v11 check: putting near-ground ones on the ground
+        # landed them +1.8 m off and split structures between MSL and ground parts). Negative = off.
+        _OFFCORE_GROUND_M = -1.0
         _authored_offcore = 0  # MSFS MSL placements off every core, written AGL
         _need = {}            # flatten feature index -> footprints of the placements written MSL on it
         _need_ext = {}        # model stems -> extent, for those footprints
