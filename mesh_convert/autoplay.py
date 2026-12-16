@@ -64,6 +64,17 @@ def _axis_angle(m):
     return axis / n, angle
 
 
+_TWIST_TOLERANCE_DEG = 30.0  # fork: keys whose axis is within this of the main one keep their twist about it
+
+
+def _twist_deg(axis_k, ang_deg, axis):
+    """The signed angle (deg) about axis of the rotation ang_deg about axis_k (swing-twist decomposition)."""
+    h = math.radians(ang_deg) / 2.0
+    w = math.cos(h)
+    v = np.asarray(axis_k, np.float64) * math.sin(h)
+    return math.degrees(2.0 * math.atan2(float(np.dot(v, axis)), w))
+
+
 def rotation_turn(rest_quat, quats, frame):
     """One fixed axis for a rotation channel, or None.
 
@@ -89,8 +100,14 @@ def rotation_turn(rest_quat, quats, frame):
         else:
             dot = float(np.dot(a, axis))
             if abs(dot) < cos_tol and ang < 179.0:
-                return None
-            signed = ang if dot >= 0 else -ang
+                # fork: a vehicle on a path turns mostly about one axis (yaw) with a little pitch and bank on
+                # slopes and curves: keep the turn about the main axis (swing-twist) instead of dropping the
+                # whole rotation, which left the KPHX Sky Train cars facing their rest heading on every curve
+                if abs(dot) < math.cos(math.radians(_TWIST_TOLERANCE_DEG)) and ang > 5.0:
+                    return None
+                signed = _twist_deg(a, ang, axis)
+            else:
+                signed = ang if dot >= 0 else -ang
         if angles:
             prev = angles[-1]
             signed += 360.0 * round((prev - signed) / 360.0)
