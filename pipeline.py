@@ -2574,6 +2574,9 @@ def _run_pipeline(opts, hooks):
         except Exception as e:
             hooks.log(f"(MSFS authored ground unavailable: {e})", "warning")
         _apt_alt = native_airport_layout.alt_m if native_airport_layout is not None else None
+        _authored_offcore = 0  # MSFS MSL placements off every core, written AGL
+        _need = {}            # flatten feature index -> footprints of the placements written MSL on it
+        _need_ext = {}        # model stems -> extent, for those footprints
 
         precomputed_fits = {}
         precomputed_lifts = {}
@@ -2719,6 +2722,13 @@ def _run_pipeline(opts, hooks):
                 # draped one. mid_y is added in here too, since the AGL
                 # pool is always terrain-relative, never MSL.
                 agl = p.get("height_offset", 0.0) + mid_y
+                if (_authored is not None and p.get("is_agl") is False and _apt_alt is not None
+                        and _authored.core_at(abs_lat, abs_lon) is None):
+                    # MSFS MSL off every core: MSFS's base terrain isn't in the pack, so AGL over X-Plane's ground
+                    _g = terrain_dem.get_elevation(xplane_root, abs_lat, abs_lon) if xplane_root else None
+                    _h0 = (_apt_alt + agl) - (_g if _g is not None else _apt_alt)
+                    agl = 0.0 if abs(_h0) < 1.0 else _h0
+                    _authored_offcore += 1
                 if abs(agl) >= 0.01:
                     agl_placement_count += 1
                 if p.get("is_agl") is False and abs(p.get("height_offset", 0.0)) >= 0.05:
@@ -2795,12 +2805,20 @@ def _run_pipeline(opts, hooks):
                     if _authored is not None:
                         entry["name"] = obj_stem                   # unwarped: the ground is the author's own
                     if _authored is not None and not part_is_draped:
-                        if p.get("is_agl") is False and _apt_alt is not None:
-                            entry["msl"] = _apt_alt + agl          # the MSFS absolute altitude (+ the part's own mid_y)
-                        else:
-                            _z = _authored.z_at(abs_lat, abs_lon)
-                            if _z is not None:
-                                entry["msl"] = _z + agl
+                        _core = _authored.core_at(abs_lat, abs_lon)
+                        _abs = p.get("is_agl") is False and _apt_alt is not None
+                        if _core is not None:
+                            # on the author's ground: MSFS MSL as placed, MSFS AGL over the core's height
+                            entry["msl"] = (_apt_alt + agl) if _abs else (_core[2] + agl)
+                            if _core[1] == 'flatten':
+                                _k = tuple(sorted(generated_stems))
+                                if _k not in _need_ext:
+                                    _need_ext[_k] = terrain_fit.model_extent(obj_dir, list(generated_stems))
+                                _e = _need_ext[_k]
+                                if _e is not None:
+                                    _fp = (abs_lat, abs_lon, p["hdg"], _k)
+                                    _need.setdefault(_core[0], {})[_fp] = terrain_fit.footprint_corners(
+                                        abs_lat, abs_lon, p["hdg"], _e)
                         if "msl" in entry:
                             entry["agl"] = 0.0
                             _authored_msl += 1
@@ -2858,12 +2876,19 @@ def _run_pipeline(opts, hooks):
                     # the MSFS height: AGL as placed, or MSL inside the author's own ground / when MSFS gave MSL
                     _h = float(p.get("height_offset", 0.0) or 0.0)
                     if _authored is not None:
-                        if p.get("is_agl") is False and _apt_alt is not None:
-                            _lib_entry["msl"] = _apt_alt + _h
-                        else:
-                            _z = _authored.z_at(p["lat"], p["lon"])
-                            if _z is not None:
-                                _lib_entry["msl"] = _z + _h
+                        _core = _authored.core_at(p["lat"], p["lon"])
+                        _abs = p.get("is_agl") is False and _apt_alt is not None
+                        if _core is not None:
+                            _lib_entry["msl"] = (_apt_alt + _h) if _abs else (_core[2] + _h)
+                            if _core[1] == 'flatten':
+                                _need.setdefault(_core[0], {})[(p["lat"], p["lon"], p["hdg"], lib_path)] = \
+                                    terrain_fit.footprint_corners(p["lat"], p["lon"], p["hdg"],
+                                                                  {"x0": -2.0, "x1": 2.0, "z0": -2.0, "z1": 2.0})
+                        elif _abs:
+                            _g = terrain_dem.get_elevation(xplane_root, p["lat"], p["lon"]) if xplane_root else None
+                            _h = (_apt_alt + _h) - (_g if _g is not None else _apt_alt)
+                            _h = 0.0 if abs(_h) < 1.0 else _h
+                            _authored_offcore += 1
                     if "msl" not in _lib_entry and abs(_h) >= 0.01:
                         _lib_entry["agl"] = _h
                     dsf_tiles.setdefault((tile_lat, tile_lon), []).append(_lib_entry)
@@ -2938,13 +2963,16 @@ def _run_pipeline(opts, hooks):
             msfs_terraform.write_authored_ground(
                 [pkg], out / "msfs_terrain.geojson",
                 native_airport_layout.ident if native_airport_layout is not None else "",
-                log=lambda m: hooks.log(m, "info"))
+                log=lambda m: hooks.log(m, "info"),
+                need={k: list(v.values()) for k, v in _need.items()} if _authored is not None else None)
         except Exception as e:
             hooks.log(f"(couldn't write msfs_terrain.geojson: {e})", "warning")
 
         if _authored is not None:
             hooks.log(f"MSFS authored ground: {_authored_msl} object part(s) written at MSL (inside a flatten or "
-                      f"ribbon core, or placed MSL in MSFS); the rest keep their MSFS AGL height.", "info")
+                      f"ribbon core); {_authored_offcore} MSFS MSL placement(s) off every core written AGL over the "
+                      f"X-Plane ground; the rest keep their MSFS AGL height. Need areas on "
+                      f"{len(_need)} flatten plate(s).", "info")
         if agl_placement_count:
             hooks.log(f"{agl_placement_count} placement(s) use native DSF AGL height placement to fix floating/sunken SPB-attached or upper-floor objects.", "info")
         if _height_stats["msl"] or _height_stats["below_origin"]:

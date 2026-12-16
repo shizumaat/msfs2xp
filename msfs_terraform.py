@@ -305,9 +305,12 @@ def _line_with_z(f):
     return out
 
 
-def authored_ground(feats, icao='', N=None):
+def authored_ground(feats, icao='', N=None, need=None):
     """XPTerrainBuilder's xptb.authored_ground/1 FeatureCollection: flatten plates, ribbons and heightmaps, every height
-    metres MSL, every feature with its exact footprint; exclusions left out; raw MSFS properties under 'msfs'."""
+    metres MSL, every feature with its exact footprint; exclusions left out; raw MSFS properties under 'msfs'.
+    need: {feature index: [ring of (lat, lon)]}, the footprints of the placements written MSL on that flatten plate
+    (AuthoredGround.core_at gives the index); written unbuffered as properties.need, a MultiPolygon whose parts may
+    overlap (the consumer unions and buffers by its own margin)."""
     if N is None: N = geoid_undulation(feats)
     out = []
     for f in feats:
@@ -317,9 +320,15 @@ def authored_ground(feats, icao='', N=None):
         if c == 'flatten':
             ring = [[round(lo, 9), round(la, 9)] for la, lo in f['points']]
             if ring[0] != ring[-1]: ring.append(ring[0])
-            out.append({'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [ring]},
-                        'properties': {'kind': 'flatten', 'z_m': round(f['heights'][0], 3), 'falloff_m': fall,
-                                       'layer': p.get('Layer', 0), 'msfs': raw}})
+            props = {'kind': 'flatten', 'z_m': round(f['heights'][0], 3), 'falloff_m': fall,
+                     'layer': p.get('Layer', 0), 'msfs': raw}
+            if need is not None:
+                rings = []
+                for r in need.get(len(out), []):
+                    rr = [[round(lo, 9), round(la, 9)] for la, lo in r]; rr.append(rr[0]); rings.append([rr])
+                props['need'] = {'type': 'MultiPolygon', 'coordinates': rings}
+                props['need_margin_m'] = 0.0
+            out.append({'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [ring]}, 'properties': props})
         elif c == 'terraform_line' and isinstance(p.get('Heightmap'), (bytes, bytearray)):
             if N is None: continue
             Z = heightmap(p['Heightmap']) - N; nh, nw = Z.shape; W = float(p.get('LineWidth') or 0)
@@ -329,7 +338,10 @@ def authored_ground(feats, icao='', N=None):
             out.append({'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [ring]},
                         'properties': {'kind': 'heightmap', 'rows': nh, 'cols': nw, 'row0': 'north', 'col0': 'west',
                                        'z_m': np.round(Z, 3).ravel().tolist(), 'falloff_m': fall,
-                                       'footprint_confirmed': False, 'layer': p.get('Layer', 0), 'msfs': raw}})
+                                       'footprint_confirmed': False, 'layer': p.get('Layer', 0), 'msfs': raw,
+                                       # the terraform line the heightmap belongs to: [lon, lat] from its first point
+                                       'line': [[round(b, 9), round(a, 9)] for a, b in f['points']],
+                                       'line_width_m': W, 'line_profile': _profile(p.get('LineProfile'))}})
         elif c == 'terraform_line':
             out.append({'type': 'Feature', 'geometry': {'type': 'LineString', 'coordinates': _line_with_z(f)},
                         'properties': {'kind': 'ribbon', 'width_m': float(p.get('LineWidth') or 0), 'falloff_m': fall,
@@ -338,12 +350,12 @@ def authored_ground(feats, icao='', N=None):
             'height_datum': 'msl', 'geoid_undulation_m': None if N is None else round(N, 3), 'features': out}
 
 
-def write_authored_ground(pkg_dirs, out_path, icao='', log=print):
+def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None):
     """Decode every BGL of the package(s) and write <pack>/msfs_terrain.geojson; nothing written without terrain."""
     feats = []
     for d in pkg_dirs:
         feats += decode_package(d)
-    fc = authored_ground(feats, icao)
+    fc = authored_ground(feats, icao, need=need)
     if not fc['features']:
         return None
     Path(out_path).write_text(json.dumps(fc))
@@ -359,15 +371,15 @@ class AuthoredGround:
 
     def __init__(self, fc):
         self.items = []
-        for f in fc.get('features', []):
+        for fid, f in enumerate(fc.get('features', [])):
             k = f['properties'].get('kind'); layer = f['properties'].get('layer') or 0
             layer = layer if isinstance(layer, (int, float)) else 0
             if k == 'flatten':
                 ring = f['geometry']['coordinates'][0]
-                self.items.append(('flatten', layer, np.array(ring, float), float(f['properties']['z_m']), None))
+                self.items.append(('flatten', layer, np.array(ring, float), float(f['properties']['z_m']), None, fid))
             elif k == 'ribbon':
                 c = np.array(f['geometry']['coordinates'], float)
-                self.items.append(('ribbon', layer, c, None, float(f['properties'].get('width_m') or 0)))
+                self.items.append(('ribbon', layer, c, None, float(f['properties'].get('width_m') or 0), fid))
         self.items.sort(key=lambda t: -t[1])
 
     @classmethod
@@ -381,16 +393,21 @@ class AuthoredGround:
         return bool(self.items)
 
     def z_at(self, lat, lon):
-        for kind, _, g, z, w in self.items:
+        c = self.core_at(lat, lon)
+        return None if c is None else c[2]
+
+    def core_at(self, lat, lon):
+        """(feature index, kind, z MSL) of the core under (lat, lon), or None"""
+        for kind, _, g, z, w, fid in self.items:
             if kind == 'flatten':
                 bb = g[:, 0].min(), g[:, 0].max(), g[:, 1].min(), g[:, 1].max()
                 if not (bb[0] <= lon <= bb[1] and bb[2] <= lat <= bb[3]): continue
-                if _inside((lat, lon), [(b, a) for a, b in g[:-1]]): return z
+                if _inside((lat, lon), [(b, a) for a, b in g[:-1]]): return fid, kind, z
             else:
                 fwd, _ = _enu(lat, lon); xy = np.array([fwd(b, a) for a, b in g[:, :2]])
                 for i in range(len(xy) - 1):
                     a, b = xy[i], xy[i + 1]; d = b - a; L2 = float(d @ d) or 1e-9
                     t = float(np.clip(-(a @ d) / L2, 0, 1))
                     if np.linalg.norm(a + t * d) <= w / 2:
-                        return float(g[i, 2] + t * (g[i + 1, 2] - g[i, 2]))
+                        return fid, kind, float(g[i, 2] + t * (g[i + 1, 2] - g[i, 2]))
         return None
