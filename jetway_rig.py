@@ -673,8 +673,9 @@ def placed(jetway, lat, lon, heading):
     return r_lat, r_lon, (heading + jetway.tunnel_bearing) % 360.0
 
 
-def rows_for(instances, stands=()):
-    """apt.dat rows (1500 + 1501 each) for placed jetways: instances are
+def rows_for(instances, stands=(), xplane_look=False):
+    """xplane_look (fork): X-Plane's own jetway models (no 1501 row), same positions and reach.
+    apt.dat rows (1500 + 1501 each) for placed jetways: instances are
     (Jetway, lat, lon, heading). Where a stand has two or more, the cab
     parked furthest forward docks to door 1 and the others to door 2."""
     placed_rows = []
@@ -713,5 +714,6 @@ def rows_for(instances, stands=()):
         cab_heading = (tunnel + jw.cab_offset) % 360.0
         rows.append(f"1500 {r_lat:.8f} {r_lon:.8f} {tunnel:.1f} {jw.style} {size} {tunnel:.1f} "
                     f"{jw.parked_length:.2f} {cab_heading:.1f}")
-        rows.append(f"1501 objects/{jw.obj_name}.obj")
+        if not xplane_look:
+            rows.append(f"1501 objects/{jw.obj_name}.obj")
     return rows

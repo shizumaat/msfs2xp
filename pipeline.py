@@ -1849,6 +1849,8 @@ class PipelineOptions:
     approximate_substitution: bool = False
     scan_terrain_vectors: bool = True
     pol_polygons: bool = False
+    xplane_jetways: bool = False      # fork: jetways where the package has them, but X-Plane's own look
+    xp_rules: bool = True             # fork: kit glass + night rules on the output (xp_rules.py)
     ground_bake: bool = True          # fork: bake blended MSFS ground layers (ground_bake.py)
     ground_bake_res: float = 0.15     # metres per pixel
     prompt_replacements: bool = False
@@ -1864,7 +1866,7 @@ class PipelineOptions:
     glass_opacity: int = mesh_convert_glass_default
     # Largest texture side for the biggest buildings; smaller objects get
     # less (texture_budget). 0 = keep every texture at its source size.
-    max_texture: int = 2048
+    max_texture: int = 4096
     # Fallback, off by default: level the terrain inside the airport
     # boundary ("1302 flatten 1"), as MSFS does, so every model there stands
     # on flat ground. Normally X-Plane's terrain is kept and every model is
@@ -2483,6 +2485,17 @@ def _run_pipeline(opts, hooks):
             if jetway_models:
                 hooks.log(f"{len(jetway_models)} jetway model(s) converted into working X-Plane jetways "
                           f"(their own look, docking with X-Plane's jetway command).", "info")
+
+        # fork: jetways placed by the airport record (0x00DE) as the package's SimObjects
+        if (opts.usable_jetways and opts.xp_version != "xp11" and apt_native.is_usable(native_airport_layout)
+                and getattr(native_airport_layout, "jetways", None)):
+            try:
+                import simobject_jetways
+                simobject_jetways.add(native_airport_layout.jetways, pkg, obj_dir, tex_dir,
+                                      [pkg] + ([Path(msfs_install_root)] if msfs_install_root else []),
+                                      jetway_instances, opts.glass_opacity, hooks.log)
+            except Exception as e:
+                hooks.log(f"Airport-record jetways skipped ({e}).", "warning")
 
         dsf_tiles = {}
         matched_count = 0
@@ -3445,7 +3458,7 @@ def _run_pipeline(opts, hooks):
                 flatten=opts.flatten_airport, boundary_points=airport_boundary_points)
             if jetway_instances:
                 _stands = [sp for sp in native_airport_layout.parkings if apt_native.is_aircraft_stand(sp.kind)]
-                rows += jetway_rig.rows_for(jetway_instances, stands=_stands)
+                rows += jetway_rig.rows_for(jetway_instances, stands=_stands, xplane_look=opts.xplane_jetways)
                 apt_report["working jetways"] = len(jetway_instances)
             note = f"native {native_airport_layout.ident}" + (f", flows/metadata from {matched_apt_ident}"
                                                               if matched_apt_block else "")
@@ -3498,6 +3511,14 @@ def _run_pipeline(opts, hooks):
                           f"(max {opts.max_texture} px), {_unused} unreferenced removed.", "info")
         except Exception as e:
             hooks.log(f"Texture size pass skipped ({e}).", "warning")
+
+        # XPAirportBuilder glass and night rules (shizumaat fork, xp_rules.py)
+        if opts.xp_rules:
+            try:
+                import xp_rules
+                xp_rules.apply(out, log=hooks.log)
+            except Exception as e:
+                hooks.log(f"XP rules pass failed ({e}).", "warning")
 
         # objects/ picked up pipeline-internal scratch sidecars along the
         # way (.meshir.pkl for terrain_fit/draped_merge, .footprint.json/

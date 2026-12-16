@@ -68,6 +68,7 @@ _AP_PARKING_P3D5 = 0x00AD
 _AP_PARKING_FS9 = 0x001B
 _AP_PAINTED_LINE = 0x00CF
 _AP_SIGN = 0x00D9
+_AP_JETWAY_MSFS = 0x00DE   # fork: MSFS jetway (SimObject title placed at a parking)
 
 # Every airport sub-record id seen in FSX/P3D/MSFS files; used only to
 # judge which head length makes the sub-record chain parse cleanly.
@@ -279,6 +280,7 @@ class AirportLayout:
     painted_lines: list = _dc_field(default_factory=list)
     light_strings: list = _dc_field(default_factory=list)
     signs: list = _dc_field(default_factory=list)
+    jetways: list = _dc_field(default_factory=list)  # fork: [(lat, lon, hdg, SimObject title), ...] from 0x00DE
     windsocks: list = _dc_field(default_factory=list)  # [(lat, lon), ...] -- filled by bgl_extractor
     warnings: list = _dc_field(default_factory=list)
 
@@ -708,6 +710,20 @@ def _parse_light_string(rec, near):
     return LightString(_vertices(rec, found[0], found[1])) if found else None
 
 
+def _parse_jetway(rec, near):
+    """MSFS jetway (0x00DE, KPHX 2024 file, 128 bytes): the jetway SimObject placed as a library object --
+    lat/lon doubles at 0x3E, heading u16 (x 360/65536) at 0x56, title length u16 at 0x5E, title from 0x64."""
+    if len(rec) < 0x66:
+        return None
+    lat, lon = struct.unpack_from("<dd", rec, 0x3E)
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (near is not None and not near.accepts(lat, lon)):
+        return None
+    hdg = _u16(rec, 0x56) * 360.0 / 65536.0
+    n = _u16(rec, 0x5E)
+    title = _string(rec[0x64:0x64 + n]) if 0 < n <= len(rec) - 0x64 else ""
+    return (lat, lon, hdg, title) if title else None
+
+
 def _parse_painted_line(rec, near):
     """Painted line: style byte at 6 ((style << 1) | lit), vertex count at 8,
     material GUID at 12..28, vertices from 28. Some files count one more
@@ -841,6 +857,10 @@ def decode_airport_layout(blob: bytes) -> AirportLayout:
                 sign = _parse_sign(sub, near)
                 if sign is not None:
                     layout.signs.append(sign)
+            elif sub_type == _AP_JETWAY_MSFS:
+                jw = _parse_jetway(sub, near)
+                if jw is not None:
+                    layout.jetways.append(jw)
         except (struct.error, IndexError) as e:
             layout.warnings.append(f"sub-record 0x{sub_type:04X}: {e}")
 

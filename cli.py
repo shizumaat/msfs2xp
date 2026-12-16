@@ -28,6 +28,10 @@ def build_parser():
     p.add_argument("--approximate-substitution", action="store_true",
                    help="fuzzy-match missing objects' names to X-Plane library objects")
     p.add_argument("--no-terrain-vectors", action="store_true", help="skip the TerrainVectorDb scan")
+    p.add_argument("--xplane-jetways", action="store_true",
+                   help="place X-Plane's own jetways where the package has jetways, instead of converting its custom ones")
+    p.add_argument("--no-xp-rules", action="store_true",
+                   help="leave glass and emissive maps as converted (no XPAirportBuilder night/glass rules)")
     p.add_argument("--no-ground-bake", action="store_true",
                    help="keep blended MSFS ground layers as converted draped objects (no bake)")
     p.add_argument("--ground-bake-res", type=float, default=0.15, metavar="M",
@@ -38,7 +42,7 @@ def build_parser():
                    help="apt.dat: draw X-Plane runways with markings instead of a transparent surface")
     p.add_argument("--glass-opacity", type=int, default=50, metavar="PCT",
                    help="how opaque building glass is drawn, 1-100 (default 50; 100 = solid)")
-    p.add_argument("--max-texture", type=int, default=2048, metavar="PX",
+    p.add_argument("--max-texture", type=int, default=4096, metavar="PX",
                    help="largest texture side for the biggest buildings; smaller objects get less "
                         "(default 2048, 0 = keep source sizes)")
     p.add_argument("--painted-lines", action="store_true",
@@ -85,7 +89,7 @@ def main(argv=None):
         approximate_substitution=a.approximate_substitution,
         scan_terrain_vectors=not a.no_terrain_vectors,
         pol_polygons=a.pol_polygons,
-        ground_bake=not a.no_ground_bake, ground_bake_res=a.ground_bake_res,
+        ground_bake=not a.no_ground_bake, xp_rules=not a.no_xp_rules, xplane_jetways=a.xplane_jetways, ground_bake_res=a.ground_bake_res,
         prompt_replacements=False,
         runway_surface="native" if a.native_runways else "transparent",
         native_painted_lines=a.painted_lines,
