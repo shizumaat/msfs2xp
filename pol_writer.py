@@ -20,7 +20,7 @@ its value is spec-documented to be ignored when param is 65535.
 
 from pathlib import Path
 
-_POL_CACHE = {}  # (texture_name, layer_group) -> "polygons/<name>.pol", memoized per run
+_POL_CACHE = {}  # (polygons folder, texture_name, layer_group) -> "polygons/<name>.pol", memoized per process
 
 
 def clear_cache():
@@ -41,7 +41,9 @@ def write_pol_for_texture(polygons_dir: Path, texture_name: str, layer_group: st
     already on disk) -- multiple placements sharing one texture must never
     race to write conflicting content to the same .pol path."""
     polygons_dir = Path(polygons_dir)
-    key = (texture_name, layer_group)
+    # the pack folder is part of the key: one long-lived process (the XPAirportBuilder engine) builds pack after pack, and a key
+    # without it skipped writing the .pol into every later pack that used the same texture name (its DSF then named a missing file)
+    key = (str(polygons_dir.resolve()), texture_name, layer_group)
     cached = _POL_CACHE.get(key)
     if cached is not None:
         return cached

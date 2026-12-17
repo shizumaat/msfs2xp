@@ -94,11 +94,23 @@ def apron_surface_fn(aprons, mats):
 
 
 def _texture_png(mat, tex_dir, done):
-    src = mat['texture']
+    """the material's texture as a PNG in tex_dir. MSFS 2024 material libraries ship their textures as KTX2 (BC7 etc.), which
+    Pillow cannot open: those go through the pipeline's own KTX2 decoder (the one the models' textures use). Raises when the
+    texture cannot be decoded (the caller then draws that decal as a flat tint)."""
+    src = str(mat['texture'])
     name = 'msfsmat_' + re.sub(r'[^A-Za-z0-9_]+', '_', mat['name']).strip('_').lower() + '.png'
     if name not in done:
-        from PIL import Image
-        Image.open(src).convert('RGBA').save(Path(tex_dir) / name)
+        out = Path(tex_dir) / name
+        if src.lower().endswith('.ktx2'):
+            from pipeline import decode_ktx2_to_png          # lazily: pipeline imports this module
+            ok = decode_ktx2_to_png(Path(src), out)
+            if ok is not True or not out.is_file():
+                raise ValueError(f'cannot decode {Path(src).name}: {ok}')
+            from PIL import Image
+            Image.open(out).convert('RGBA').save(out)
+        else:
+            from PIL import Image
+            Image.open(src).convert('RGBA').save(out)
         done.add(name)
     return name
 
@@ -121,10 +133,14 @@ def decal_polygons(aprons, mats, tex_dir, polygons_dir, log=print):
         if kind != 'decal' or not poly.triangles:
             continue
         m = mats.get(poly.material)
+        tex = None
         if m is not None:
-            tex = _texture_png(m, tex_dir, done)
-            rep = poly.tiling_m if poly.tiling_m > 0.01 else 25.0
-        else:
+            try:
+                tex = _texture_png(m, tex_dir, done)
+                rep = poly.tiling_m if poly.tiling_m > 0.01 else 25.0
+            except (OSError, ValueError) as e:                 # one bad texture: this decal tinted, not the whole ground lost
+                log(f'MSFS material ground: {m["name"]}: {e}; drawn as a flat tint.', 'warning')
+        if tex is None:
             r, g, b, _a = _bgra(poly.tint)
             tex = _solid_png((r, g, b, 230), tex_dir, done)
             rep = 25.0
