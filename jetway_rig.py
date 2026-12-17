@@ -473,6 +473,7 @@ def build(model_path, xml_text, objects_dir, textures_dir, external_textures, ob
 
     _write_obj(Path(objects_dir) / f"{obj_name}.obj", tris, parts, cells, blend, materials, tex_names,
                parked, TUNNEL_SIZES[size], -elevation, cab_offset)
+    write_fac(objects_dir, obj_name, _style(model_path.stem), tex_names)
     return Jetway(obj_name=obj_name, rotunda_xz=(float(rotunda[0]), float(rotunda[2])),
                   tunnel_bearing=bearing, parked_length=parked, shortest=shortest, longest=longest,
                   size=size, cab_offset=cab_offset, style=_style(model_path.stem), parts=parts)
@@ -566,6 +567,31 @@ def _atlas_uvs(uvs, cell_info, cell_px):
 
 def _fmt(x):
     return f"{x:.5f}"
+
+
+def write_fac(objects_dir, obj_name, style, tex_names=None):
+    """objects_dir/<obj_name>.fac: the jetway facade WED needs to show a 1501 jetway and export it again. X-Plane draws the
+    jetway from apt.dat (1500 + 1501 objects/<obj_name>.obj) and never loads this file. WED (WED_JWFacades) finds a pack's
+    jetway facade by the object its #tunnel tags name, relative to the facade's folder; it picks the tunnel wall by size code
+    (WED_FacadePlacement::ImportJetway takes tunnels[size]) and writes back the #cabin style and the tunnel's size and object.
+    So: one tunnel wall per size code 0-3, in order, all naming this jetway's object, then the cabin wall."""
+    tex = f"TEXTURE ../textures/{tex_names[0]}\n" if tex_names and tex_names[0] else ""
+    walls = []
+    for code, (lo, hi) in enumerate(TUNNEL_SIZES):
+        walls.append(f"WALL 0 10000 0 0 Tunnel_{lo:g}-{hi:g}m\nSPELLING 0\n#tunnel {obj_name}.obj {code}\n")
+    walls.append(f"WALL 0 10000 0 0 Cabin\nSPELLING 0\n#cabin {style}\n")
+    text = ("A\n1000\nFACADE\n\n"
+            f"# msfs2xp: the WED facade of jetway {obj_name}.obj (X-Plane draws it from apt.dat, not from here)\n"
+            "RING 0\nGRADED\nSHADER_WALL\n" + tex + "\n"
+            "FLOOR jetway\nSEGMENT 0\nMESH 0 5000.000000 1 4 6\n"
+            "VERTEX 0.000000 1.000000 -0.000000\t1.000000 0.000000 -0.000000\t0.000000 1.000000\n"
+            "VERTEX 0.000000 -1.000000 -0.000000\t1.000000 0.000000 -0.000000\t0.000000 0.000000\n"
+            "VERTEX 0.000000 -1.000000 -1.000000\t1.000000 0.000000 -0.000000\t1.000000 0.000000\n"
+            "VERTEX -0.000000 1.000000 -1.000000\t1.000000 0.000000 -0.000000\t1.000000 1.000000\n"
+            "IDX 3 2 1 3 1 0\n\n" + "".join(walls))
+    path = Path(objects_dir) / f"{obj_name}.fac"
+    path.write_text(text)
+    return path
 
 
 def _write_obj(path, tris, parts, cells, blend, materials, tex_names, parked, size_range, pitch_rest, cab_offset):

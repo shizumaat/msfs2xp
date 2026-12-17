@@ -148,6 +148,22 @@ class TestJetwayObject(unittest.TestCase):
         tris = sum(int(l.split()[2]) for l in text.splitlines() if l.startswith("TRIS "))
         self.assertEqual(tris, idx)
 
+    def test_wed_facade_beside_the_object(self):
+        """the jetway's .fac: WED finds it by the #tunnel object, one tunnel wall per size code in order, then #cabin <style>"""
+        with tempfile.TemporaryDirectory() as td:
+            jw, _ = _build(td)
+            fac = next(Path(td).rglob(f"{jw.obj_name}.fac")).read_text()
+        walls, tunnels, cabin = 0, [], None
+        for line in fac.splitlines():
+            t = line.split()
+            if not t: continue
+            if t[0] == "WALL": walls += 1
+            elif t[0] == "#tunnel": tunnels.append((walls - 1, t[1], int(t[2])))
+            elif t[0] == "#cabin": cabin = (walls - 1, int(t[1]))
+        self.assertEqual(tunnels, [(i, f"{jw.obj_name}.obj", i) for i in range(4)])
+        self.assertEqual(cabin, (4, jw.style))
+        self.assertTrue(fac.startswith("A\n1000\nFACADE\n"))
+
     def test_no_rig_no_jetway(self):
         with tempfile.TemporaryDirectory() as td:
             jw, _ = _build(td, xml="<ModelInfo/>")
