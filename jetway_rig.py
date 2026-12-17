@@ -355,8 +355,13 @@ def _joints_world(gltf, buffers, node, world_of, part_of):
     # fork: Asobo's skinned (BLEND4) vertices are stored in the skeleton root's space; world(joint) @ inverseBind put the
     # KPHX bellows hood 4 m past the cab and the wheel leg off its bogie. At rest every joint sits in its bind pose, so the
     # skeleton root's world places the whole mesh; each triangle still rides on its dominant joint's part.
+    # fork: the space is the skeleton root's PARENT, not the root itself. They differ by the root's own rest transform:
+    # FSimStudios CYYC's hood root Bone01 sits 1.27 m up its Pivot (hood drawn 1.27 m above the cab) and its wheel root
+    # Bone03 2.29 m along the leg (wheels 2.29 m underground). In the parent's space the CYYC wheels touch y = 0 and the
+    # hood spans the cab; KDFW/HECA/KPHX roots sit within a few cm of their parent, so they are unchanged.
     root = skin.get("skeleton", joints[0] if joints else None)
-    rw = world_of.get(root, np.eye(4))
+    parent = _node_parents(gltf.get("nodes", [])).get(root)
+    rw = world_of.get(parent, np.eye(4)) if parent is not None else np.eye(4)
     return [(rw, part_of.get(jn, -1)) for jn in joints]
 
 
