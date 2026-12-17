@@ -61,6 +61,21 @@ def _drop_small(m, min_px):
     return keep[lab]
 
 
+def fill_pinches(mask):
+    """Fill one pixel of every diagonal-only contact (2x2 [[1,0],[0,1]]): there a traced ring passes the same corner
+    twice and comes out figure-eight, which X-Plane draws with holes or not at all."""
+    m = mask.copy()
+    for _ in range(8):
+        a, b, c, d = m[:-1, :-1], m[:-1, 1:], m[1:, :-1], m[1:, 1:]
+        p1 = a & d & ~b & ~c
+        p2 = b & c & ~a & ~d
+        if not (p1.any() or p2.any()):
+            break
+        m[:-1, 1:] |= p1                       # fill the top-right pixel of the pinch
+        m[:-1, :-1] |= p2                      # fill the top-left pixel of the pinch
+    return m
+
+
 def rings(mask):
     """Closed boundary rings of a boolean mask, in pixel-corner coordinates (x right, y down), each a list of (x, y)
     with the inside on the left when walking in +y-down image space; outer rings and holes have opposite winding."""
@@ -154,7 +169,7 @@ def inside(pt, ring):
 
 def polygons(mask, tol=0.75):
     """[(outer ring, [hole rings])] in pixel coordinates; rings simplified to tol pixels."""
-    return _nest([simplify(r, tol) for r in rings(mask)])
+    return _nest([simplify(r, tol) for r in rings(fill_pinches(mask))])
 
 
 def _nest(rs):
@@ -254,7 +269,88 @@ def polygons_snapped(mask, index, tol=0.3, max_d=1.6, loose=1.25):
     """polygons(), with every ring snapped onto the mesh's own edges before simplifying. Stretches with no mesh edge
     nearby are still raster steps: they simplify at `loose` px (CYXY: 490 of 946 vertices were 1 m steps at tol)."""
     rs = []
-    for r in rings(mask):
+    for r in rings(fill_pinches(mask)):
         pts, on = snap(r, index, max_d, flags=True)
-        rs.append(simplify(pts, np.where(on, tol, max(loose, tol))))
+        pts, on = _tidy(pts, on)
+        ring = unspike(simplify(pts, np.where(on, tol, max(loose, tol)))) if len(pts) >= 3 else []
+        if len(ring) < 3 or crossings(ring):
+            # a snapped ring that folds over itself (two steps snapped onto one mesh corner, a corner put in the wrong
+            # place) is dropped or drawn with holes by X-Plane (CYYC: 90 of 280 rings, terrain photo showing through)
+            ring = unspike(simplify(r, max(loose, tol)))
+        rs.append(ring)
     return _nest(rs)
+
+
+def _tidy(pts, on, eps=0.05):
+    """Drop repeated points and spikes (a point its neighbours both sit on) from a closed ring."""
+    P = [tuple(p) for p in pts]; F = list(on)
+    changed = True
+    while changed and len(P) >= 3:
+        changed = False
+        keep_p, keep_f = [], []
+        n = len(P)
+        for i in range(n):
+            a, b = np.array(P[i - 1]), np.array(P[i])
+            if np.hypot(*(a - b)) < eps:
+                changed = True
+                continue
+            keep_p.append(P[i]); keep_f.append(F[i])
+        P, F = keep_p, keep_f
+        n = len(P)
+        if n < 3:
+            break
+        out_p, out_f = [], []
+        for i in range(n):
+            a, b, c = np.array(P[i - 1]), np.array(P[i]), np.array(P[(i + 1) % n])
+            u, v = b - a, c - b
+            cross = u[0] * v[1] - u[1] * v[0]
+            if abs(cross) < 1e-9 * max(1.0, np.hypot(*u) * np.hypot(*v)) and np.dot(u, v) < 0:
+                changed = True                      # a spike: the ring goes out to b and straight back
+                continue
+            out_p.append(P[i]); out_f.append(F[i])
+        P, F = out_p, out_f
+    return P, F
+
+
+def unspike(ring, eps=0.05, min_deg=12.0):
+    """Drop points nearer than eps to the one before, and spikes: points where the ring turns back on itself (the angle
+    between the way in and the way out under min_deg; A, B, A' with A' a millimetre off A once written as lat/lon)."""
+    P = [tuple(p) for p in ring]
+    cos_min = np.cos(np.radians(min_deg))
+    changed = True
+    while changed and len(P) >= 3:
+        changed = False
+        for i in range(len(P)):
+            a, b, c = np.array(P[i - 1]), np.array(P[i]), np.array(P[(i + 1) % len(P)])
+            u, v = a - b, c - b
+            lu, lv = np.hypot(*u), np.hypot(*v)
+            if lu < eps or (lv > 1e-12 and lu > 1e-12 and (u @ v) / (lu * lv) > cos_min):
+                del P[i]; changed = True
+                break
+    return P
+
+
+def crossings(ring):
+    """Number of pairs of non-adjacent edges of a closed ring that cross or touch."""
+    P = np.asarray(ring, np.float64); n = len(P)
+    if n < 4:
+        return 0
+    A, B = P, np.roll(P, -1, 0)
+
+    def orient(p, q, r):
+        return np.sign((q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (r[..., 0] - p[..., 0]))
+    bad = 0
+    for i in range(n):
+        a, b = A[i], B[i]
+        o1, o2 = orient(a, b, A), orient(a, b, B)
+        o3, o4 = orient(A, B, a[None]), orient(A, B, b[None])
+        x = (o1 * o2 <= 0) & (o3 * o4 <= 0)
+        # collinear non-overlapping pairs are not touches
+        col = (o1 == 0) & (o2 == 0)
+        if col.any():
+            lo = np.minimum(A, B); hi = np.maximum(A, B)
+            sep = (np.maximum(a, b) < lo).any(1) | (np.minimum(a, b) > hi).any(1)
+            x &= ~(col & sep)
+        x[i] = x[(i - 1) % n] = x[(i + 1) % n] = False
+        bad += int(x[i + 1:].sum())
+    return bad
