@@ -273,10 +273,126 @@ def _hard_decks(path):
     return n
 
 
+def _is_glass(p, L):
+    tex = next((l.split(None, 1)[1] for l in L if l.startswith('TEXTURE ') and len(l.split()) > 1), '')
+    return (any(l.strip() == 'ATTR_blend' for l in L) and GLASS_RE.search(tex)) or GLASS_NAME_RE.search(p.name)
+
+
+def _tris(L):
+    """(vertices (n, 3), [(line index, start, count)], indices) of an OBJ8's lines."""
+    V, I, spans = [], [], []
+    for k, l in enumerate(L):
+        if l.startswith('VT '):
+            V.append([float(x) for x in l.split()[1:4]])
+        elif l.startswith('IDX'):
+            I += [int(x) for x in l.split()[1:]]
+        elif l.startswith('TRIS '):
+            w = l.split(); spans.append((k, int(w[1]), int(w[2])))
+    return np.array(V, np.float64).reshape(-1, 3), spans, I
+
+
+def _drop_tris(L, drop):
+    """L with the triangles whose first index position is in drop removed (IDX and TRIS rewritten)."""
+    _, spans, I = _tris(L)
+    NI, new_tris = [], {}
+    for k, st, cnt in spans:
+        a = len(NI)
+        for t in range(st, st + cnt - 2, 3):
+            if t not in drop:
+                NI += I[t:t + 3]
+        new_tris[k] = f'TRIS {a} {len(NI) - a}'
+    out, idx_done = [], False
+    for k, l in enumerate(L):
+        if l.startswith('IDX'):
+            if not idx_done:
+                out += ['IDX10 ' + ' '.join(map(str, NI[j:j + 10])) for j in range(0, len(NI) - len(NI) % 10, 10)]
+                out += [f'IDX {i}' for i in NI[len(NI) - len(NI) % 10:]]
+                idx_done = True
+            continue
+        if l.startswith('POINT_COUNTS'):
+            w = l.split(); w[4] = str(len(NI)); l = ' '.join(w)
+        out.append(new_tris.get(k, l))
+    return out
+
+
+SPLIT_RE = re.compile(r'(_b\d+)?\.obj$')
+OVERLAP_M = 0.05
+
+
+def _drop_glass_overlaps(files, log):
+    """Panes of one model drawn twice by two of its glass objects (FSimStudios CYYC: 'Glass_Main' and
+    'Glass_Main_Interior' coplanar over 13,000 m2) z-fight: the windows flicker. Keep each pane once, in the object
+    named first (exterior before interior, then larger); returns triangles dropped."""
+    groups = {}
+    for p, L in files.items():
+        m = MODEL_RE.match(p.name)
+        if m:
+            groups.setdefault((m.group(1), (SPLIT_RE.search(p.name).group(1) or '')), []).append(p)
+    dropped = 0
+    for key, ps in groups.items():
+        if len(ps) < 2:
+            continue
+        ps.sort(key=lambda q: ('interior' in q.name.lower(), -len(files[q])))
+        kept_T = []                           # (tri vertices, normal, centroid) of panes kept so far, gridded
+        grid = {}
+        for q in ps:
+            V, spans, I = _tris(files[q])
+            drop = set()
+            mine = []
+            for _, st, cnt in spans:
+                for t in range(st, st + cnt - 2, 3):
+                    if max(I[t:t + 3]) >= len(V):
+                        continue
+                    T = V[I[t:t + 3]]
+                    n = np.cross(T[1] - T[0], T[2] - T[0]); a = np.linalg.norm(n)
+                    if a < 1e-9:
+                        continue
+                    n = n / a; c = T.mean(0)
+                    cell = tuple((c // 2).astype(int))
+                    hit = False
+                    for dx in (-1, 0, 1):
+                        for dy in (-1, 0, 1):
+                            for dz in (-1, 0, 1):
+                                for (U, un) in grid.get((cell[0] + dx, cell[1] + dy, cell[2] + dz), ()):
+                                    if abs(un @ n) < 0.995 or abs(un @ (c - U[0])) > OVERLAP_M:
+                                        continue
+                                    v0, v1, v2 = U[1] - U[0], U[2] - U[0], c - U[0]
+                                    d00, d01, d11 = v0 @ v0, v0 @ v1, v1 @ v1
+                                    den = d00 * d11 - d01 * d01
+                                    if abs(den) < 1e-12:
+                                        continue
+                                    v = (d11 * (v2 @ v0) - d01 * (v2 @ v1)) / den
+                                    w = (d00 * (v2 @ v1) - d01 * (v2 @ v0)) / den
+                                    if v >= -0.01 and w >= -0.01 and v + w <= 1.01:
+                                        hit = True; break
+                                if hit: break
+                            if hit: break
+                        if hit: break
+                    if hit:
+                        drop.add(t)
+                    else:
+                        mine.append((cell, (T, n)))
+            for cell, item in mine:
+                grid.setdefault(cell, []).append(item)
+            if drop:
+                files[q] = _drop_tris(files[q], drop); dropped += len(drop)
+    return dropped
+
+
 def apply(pack, log=lambda m, lvl='info': print(m)):
     pack = Path(pack); obj_dir, tex_dir = pack / 'objects', pack / 'textures'
     _write_glass_textures(tex_dir)
     glass = inner = 0; lit_used = {}
+    # panes two glass objects of one model both draw: kept once (before the day/night glass rewrite below)
+    fresh = {}
+    for p in sorted(obj_dir.glob('*.obj')):
+        L = p.read_text(errors='replace').splitlines()
+        if not any(l.startswith(MARK) for l in L[:6]) and _is_glass(p, L):
+            fresh[p] = L
+    overlaps = _drop_glass_overlaps(fresh, log)
+    for p, L in fresh.items():
+        if overlaps:
+            p.write_text('\n'.join(L) + '\n')
     for p in sorted(obj_dir.glob('*.obj')):
         L = p.read_text(errors='replace').splitlines()
         for l in L:
@@ -284,8 +400,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
                 lit_used.setdefault(l.split(None, 1)[1].split('/')[-1], []).append((p, 0))
         if any(l.startswith(MARK) for l in L[:6]):
             continue
-        tex = next((l.split(None, 1)[1] for l in L if l.startswith('TEXTURE ') and len(l.split()) > 1), '')
-        if (any(l.strip() == 'ATTR_blend' for l in L) and GLASS_RE.search(tex)) or GLASS_NAME_RE.search(p.name):
+        if _is_glass(p, L):
             L, n = _glass_obj(L)
             L, k = _inner_panes(L, _model_centre(p))
             glass += 1; inner += k
@@ -308,6 +423,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
             _relit(refs, name, None); dropped += 1
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
+        f'{overlaps} pane(s) another glass object of the model already draws dropped (z-fighting); '
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
