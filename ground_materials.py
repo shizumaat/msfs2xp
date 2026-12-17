@@ -49,6 +49,21 @@ def load_libraries(pkg_roots):
     return mats
 
 
+# MSFS stock ground materials (GUIDs are the same in every package) -> X-Plane surface. MSFS's own material library
+# isn't on this machine, so these were read off the orthophoto under the polygons that use them (KMFR, 2026-12-17:
+# mean brightness 196-249 = concrete, 121-165 = asphalt) and the stands on them (gates on 8ca9d9d8). The tint only
+# shades the texture: 13490acf at tint 68 is the GA apron's asphalt, 06c65325 at tint 148 a concrete pad.
+STOCK_SURFACE = {
+    '8ca9d9d8-de81-43f6-8dff-b2e4266b237e': 2, '37991caa-138b-4422-9359-1c8290605cc6': 2,
+    '06c65325-bd2e-41f8-a062-710dc32e42e4': 2, 'abe131ae-68dd-4bb3-a271-0822051efde4': 2,
+    'bc96e08e-86f6-4ed7-85c9-2847be14c27b': 2, '141fa97f-4b4f-477e-848d-989cc534031b': 2,
+    'a98fafa4-2b6a-4f62-af27-e4448e313c40': 1, '13490acf-1472-4872-9c80-429ac7b52166': 1,
+    '17804a30-01a2-4846-a4d5-a73aa6baaf05': 1, '85d02b2b-08a1-452e-ab07-6d5ae7f52884': 1,
+    'fc1e106d-b615-4da2-bbb9-87b3681e4791': 1, 'abaf1b82-62ce-42d0-a79e-aa0b5ab368d4': 1,
+    'd85957a3-1f2e-402d-88e4-c69a26a392ff': 1,
+}
+
+
 def _bgra(tint):
     b, g, r, a = tint if len(tint) == 4 else (0, 0, 0, 0)
     return r, g, b, a
@@ -63,6 +78,9 @@ def classify(poly, mats, majority):
             return 'pavement', s
         return ('decal', None) if m['texture'] else (None, None)
     r, g, b, a = _bgra(poly.tint)
+    stock = STOCK_SURFACE.get(poly.material)
+    if stock is not None and not (a and max(r, g, b) - min(r, g, b) > PAINT_SAT):
+        return 'pavement', stock
     if a == 0:
         return 'pavement', majority.get(poly.material, 2)          # untinted, unknown: aprons are mostly concrete
     if max(r, g, b) - min(r, g, b) > PAINT_SAT:

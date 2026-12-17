@@ -177,6 +177,7 @@ class Runway:
     pattern_flags: int
     primary: RunwayEnd
     secondary: RunwayEnd
+    material: str = ""  # MSFS 2024: the runway's ground material GUID (record offset 76)
 
     @property
     def edge_lights(self):
@@ -543,6 +544,9 @@ def _parse_runway(rec, msfs):
         surface=surface, marking_flags=_u16(rec, 48), light_flags=_u8(rec, 50), pattern_flags=_u8(rec, 51),
         primary=primary, secondary=secondary,
     )
+    if msfs and len(rec) >= 92 and any(rec[76:92]):
+        import uuid
+        rw.material = str(uuid.UUID(bytes_le=bytes(rec[76:92])))
     start = _find_subrecord_start(rec, _RUNWAY_HEAD_CANDIDATES, _KNOWN_RUNWAY_SUBRECORDS)
     if start is None:
         return rw

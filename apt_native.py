@@ -48,6 +48,7 @@ _SURFACE = {
 _WATER = 0x02
 
 # MSFS approach lighting system -> apt.dat code.
+_PRECISION_ALS = (1, 2, 3, 4, 5, 8)  # X-Plane ALSF-I/II, Calvert I/II, SSALR, MALSR
 _ALS = {1: 11, 2: 9, 3: 8, 4: 6, 5: 5, 6: 1, 7: 2, 8: 12, 9: 3, 10: 4, 11: 10, 12: 7, 13: 7, 14: 7}
 
 # MSFS COM type -> apt.dat 8.33 kHz frequency row.
@@ -65,13 +66,14 @@ _PAINTED = {
     # docs' table order: at KMFR, 2 traces every taxiway edge, 3 the white
     # service-road and helipad lines, 19 (lit) the runway holds 79 m off the
     # centre line, and 12 the enhanced centre lines into them. 11..20 match
-    # the SDK table; 1..4 are its edge styles moved up two places, and 5..10
-    # are taken to continue that shift (not seen in a package yet).
+    # the SDK table; 1..4 are its edge styles (dashed, solid, service solid,
+    # service dashed, checked against the package's own screenshots), and
+    # 5..10 the SDK's 7..10 then its two hold shorts (not seen in a package yet).
     0: (1, 101), 8: (1, 101), 12: (1, 101),  # centre lines (8 wide yellow)
     1: (9, 102),  # dashed edge
     2: (3, 102), 15: (3, 102), 16: (3, 102),  # solid edge
-    3: (22, 0), 7: (22, 0),  # white broken (service edge, service line)
-    4: (20, 0), 13: (20, 0),  # white solid
+    3: (20, 0), 13: (20, 0),  # white solid (3: service-road edges and helipad circles, solid in MSFS)
+    4: (22, 0), 7: (22, 0),  # white broken (4: service-road centre lines, dashed in MSFS)
     5: (5, 103),  # taxiway hold short
     6: (6, 105),  # ILS hold short
     9: (4, 103), 10: (4, 103), 19: (4, 103), 20: (4, 103),  # runway hold short
@@ -264,13 +266,22 @@ def _runway_rows(layout, transparent, report, markings=True):
             report["water runways"] = report.get("water runways", 0) + 1
             continue
         surface = TRANSPARENT if transparent else _SURFACE.get(rw.surface, 1)
+        if not transparent and getattr(rw, "material", ""):
+            import ground_materials  # fork: MSFS 2024 runways take their look from a stock material (KMFR: asphalt)
+            surface = ground_materials.STOCK_SURFACE.get(rw.material, surface)
         mark = 0 if (transparent or not markings) else _marking_code(rw.marking_flags)
+        # fork: MSFS 2024 records (KMFR, Jetbeam KPHX) leave every marking flag clear, and the sim still paints
+        # the runway's standard markings, which no package draws itself: precision where the end has a precision
+        # approach light system, non-precision otherwise
+        default_marks = not (transparent or not markings) and not rw.marking_flags
         shoulder = 0 if transparent or not (rw.marking_flags & (1 << 7)) else (2 if surface == 2 else 1)
         row = (f"100 {rw.width_m:.2f} {surface} {shoulder} 0.25 {1 if rw.centre_lights else 0} "
                f"{min(rw.edge_lights, 3)} 0")
         for end, pos in ((rw.primary, p), (rw.secondary, s)):
             row += (f" {end.name} {pos[0]:.8f} {pos[1]:.8f} {min(end.displaced_m, rw.length_m * 0.9):.2f} "
-                    f"{max(end.blast_pad_m, end.overrun_m):.2f} {mark} {_ALS.get(end.approach_system, 0)} "
+                    f"{max(end.blast_pad_m, end.overrun_m):.2f} "
+                    f"{(3 if _ALS.get(end.approach_system, 0) in _PRECISION_ALS else 2) if default_marks else mark} "
+                    f"{_ALS.get(end.approach_system, 0)} "
                     f"{1 if end.touchdown_lights else 0} {1 if end.reil else 0}")
         rows.append(row)
         report["runways"] = report.get("runways", 0) + 1
@@ -344,6 +355,51 @@ def _counter_clockwise(vertices):
     return list(reversed(vertices)) if area < 0 else list(vertices)
 
 
+
+_CENTRE_STYLES = (0, 8, 12)  # painted styles that are taxiway centre lines
+
+
+def _point_seg_dist(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    l2 = dx * dx + dy * dy
+    t = 0.0 if l2 < 1e-9 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / l2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _path_centre_lines(layout, plane, report):
+    """Taxi paths flagged for a centre line: MSFS paints those itself, so
+    packages carry no painted line for them (KMFR: 125 such paths, most of
+    the taxiways). Written as yellow centre lines (lit where the path's
+    centre lights are on), except where a painted centre line already runs
+    along the path."""
+    painted = []
+    for pl in layout.painted_lines:
+        if pl.style in _CENTRE_STYLES:
+            xy = [plane.xy(*v) for v in pl.vertices]
+            painted += list(zip(xy, xy[1:]))
+    nodes = layout.taxi_nodes
+    rows = []
+    for p in layout.taxi_paths:
+        if not p.centre_line or p.kind not in (1, 3, 4):
+            continue
+        a, b = p.start, layout.path_end_node(p)
+        if a >= len(nodes) or b >= len(nodes) or a == b:
+            continue
+        xa, ya = plane.xy(*nodes[a])
+        xb, yb = plane.xy(*nodes[b])
+        length = math.hypot(xb - xa, yb - ya)
+        if length < 1.0:
+            continue
+        samples = [(xa + (xb - xa) * f, ya + (yb - ya) * f) for f in (0.25, 0.5, 0.75)]
+        covered = sum(1 for (x, y) in samples
+                      if any(_point_seg_dist(x, y, *s0, *s1) <= 3.0 for s0, s1 in painted))
+        if covered >= 2:
+            report["centre lines already painted"] = report.get("centre lines already painted", 0) + 1
+            continue
+        rows += _linear_feature(p.name or "Taxiway centre line", [nodes[a], nodes[b]], 1, 101 if p.centre_lit else 0)
+        report["taxi path centre lines"] = report.get("taxi path centre lines", 0) + 1
+    return rows
+
 def _line_rows(layout, plane, painted_lines, report):
     rows = []
     for ls in layout.light_strings:
@@ -361,6 +417,9 @@ def _line_rows(layout, plane, painted_lines, report):
                 pts = pts[::-1]
             rows += _linear_feature("Painted line", pts, code[0], code[1] if pl.lit else 0, closed)
             report["painted lines"] = report.get("painted lines", 0) + 1
+
+    if painted_lines:
+        rows += _path_centre_lines(layout, plane, report)
 
     # No light strings: light the taxiways from the taxi path flags, the way
     # MSFS does procedurally for airports without explicit light strings.
@@ -1171,10 +1230,10 @@ def build_native_airport(layout, stock_block=None, runway_surface="transparent",
     rows, ident, kind = _header(layout, stock_block)
     boundary = _boundary_rows(layout, boundary_points)
     rows += _metadata(layout, stock_block, ident, flatten and bool(boundary))
-    # fork: with apron_surface (the ground bake's overlay mode) runways get X-Plane's own surface too, without its
-    # markings: the package's painted markings are draped on top
+    # fork: with apron_surface (the ground bake's overlay mode) runways get X-Plane's own surface too, and its
+    # markings: MSFS paints runway markings itself from the runway record, so packages don't drape their own
     runway_rows, light_objects = _runway_rows(layout, runway_surface != "native" and apron_surface is None, report,
-                                              markings=apron_surface is None)
+                                              markings=True)
     rows += runway_rows
     rows += _pavement_rows(layout, report, apron_surface)
     if traced_pavement is not None:

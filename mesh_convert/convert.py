@@ -779,7 +779,13 @@ def compute_file_flatness_and_reference(gltf, buffers, world_transforms, flat_ep
         if m_flat_ys:
             m_all_y = np.concatenate(m_flat_ys)
             _, _, m_reference_height, _ = _cluster_height_bands(m_all_y, merge_gap=merge_gap)
-        material_stats[mat_idx] = (m_flat_fraction, m_reference_height)
+            # Share of the material's flat vertices at its dominant level. KMFR's 'roof.004' is a
+            # hangar floor at y=0 AND the hangar roofs ~9 m up: one material, flat everywhere, with
+            # the floor band dominant. Draped whole, the roofs were laid on the apron.
+            m_level_share = float(np.mean(np.abs(m_all_y - m_reference_height) <= 2.0))
+        else:
+            m_level_share = 0.0
+        material_stats[mat_idx] = (m_flat_fraction, m_reference_height, m_level_share)
 
     node_stats = {}
     for node_idx, n_total in node_total_tris.items():
@@ -2831,9 +2837,12 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                         # floating symptom in place -- never a wrong
                         # correction -- so this is a strict improvement
                         # either way.
-                        _mat_flat_fraction, _mat_ref_height = material_flatness_stats.get(mat_idx, (0.0, None))
+                        _mat_flat_fraction, _mat_ref_height, _mat_level_share = material_flatness_stats.get(mat_idx, (0.0, None, 0.0))
                         builder.is_near_ground_flat = (
                             _mat_flat_fraction >= _NEAR_GROUND_FLAT_FRACTION_THRESHOLD
+                            # fork: all of it at ground level, not just its biggest band (KMFR hangar roofs
+                            # sharing the floor's material were draped onto the apron)
+                            and (_mat_level_share >= _NEAR_GROUND_FLAT_FRACTION_THRESHOLD or file_flat_fraction >= 0.9)
                             and _mat_ref_height is not None
                             and file_min_height is not None
                             and abs(_mat_ref_height - file_min_height) <= _NEAR_GROUND_FLAT_TOLERANCE_M
