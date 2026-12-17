@@ -59,7 +59,8 @@ class TestBaseColorTint(unittest.TestCase):
         arr = self._convert_panel((200, 200, 200, 255), [1.0, 0.85, 0.0, 1.0])
         r, g, b_, a = arr[0, 0]
         self.assertAlmostEqual(int(r), 200, delta=2)
-        self.assertAlmostEqual(int(g), int(200 * 0.85), delta=2)
+        # glTF multiplies in linear: sRGB 200 -> linear, x 0.85, back to sRGB = 186
+        self.assertAlmostEqual(int(g), 186, delta=2)
         self.assertAlmostEqual(int(b_), 0, delta=2)
         self.assertEqual(int(a), 255, "alpha must be untouched by the color tint")
 

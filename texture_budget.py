@@ -101,16 +101,50 @@ def collect_texture_radii(out_dir):
     return radii
 
 
+def _pow2(n):
+    """The power of two nearest n (in log terms), at least 1."""
+    return 1 << max(0, round(math.log2(max(1, n))))
+
+
+def pow2_size(w, h, cap=None):
+    """(w, h) moved to the nearest powers of two, then halved together until the longer side fits cap."""
+    pw, ph = _pow2(w), _pow2(h)
+    while cap and max(pw, ph) > cap and min(pw, ph) > 1:
+        pw, ph = max(1, pw // 2), max(1, ph // 2)
+    return pw, ph
+
+
 def _shrink_png(path, cap):
+    """Fit cap, and always land on power-of-two sides: X-Plane warns a PNG of any other size "may not render
+    correctly", and it does not -- alpha-tested (ATTR_no_blend) objects drawn with one lose whole triangles, so
+    walls, roofs and signs open onto what is behind them (KMFR's Millionair FBO 1600x1600 panels, tower brick
+    1080x1024, hangar sides 1600x1600). UVs are 0..1, so the resample moves nothing."""
     with Image.open(path) as img:
         w, h = img.size
-        if max(w, h) <= cap:
+        tw, th = pow2_size(w, h, cap)
+        if (tw, th) == (w, h):
             return False
-        f = cap / max(w, h)
-        small = img.resize((max(1, round(w * f)), max(1, round(h * f))), Image.LANCZOS)
+        small = img.resize((tw, th), Image.LANCZOS)
         fmt = "PNG" if path.suffix.lower() == ".png" else None
         small.save(path, fmt)
     return True
+
+
+def apply_pow2(out_dir, log=None):
+    """Every non-DDS texture in out_dir/textures to power-of-two sides (passes after the budget, such as xp_rules'
+    soft emissive copies, write new files). DDS is already power of two (the converter falls back to PNG otherwise)."""
+    textures_dir = Path(out_dir) / "textures"
+    n = 0
+    if not textures_dir.is_dir():
+        return 0
+    for path in textures_dir.iterdir():
+        if path.is_file() and path.suffix.lower() in _IMAGE_SUFFIXES and path.suffix.lower() != ".dds":
+            try:
+                n += int(_shrink_png(path, None))
+            except Exception as e:
+                if log:
+                    log(f"Could not resize {path.name}: {e}", "warning")
+    return n
 
 
 _DXT_BLOCK = {b"DXT1": 8, b"DXT3": 16, b"DXT5": 16}
@@ -164,15 +198,13 @@ def apply_texture_budget(out_dir, max_side=2048, delete_unused=True, log=None):
                 except OSError:
                     pass
             continue
-        if not max_side:
-            continue
         radius, normal = use
-        cap = max_side if radius == math.inf else texture_cap(radius, max_side)
-        if normal:
+        cap = None if not max_side else max_side if radius == math.inf else texture_cap(radius, max_side)
+        if normal and cap:
             cap = max(cap // 2, min(_MIN_SIDE, cap))
         try:
             if path.suffix.lower() == ".dds":
-                changed = _shrink_dds(path, cap)
+                changed = bool(cap) and _shrink_dds(path, cap)
             else:
                 changed = _shrink_png(path, cap)
         except Exception as e:

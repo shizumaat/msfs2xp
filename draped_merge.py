@@ -192,7 +192,7 @@ def _draped_group_for_texture(texture, names=None):
 # order. Collapsing every bake/finish/colour of one base material onto
 # ONE ranking family gives the bands back their slots; within a family
 # the sub-layers order by area via stream order (bigger = underneath).
-_INSTANCE_BAKE_RE = re.compile(r'_(?:a\d{1,3}|cf\d{1,3}_\d{1,3}_\d{1,3})$')
+_INSTANCE_BAKE_RE = re.compile(r'_(?:a\d{1,3}|[cl]f\d{1,3}_\d{1,3}_\d{1,3})$')
 _BASE_FINISH_TAGS = ("_btint", "_br", "_washed", "_old2", "_old", "_dirt", "_darkest",
                      "_dark", "_light", "_div", "_green", "_new", "_clean")
 _BASE_FAMILY_HINT = ("concret", "asphalt", "tarmac", "pavement", "_tile", "asp_", "conc_")

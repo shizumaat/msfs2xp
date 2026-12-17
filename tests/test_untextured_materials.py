@@ -42,7 +42,8 @@ def _texture_of(material_kwargs, metallic=None):
 class TestUntexturedMaterials(unittest.TestCase):
     def test_own_colour_not_a_borrowed_texture(self):
         px = _texture_of({"base_color_factor": [0.8, 0.1, 0.1, 1.0]})
-        self.assertEqual(px, (204, 25, 25, 255))
+        # the factor is linear: encoded to sRGB for the swatch (0.8 -> 231, 0.1 -> 89)
+        self.assertEqual(px, (231, 89, 89, 255))
 
     def test_white_metal_is_dark_grey(self):
         px = _texture_of({"base_color_factor": [1.0, 1.0, 1.0, 1.0]}, metallic=1.0)
@@ -50,7 +51,7 @@ class TestUntexturedMaterials(unittest.TestCase):
         self.assertLess(px[0], 100)
 
     def test_unstated_metalness_is_not_metal(self):
-        self.assertEqual(untextured_swatch_color((200, 200, 200, 255), 0.0), (200, 200, 200, 255))
+        self.assertEqual(untextured_swatch_color((200, 200, 200, 255), 0.0), (229, 229, 229, 255))
 
 
 if __name__ == "__main__":

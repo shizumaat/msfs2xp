@@ -962,6 +962,7 @@ def _clean_texture_stem(file_path):
     EGLC) ship source textures as .TIF."""
     name = Path(file_path).name.lower()
     for ext in ['.png.ktx2', '.png.dds', '.tif.ktx2', '.tif.dds',
+                '.jpg.ktx2', '.jpg.dds', '.jpeg.ktx2', '.jpeg.dds', '.tga.ktx2', '.tga.dds', '.bmp.ktx2', '.bmp.dds',
                 '.ktx2', '.dds', '.tga', '.tiff', '.tif', '.jpg', '.jpeg', '.png']:
         if name.endswith(ext):
             return name[:-len(ext)]
@@ -3697,6 +3698,13 @@ def _run_pipeline(opts, hooks):
                 xp_rules.apply(out, log=hooks.log)
             except Exception as e:
                 hooks.log(f"XP rules pass failed ({e}).", "warning")
+
+        try:
+            _pot = texture_budget.apply_pow2(out, log=hooks.log)
+            if _pot:
+                hooks.log(f"Textures: {_pot} resampled to power-of-two sides (X-Plane draws other sizes with holes).", "info")
+        except Exception as e:
+            hooks.log(f"Power-of-two texture pass skipped ({e}).", "warning")
 
         # objects/ picked up pipeline-internal scratch sidecars along the
         # way (.meshir.pkl for terrain_fit/draped_merge, .footprint.json/

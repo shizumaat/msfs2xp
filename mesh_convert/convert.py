@@ -128,6 +128,7 @@ class MatBuilder:
         self.normal_texture_name = None
         self.vertex_blocks = {}
         self.base_color_factor = (255, 255, 255, 255)
+        self.base_color_linear = None     # the glTF baseColorFactor rgb as authored (linear), for exact swatches
         self.stated_metallic = 0.0
         self.alpha_mode = "OPAQUE"
         self.alpha_cutoff = 0.5
@@ -928,6 +929,9 @@ def collect_node_parents(gltf):
 
 _TEXTURE_COMPOUND_EXTS = [
     '.png.ktx2', '.png.dds', '.tif.ktx2', '.tif.dds',  # e.g. inibuilds EGLC ships *.TIF.KTX2
+    # KMFR (Rogue Valley) ships *.JPG.DDS beside *.PNG.DDS: their stem kept ".jpg", so 30 textures (fences, hangar
+    # sides, signs, doors) were never found and became flat 2x2 placeholders. The JPG/PNG twins hold the same image.
+    '.jpg.ktx2', '.jpg.dds', '.jpeg.ktx2', '.jpeg.dds', '.tga.ktx2', '.tga.dds', '.bmp.ktx2', '.bmp.dds',
     '.ktx2', '.dds', '.tga', '.tiff', '.tif', '.jpeg', '.jpg', '.png',
 ]
 
@@ -1472,15 +1476,37 @@ def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor,
 UNTEXTURED_METAL_DARKENING = 0.65
 
 
-def untextured_swatch_color(rgba, metallic):
-    """The flat colour an untextured material is drawn with. In PBR, a
-    metallic surface's base colour is its reflectance, not a diffuse
-    colour; without a normal/metalness map X-Plane treats it as diffuse,
-    so a high-metallic material reads far too bright. The colour is scaled
-    down by its metallic factor to approximate the PBR result."""
+def linear_to_srgb(x):
+    """One linear channel 0..1 to sRGB 0..1."""
+    x = max(0.0, min(1.0, float(x)))
+    return 12.92 * x if x <= 0.0031308 else 1.055 * x ** (1 / 2.4) - 0.055
+
+
+def srgb_to_linear_array(a):
+    """sRGB 0..1 array to linear."""
+    return np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
+
+
+def linear_to_srgb_array(a):
+    a = np.clip(a, 0.0, 1.0)
+    return np.where(a <= 0.0031308, a * 12.92, 1.055 * np.power(a, 1 / 2.4) - 0.055)
+
+
+def untextured_swatch_color(rgba, metallic, linear=None):
+    """The flat colour an untextured material is drawn with. glTF's
+    baseColorFactor is linear and a texture is sRGB, so the swatch is the
+    factor encoded to sRGB (written as factor*255 it came out far too dark:
+    KMFR's 0.168 grey trim as 42 instead of 114, its 0.032/0.010/0.006
+    brown window frames black). In PBR, a metallic surface's base colour is
+    its reflectance, not a diffuse colour; without a normal/metalness map
+    X-Plane treats it as diffuse, so a high-metallic material reads far too
+    bright. The encoded colour is scaled down by its metallic factor to
+    approximate the PBR result. linear: the factor's own rgb floats, when
+    known (the 0..255 rgba loses the dark end)."""
     r, g, b, a = rgba
+    lin = linear if linear is not None else (r / 255.0, g / 255.0, b / 255.0)
     k = 1.0 - UNTEXTURED_METAL_DARKENING * max(0.0, min(1.0, metallic))
-    return (int(round(r * k)), int(round(g * k)), int(round(b * k)), a)
+    return tuple(int(round(255 * k * linear_to_srgb(c))) for c in lin) + (a,)
 
 
 _FLAT_GLOW_STD = 6.0      # an emissive map this even (0..255) carries no lamp pattern
@@ -2042,7 +2068,7 @@ def apply_color_factor(png_path, factor_rgb_255):
     # several files that turned out to be exactly this (a real PNG
     # sitting under a stale/misleading .dds filename).
     tag = "_".join(str(c) for c in factor_rgb_255)
-    new_name = f"{png_path.stem}_cf{tag}.png"
+    new_name = f"{png_path.stem}_lf{tag}.png"   # lf: linear multiply (cf files were sRGB multiplies)
     new_path = png_path.with_name(new_name)
 
     with _TEXTURE_LOCK:
@@ -2052,8 +2078,13 @@ def apply_color_factor(png_path, factor_rgb_255):
     try:
         img = Image.open(png_path).convert("RGBA")
         arr = np.array(img).astype(np.float32)
-        for c in range(3):
-            arr[..., c] = (arr[..., c] * (factor_rgb_255[c] / 255.0)).clip(0, 255)
+        # glTF multiplies in linear: texture (sRGB) to linear, times the
+        # factor (linear), back to sRGB. Multiplying the sRGB bytes by the
+        # factor over-darkens and shifts hue (KMFR's Millionair panels,
+        # factor 1/.71/.43 on a tan texture, came out orange).
+        rgb = srgb_to_linear_array(arr[..., :3] / 255.0)
+        rgb = rgb * (np.array(factor_rgb_255, dtype=np.float32) / 255.0)
+        arr[..., :3] = (linear_to_srgb_array(rgb) * 255.0 + 0.5).clip(0, 255)
 
         temp_path = new_path.with_name(f"{new_name}.tmp_{_unique_suffix()}")
         Image.fromarray(arr.astype(np.uint8), "RGBA").save(temp_path, "PNG", compress_level=PNG_LEVEL)
@@ -2687,6 +2718,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                     if mat_idx is not None:
                         pbr = mat.get("pbrMetallicRoughness", {})
                         color = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
+                        builder.base_color_linear = tuple(max(0.0, min(1.0, float(c))) for c in color[:3])
                         builder.base_color_factor = (
                             int(max(0, min(1, color[0])) * 255),
                             int(max(0, min(1, color[1])) * 255),
@@ -3853,9 +3885,10 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
             # untextured material in its own flat colour, so it gets that
             # swatch too, rather than another material's texture (which
             # put an unrelated image on plain painted panels).
-            fallback_name = f"{model_name}_{builder.name}_default.png"
+            fallback_name = f"{model_name}_{builder.name}_flat.png"   # sRGB swatch (the _default files were linear)
             fallback_path = textures_dir / fallback_name
-            swatch = untextured_swatch_color(builder.base_color_factor, builder.stated_metallic)
+            swatch = untextured_swatch_color(builder.base_color_factor, builder.stated_metallic,
+                                             getattr(builder, "base_color_linear", None))
 
             with _TEXTURE_LOCK:
                 if not (fallback_path.exists() and _is_valid_image(fallback_path)):

@@ -61,18 +61,24 @@ _MILITARY = (0x06, 0x07)
 
 # MSFS painted-line style index -> (apt.dat line code, light code when lit).
 _PAINTED = {
-    0: (1, 101), 12: (1, 101), 10: (1, 101),  # centre lines
-    1: (4, 103), 2: (4, 103), 19: (4, 103), 20: (4, 103),  # runway hold short
-    7: (5, 103),  # taxiway hold short
-    8: (6, 105),  # ILS hold short
-    4: (3, 102), 15: (3, 102), 16: (3, 102),  # solid edge
-    3: (9, 102),  # dashed edge
+    # The style index as MSFS 2024 packages store it. It is not the SDK
+    # docs' table order: at KMFR, 2 traces every taxiway edge, 3 the white
+    # service-road and helipad lines, 19 (lit) the runway holds 79 m off the
+    # centre line, and 12 the enhanced centre lines into them. 11..20 match
+    # the SDK table; 1..4 are its edge styles moved up two places, and 5..10
+    # are taken to continue that shift (not seen in a package yet).
+    0: (1, 101), 8: (1, 101), 12: (1, 101),  # centre lines (8 wide yellow)
+    1: (9, 102),  # dashed edge
+    2: (3, 102), 15: (3, 102), 16: (3, 102),  # solid edge
+    3: (22, 0), 7: (22, 0),  # white broken (service edge, service line)
+    4: (20, 0), 13: (20, 0),  # white solid
+    5: (5, 103),  # taxiway hold short
+    6: (6, 105),  # ILS hold short
+    9: (4, 103), 10: (4, 103), 19: (4, 103), 20: (4, 103),  # runway hold short
     11: (2, 0), 14: (2, 0),  # non-movement boundary
-    6: (20, 0), 13: (20, 0),  # white solid
-    5: (22, 0), 9: (22, 0),  # white broken
     18: (30, 0), 17: (32, 0),  # red
 }
-_PAINTED_REVERSED = (2, 14, 20)  # backward hold-short / boundary styles: X-Plane encodes the side by node order
+_PAINTED_REVERSED = (10, 14, 20)  # backward hold-short / boundary styles: X-Plane encodes the side by node order
 
 # A taxi edge further than this from a runway's centreline is never in its hot zone.
 _HOT_ZONE_BAND_M = 150.0
