@@ -368,16 +368,17 @@ def quat_to_matrix(q):
 def msfs_node_scale(scale):
     """The scale MSFS draws a node with. MSFS has no non-uniform node scale
     (SDK, glTF format: "hierarchical non-uniform scaling" unsupported) and
-    draws such a node uniformly at the geometric mean of its three scales.
-    Tailwind CYXY's terminal window frames (scale 0.618, 0.719, 0.618,
+    draws such a node uniformly at the arithmetic mean of its three scales.
+    Tailwind CYXY's terminal window frames (scale 0.6176, 0.7190, 0.6176,
     geometry ~500 m from the node's pivot like its siblings') line up with
-    the walls only that way: bounding-box overlap with the sibling walls
-    0.96 at the mean, 0.34 taken as authored (frames ~15 m off the
-    building). Mirrored (negative) scales are left as authored."""
+    the walls only that way: at the mean (0.6514) a quarter of the frame
+    vertices are within 8 cm of the walls and glass; the geometric mean
+    (0.6497) leaves them ~1 m off, as authored ~11 m. Mirrored (negative)
+    scales are left as authored."""
     s = [float(v) for v in scale]
     if min(s) <= 0.0 or max(s) - min(s) <= 1e-4 * max(s):
         return s
-    g = (s[0] * s[1] * s[2]) ** (1.0 / 3.0)
+    g = (s[0] + s[1] + s[2]) / 3.0
     return [g, g, g]
 
 

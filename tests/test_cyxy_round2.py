@@ -11,7 +11,7 @@ convert = importlib.import_module("mesh_convert.convert")
 
 class TestCyxyRound2(unittest.TestCase):
     def test_non_uniform_node_scale_is_drawn_uniform(self):
-        g = (0.618 * 0.719 * 0.618) ** (1 / 3)
+        g = (0.618 + 0.719 + 0.618) / 3
         self.assertEqual(convert.msfs_node_scale([0.618, 0.719, 0.618]), [g, g, g])
         self.assertEqual(convert.msfs_node_scale([2.0, 2.0, 2.0]), [2.0, 2.0, 2.0])
         self.assertEqual(convert.msfs_node_scale([-1.0, 1.0, 1.0]), [-1.0, 1.0, 1.0])
