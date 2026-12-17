@@ -177,10 +177,11 @@ class TestRows(unittest.TestCase):
 
     def test_row_pair(self):
         rows = jetway_rig.rows_for([(self._jw(), 47.0, 19.0, 30.0)])
-        self.assertEqual(rows[0], "1500 47.00000000 19.00000000 300.0 1 2 300.0 16.50 300.0")
+        # size code 2 reaches 17-38 m: a 16.5 m parked tunnel takes the smallest code that holds it (valid_size, 51f22b0)
+        self.assertEqual(rows[0], "1500 47.00000000 19.00000000 300.0 1 0 300.0 16.50 300.0")
         self.assertEqual(rows[1], "1501 objects/jw.obj")
 
-    def test_second_jetway_at_a_stand_takes_door_two(self):
+    def test_second_jetway_at_a_stand_keeps_a_plain_size_code(self):
         class Stand:
             lat, lon, heading = 47.0, 19.0, 0.0
         m_lat = 111_200.0
@@ -191,7 +192,8 @@ class TestRows(unittest.TestCase):
         b = (jw, 47.0 + 15 / m_lat, 19.0 + 16.5 / 75_900, 0.0)
         rows = jetway_rig.rows_for([a, b], stands=[Stand()])
         sizes = [int(r.split()[5]) for r in rows if r.startswith("1500 ")]
-        self.assertEqual(sizes, [2 + jetway_rig.DOOR_2, 2])
+        # no +10 "door 2" code: the apt.dat 1200 spec allows 0-3 only, and the +10 code crashed X-Plane 12 (51f22b0)
+        self.assertEqual(sizes, [0, 0])
 
 
 if __name__ == "__main__":
