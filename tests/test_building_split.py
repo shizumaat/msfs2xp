@@ -1,0 +1,76 @@
+"""building_split: a model spread over far-apart buildings becomes one object per building, nothing moves."""
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import building_split
+from mesh_convert import mesh_ir
+
+
+def _box(cx, cz, s=10.0, h=8.0):
+    p, idx = [], []
+    for y in (0.0, h):
+        for dx, dz in ((-s, -s), (s, -s), (s, s), (-s, s)):
+            p.append((cx + dx, y, cz + dz))
+    for a, b, c in ((0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4)):
+        idx += [a, b, c]
+    return np.array(p, float), np.array(idx, np.int64)
+
+
+def _write(d, name, parts, draped=False, lights=()):
+    pos, idx = [], []
+    for p, i in parts:
+        idx.append(i + sum(len(x) for x in pos)); pos.append(p)
+    pos = np.concatenate(pos) if pos else np.zeros((0, 3))
+    ir = mesh_ir.MeshIR(name=name, positions=pos, normals=np.tile([0, 1, 0], (len(pos), 1)).astype(float),
+                        uvs=np.zeros((len(pos), 2)), indices=np.concatenate(idx) if idx else np.zeros(0, np.int64),
+                        texture="t.png", draped=draped, lights=list(lights))
+    path = Path(d) / f"{name}.obj"
+    mesh_ir.write_obj8(ir, path)
+    mesh_ir.save(ir, mesh_ir.sidecar_path_for(path))
+
+
+class TestBuildingSplit(unittest.TestCase):
+    def test_far_apart_buildings_become_objects_that_stay_put(self):
+        with tempfile.TemporaryDirectory() as d:
+            _write(d, "m_walls", [_box(-200, 0), _box(200, 0)])
+            _write(d, "m_roof", [_box(-200, 0, h=9), _box(200, 0, h=9)])
+            _write(d, "m_ground", [_box(0, 0, s=300, h=0)], draped=True)
+            light = mesh_ir.LightEntry(pos=(200.0, 5.0, 3.0), dir=(0, -1, 0), color=(1, 1, 1),
+                                       cone_angle=360, size=1, dataref="full_custom_halo_night")
+            _write(d, "m_lights", [], lights=[light])
+            stems_map = {"m": ["m_walls", "m_roof", "m_ground", "m_lights"]}
+            offsets = {"m": (5.0, 0.0, -7.0)}
+            pl = [{"guid": "g", "lat": 60.0, "lon": -135.0, "hdg": 30.0, "_scaled_stem": "m"}]
+            n = building_split.split_placements(d, stems_map, offsets, pl, lambda p: p.get("_scaled_stem"),
+                                                log=lambda *a: None)
+            self.assertEqual(n, 1)
+            keys = [p["_scaled_stem"] for p in pl]
+            self.assertEqual(sorted(keys), ["m_b01", "m_b02", "m_brest"])
+            self.assertEqual(stems_map["m_brest"], ["m_ground"])
+            for k in ("m_b01", "m_b02"):
+                ox, oy, oz = offsets[k]
+                for s in stems_map[k]:
+                    ir = mesh_ir.load(mesh_ir.sidecar_path_for(Path(d) / f"{s}.obj"))
+                    if len(ir.positions):
+                        # recentred on its own footprint, and back in place once the offset is added
+                        self.assertLess(np.abs(ir.positions[:, 0]).max(), 11)
+                        self.assertTrue(np.allclose(sorted({round(abs(ox - 5.0 + x)) for x in ir.positions[:, 0]}),
+                                                    [190, 210]))
+                    for l in ir.lights:
+                        self.assertAlmostEqual(l.pos[0] + ox - 5.0, 200.0)
+                        self.assertAlmostEqual(l.pos[2] + oz + 7.0, 3.0)
+
+    def test_small_model_stays_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            _write(d, "s_walls", [_box(-50, 0), _box(50, 0)])
+            pl = [{"_scaled_stem": "s"}]
+            self.assertEqual(building_split.split_placements(d, {"s": ["s_walls"]}, {}, pl,
+                                                             lambda p: p["_scaled_stem"], log=lambda *a: None), 0)
+            self.assertEqual(pl, [{"_scaled_stem": "s"}])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2517,6 +2517,15 @@ def _run_pipeline(opts, hooks):
             except Exception as e:
                 hooks.log(f"Airport-record jetways skipped ({e}).", "warning")
 
+        # fork: a model spreading over many buildings (CYXY's 350 x 760 m hangar rows) becomes one object per
+        # building, each anchored and fitted to the ground on its own footprint (building_split.py)
+        try:
+            import building_split
+            building_split.split_placements(obj_dir, converted_stems_map, offsets, all_placements,
+                                            _resolve_original_stem, hooks.log, skip=set(jetway_models))
+        except Exception as e:
+            hooks.log(f"Building split skipped ({e}).", "warning")
+
         dsf_tiles = {}
         matched_count = 0
         unmatched_guid_samples = set()
