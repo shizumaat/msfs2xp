@@ -63,6 +63,27 @@ class TestBuildingSplit(unittest.TestCase):
                         self.assertAlmostEqual(l.pos[0] + ox - 5.0, 200.0)
                         self.assertAlmostEqual(l.pos[2] + oz + 7.0, 3.0)
 
+    def test_models_placed_together_split_together(self):
+        """A terminal shell and its interiors (same anchor, own recentring offsets) become one object per building."""
+        with tempfile.TemporaryDirectory() as d:
+            _write(d, "sh_walls", [_box(-200, 0), _box(200, 0)])
+            # interiors: same world spots, but in a frame recentred 50 m east of the shell's
+            _write(d, "in_props", [_box(-250, 0, s=5), _box(150, 0, s=5)])
+            _write(d, "in_floor", [_box(-50, 0, s=400, h=0)], draped=True)
+            stems_map = {"sh": ["sh_walls"], "in": ["in_props", "in_floor"]}
+            offsets = {"sh": (0.0, 0.0, 0.0), "in": (50.0, 0.0, 0.0)}
+            pl = [{"lat": 60.0, "lon": -135.0, "hdg": 0.0, "_scaled_stem": "sh"},
+                  {"lat": 60.0, "lon": -135.0, "hdg": 0.0, "_scaled_stem": "in"}]
+            building_split.split_placements(d, stems_map, offsets, pl, lambda p: p["_scaled_stem"],
+                                            log=lambda *a: None)
+            keys = sorted(p["_scaled_stem"] for p in pl)
+            self.assertEqual(keys, ["sh_b01", "sh_b02", "sh_brest1"])
+            self.assertEqual(sorted(stems_map["sh_b01"]), ["in_props_b01", "sh_walls_b01"])
+            self.assertEqual(stems_map["sh_brest1"], ["in_floor"])
+            self.assertEqual(offsets["sh_brest1"], (50.0, 0.0, 0.0))
+            ir = mesh_ir.load(mesh_ir.sidecar_path_for(Path(d) / "in_props_b01.obj"))
+            self.assertLess(np.abs(ir.positions[:, 0]).max(), 6)   # sits in the middle of the shell's building
+
     def test_small_model_stays_whole(self):
         with tempfile.TemporaryDirectory() as d:
             _write(d, "s_walls", [_box(-50, 0), _box(50, 0)])

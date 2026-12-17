@@ -146,10 +146,31 @@ def _cut(ir, tri_mask, cx, cz, name):
                                indices=inv.astype(np.int64), lights=[])
 
 
-def split_model(obj_dir, stem_key, stems, offset, min_span=MIN_SPAN_M):
-    """Split one converted model. Returns [(new_key, [new stems], (mx, my, mz))] or None when it stays whole."""
+def _shifted(ir, d):
+    """ir moved by d = (dx, dy, dz): a co-located model's sub-object brought into the host model's frame."""
+    if ir is None or not any(d):
+        return ir
+    pos = np.array(ir.positions, np.float64) + d if len(ir.positions) else ir.positions
+    return dataclasses.replace(ir, positions=pos, lights=[
+        dataclasses.replace(l, pos=(l.pos[0] + d[0], l.pos[1] + d[1], l.pos[2] + d[2])) for l in ir.lights])
+
+
+def split_model(obj_dir, stem_key, stems, offset, min_span=MIN_SPAN_M, guests=()):
+    """Split one converted model. Returns [(new_key, [new stems], (mx, my, mz))] or None when it stays whole.
+
+    guests: [(stems, offset)] of models always placed with this one at the same anchor (a terminal's shell and
+    its interiors): they are split along the same buildings and each building's pieces of every model become
+    ONE object, so they share one anchor and one ground fit (fitted apart, a shell and its interior could sit
+    a few tens of cm apart on sloping ground). Their left-over parts keep their own offsets."""
     obj_dir = Path(obj_dir)
-    irs = {s: _load(obj_dir, s) for s in stems}
+    mx, my, mz = offset
+    members = [(stems, offset)] + list(guests)
+    irs, frame_of = {}, {}
+    for m_stems, (gx, gy, gz) in members:
+        d = (gx - mx, gy - my, gz - mz)
+        for st in m_stems:
+            irs[st] = _shifted(_load(obj_dir, st), d)
+            frame_of[st] = (gx, gy, gz)
     rigid = {s: ir for s, ir in irs.items() if ir is not None and not ir.draped and len(ir.positions)}
     if not rigid:
         return None
@@ -159,9 +180,8 @@ def split_model(obj_dir, stem_key, stems, offset, min_span=MIN_SPAN_M):
     labels, n, label_at = buildings(rigid)
     if n < 2:
         return None
-    mx, my, mz = offset
     parts = []
-    rest = [s for s in stems if s not in rigid and not (irs.get(s) is not None and irs[s].lights)]
+    rest = [s for s in irs if s not in rigid and not (irs.get(s) is not None and irs[s].lights)]
     lights_by = {}
     for s, ir in irs.items():
         if ir is None or not ir.lights:
@@ -208,32 +228,75 @@ def split_model(obj_dir, stem_key, stems, offset, min_span=MIN_SPAN_M):
     # lights outside every building, kept at the source frame
     for (s, lk), ls in lights_by.items():
         if lk == 0:
+            fx, fy, fz = frame_of[s]
+            back = (mx - fx, my - fy, mz - fz)
             ir = dataclasses.replace(irs[s], name=f"{s}_Lrest", positions=np.zeros((0, 3)),
                                      normals=np.zeros((0, 3)), uvs=np.zeros((0, 2)),
-                                     indices=np.zeros((0,), np.int64), lights=ls)
+                                     indices=np.zeros((0,), np.int64),
+                                     lights=[dataclasses.replace(l, pos=(l.pos[0] + back[0], l.pos[1] + back[1],
+                                                                         l.pos[2] + back[2])) for l in ls])
             path = obj_dir / f"{ir.name}.obj"
             mesh_ir.write_obj8(ir, path)
             mesh_ir.save(ir, mesh_ir.sidecar_path_for(path))
             rest.append(ir.name)
-    if rest:
-        parts.append((f"{stem_key}_brest", rest, (mx, my, mz)))
+    # what stays whole keeps its own model's frame: one rest part per model
+    for j, (m_stems, m_off) in enumerate(members):
+        mine = [r for r in rest if frame_of.get(r.rsplit("_Lrest", 1)[0] if r.endswith("_Lrest") else r) == m_off
+                and (r in m_stems or r.rsplit("_Lrest", 1)[0] in m_stems)]
+        if mine:
+            parts.append((f"{stem_key}_brest" + (f"{j}" if j else ""), mine, m_off))
     return parts
+
+
+def _anchor(p):
+    return (round(p["lat"], 6), round(p["lon"], 6), round(p["hdg"], 1), round(p.get("height_offset", 0.0), 2))
+
+
+def _rigid_box(obj_dir, stems):
+    """(x0, x1, z0, z1) of a model's rigid geometry, or None."""
+    b = None
+    for st in stems:
+        ir = _load(obj_dir, st)
+        if ir is not None and not ir.draped and len(ir.positions):
+            q = (ir.positions[:, 0].min(), ir.positions[:, 0].max(), ir.positions[:, 2].min(), ir.positions[:, 2].max())
+            b = q if b is None else (min(b[0], q[0]), max(b[1], q[1]), min(b[2], q[2]), max(b[3], q[3]))
+    return b
 
 
 def split_placements(obj_dir, converted_stems_map, offsets, placements, resolve, log=print,
                      skip=(), min_span=MIN_SPAN_M):
-    """Split every placed model wider than min_span; rewrites placements in place. Returns how many models split."""
-    done = {}
+    """Split every placed model wider than min_span; rewrites placements in place. Returns how many models split.
+    Models always placed together at the same anchors are split together (see split_model's guests)."""
+    anchors, box = {}, {}
     for p in placements:
         st = resolve(p)
-        if not st or st not in converted_stems_map or st in skip or st in done:
+        if not st or st not in converted_stems_map or st in skip:
             continue
+        if st not in box:
+            box[st] = _rigid_box(obj_dir, converted_stems_map[st])
+        b = box[st]
+        if b is None or max(b[1] - b[0], b[3] - b[2]) <= min_span:
+            continue                       # only models big enough to split are split, alone or together
+        anchors.setdefault(st, set()).add(_anchor(p))
+    by_set = {}
+    for st, a in anchors.items():
+        by_set.setdefault(frozenset(a), []).append(st)
+    done, dropped = {}, set()
+    for group in by_set.values():
+        if len(group) > 1:
+            group = sorted(group, key=lambda st: -(box[st][1] - box[st][0]) * (box[st][3] - box[st][2]))
+        host, guests = group[0], group[1:]
         try:
-            done[st] = split_model(obj_dir, st, converted_stems_map[st], offsets.get(st.lower(), (0.0, 0.0, 0.0)),
-                                   min_span)
+            g = [(converted_stems_map[st], offsets.get(st.lower(), (0.0, 0.0, 0.0))) for st in guests]
+            done[host] = split_model(obj_dir, host, converted_stems_map[host],
+                                     offsets.get(host.lower(), (0.0, 0.0, 0.0)), min_span, g)
+            if done[host] and guests:
+                dropped |= set(guests)
+                log(f"{host}: split together with {len(guests)} model(s) placed with it "
+                    f"({', '.join(guests[:3])}{'...' if len(guests) > 3 else ''}).", "info")
         except Exception as e:
-            log(f"Building split of {st} failed ({e}); it stays one object.", "warning")
-            done[st] = None
+            log(f"Building split of {host} failed ({e}); it stays one object.", "warning")
+            done[host] = None
     split = {k: v for k, v in done.items() if v}
     if not split:
         return 0
@@ -247,6 +310,8 @@ def split_placements(obj_dir, converted_stems_map, offsets, placements, resolve,
     out = []
     for p in placements:
         st = resolve(p)
+        if st in dropped:
+            continue
         if st in split:
             for key, _s, _o in split[st]:
                 q = dict(p)
