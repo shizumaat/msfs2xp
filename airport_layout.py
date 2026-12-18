@@ -117,6 +117,9 @@ class Polygon:
     tint: tuple = ()        # (r, g, b, a) bytes at +8
     tiling_m: float = 0.0   # texture repeat at +28
     rotation: float = 0.0   # texture rotation (radians) at +32
+    # texture offset: signed bytes at +44/+45, in 1/256 of the texture; picks an atlas cell (KMFR's
+    # mfr_gnd1 stand numbers and aircraft-type labels), (u, v) subtracted from the tiled coordinates
+    uv_offset: tuple = (0.0, 0.0)
     triangles: list = _dc_field(default_factory=list)  # [(i, j, k)] into vertices, when the record carries them
 
 
@@ -741,6 +744,8 @@ def _apron_polygon(rec, verts):
     poly.material = str(uuid.UUID(bytes_le=g)) if any(g) else ""
     poly.tint = tuple(rec[8:12])
     poly.tiling_m, poly.rotation = struct.unpack_from("<ff", rec, 28)
+    ou, ov = struct.unpack_from("<bb", rec, 44)
+    poly.uv_offset = (ou / 256.0, ov / 256.0)
     n, t = _u16(rec, 0x30), _u16(rec, 0x32)
     end = 0x34 + 8 * n
     if n == len(verts) and t and end + 6 * t <= len(rec):

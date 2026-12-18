@@ -369,7 +369,7 @@ def _point_seg_dist(px, py, ax, ay, bx, by):
     return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 
 
-def _path_centre_lines(layout, plane, report):
+def _path_centre_lines(layout, plane, report, also=(), tol=3.0):
     """Taxi paths flagged for a centre line: MSFS paints those itself, so
     packages carry no painted line for them (KMFR: 125 such paths, most of
     the taxiways). Written as yellow centre lines (lit where the path's
@@ -380,6 +380,8 @@ def _path_centre_lines(layout, plane, report):
         if pl.style in _CENTRE_STYLES:
             xy = [plane.xy(*v) for v in pl.vertices]
             painted += list(zip(xy, xy[1:]))
+    for poly in also:  # the gateway's lines, where its markings are adopted
+        painted += list(zip(poly, poly[1:]))
     nodes = layout.taxi_nodes
     rows = []
     for p in layout.taxi_paths:
@@ -395,7 +397,7 @@ def _path_centre_lines(layout, plane, report):
             continue
         samples = [(xa + (xb - xa) * f, ya + (yb - ya) * f) for f in (0.25, 0.5, 0.75)]
         covered = sum(1 for (x, y) in samples
-                      if any(_point_seg_dist(x, y, *s0, *s1) <= 3.0 for s0, s1 in painted))
+                      if any(_point_seg_dist(x, y, *s0, *s1) <= tol for s0, s1 in painted))
         if covered >= 2:
             report["centre lines already painted"] = report.get("centre lines already painted", 0) + 1
             continue
@@ -627,6 +629,9 @@ def _line_rows(layout, plane, painted_lines, report, stock_block=None):
 
     if gateway:
         rows += gateway
+        # paths MSFS paints a centre line on where the gateway has none: KMFR's terminal stand lead-ins
+        # (Noah, 2026-12-18)
+        rows += _path_centre_lines(layout, plane, report, also=gateway_xy, tol=GATEWAY_YELLOW_TOL_M)
     elif painted_lines:
         rows += _path_centre_lines(layout, plane, report)
 

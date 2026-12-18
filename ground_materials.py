@@ -204,10 +204,11 @@ def decal_polygons(aprons, mats, tex_dir, polygons_dir, log=print):
         lat0, lon0 = poly.vertices[0]
         m_lat, m_lon = geo_transform.metres_per_degree(lat0)
         c, s = math.cos(poly.rotation), math.sin(poly.rotation)
+        ou, ov = getattr(poly, 'uv_offset', (0.0, 0.0)) if tex is not None else (0.0, 0.0)
 
         def pt(v):
             e, nn = (v[1] - lon0) * m_lon, (v[0] - lat0) * m_lat
-            return (v[1], v[0], (c * e + s * nn) / rep, (-s * e + c * nn) / rep)
+            return (v[1], v[0], (c * e + s * nn) / rep - ou, (-s * e + c * nn) / rep - ov)
         for tri in poly.triangles:
             vs = [poly.vertices[i] for i in tri]
             tile = (math.floor(sum(v[0] for v in vs) / 3), math.floor(sum(v[1] for v in vs) / 3))
