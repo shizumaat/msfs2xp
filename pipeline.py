@@ -1419,7 +1419,7 @@ def _model_xml_identity(glb_path):
 
 
 def cached_convert(glb_path, obj_dir, tex_dir, ext_tex_dir, pitch, yaw, roll, disable_cache=False,
-                    static_doors=False, glass_opacity=mesh_convert_glass_default, lamp_glow=True):
+                    static_doors=False, glass_opacity=mesh_convert_glass_default, lamp_glow=True, flood_ref=None):
     """Disk-cached wrapper around mesh_convert.convert -- this is the
     picklable function submitted to the mesh-conversion process pool. On a
     cache hit it skips the actual GLTF parse/vertex processing/OBJ write
@@ -1461,6 +1461,7 @@ def cached_convert(glb_path, obj_dir, tex_dir, ext_tex_dir, pitch, yaw, roll, di
         str(static_doors),
         f"glass{int(glass_opacity)}",
         f"glow{int(bool(lamp_glow))}",
+        f"floodref{flood_ref:.3f}" if flood_ref else "floodref-",
         # the model's XML (behaviours, self-playing animations) is an input too
         _model_xml_identity(glb_path),
     )
@@ -1492,7 +1493,7 @@ def cached_convert(glb_path, obj_dir, tex_dir, ext_tex_dir, pitch, yaw, roll, di
 
     result_paths = mesh_convert.convert(glb_path, obj_dir, tex_dir, ext_tex_dir, pitch, yaw, roll,
                                          disable_proximity_animation=static_doors,
-                                         glass_opacity=glass_opacity, lamp_glow=lamp_glow)
+                                         glass_opacity=glass_opacity, lamp_glow=lamp_glow, flood_ref=flood_ref)
 
     if result_paths and not disable_cache:
         try:
@@ -2369,12 +2370,18 @@ def _run_pipeline(opts, hooks):
             # GPU fork: ProcessPoolExecutor instead of threads -- escapes
             # the GIL for the non-numpy portions of conversion (GLTF/JSON
             # parsing, struct unpacking, string formatting).
+            # fork: the package's own flood brightness scale (mesh_convert.convert.flood_reference): smaller fixtures than
+            # its masts get proportionally less candela
+            from mesh_convert.convert import flood_reference
+            flood_ref = flood_reference(model_files)
+            if flood_ref:
+                hooks.log(f"Flood lights: package reference intensity {flood_ref:g}; dimmer fixtures scaled down from mast strength")
             with ProcessPoolExecutor(max_workers=pool_worker_count()) as executor:
                 futures = {
                     executor.submit(
                         cached_convert,
                         m, obj_dir, tex_dir, external_textures_root, "0.0", "180.0", "0.0",
-                        opts.disable_cache, opts.static_doors, opts.glass_opacity, opts.lamp_glow
+                        opts.disable_cache, opts.static_doors, opts.glass_opacity, opts.lamp_glow, flood_ref
                     ): m.stem for m in model_files
                 }
                 

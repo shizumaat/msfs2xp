@@ -180,8 +180,10 @@ def write_obj8(ir: MeshIR, obj_path: Path) -> None:
             # a mast flood written like X-Plane's stock apron floods (convert.py): size is its candela
             lines.append(f"LIGHT_PARAM spot_params_sp_pm {px:.5f} {py:.5f} {pz:.5f} {r:.4f} {g:.4f} {b:.4f} 1 "
                          f"{int(light.size)}cd {dx:.5f} {dy:.5f} {dz:.5f} {semi:.4f}\n")
+            # the glow as convert.py writes it: 3000 cd on a mast, scaled down with a smaller fixture's candela
+            bb = 3000 if light.size >= 20000 else max(300, int(round(3000 * light.size / 20000, -1)))
             lines.append(f"LIGHT_PARAM spot_params_bb_pm {px:.5f} {py:.5f} {pz:.5f} {r:.4f} {g:.4f} {b:.4f} "
-                         f"3000cd 0 0 0 1\n")
+                         f"{bb}cd 0 0 0 1\n")
             continue
         # Steady scenery lights use X-Plane's registered param light
         # `full_custom_halo_night` (SPILL_HW_DIR, night-gated in-engine, no

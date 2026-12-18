@@ -1652,6 +1652,75 @@ MAST_FLOOD_WIDTH, MAST_FLOOD_BB_CD = 0.26, 3000
 ROOM_LIGHT_MAX_MOUNT_M = 6.0      # fork: omni lights mounted this high or higher are apron floods (aimed down), not room lights
 ROOM_LIGHT_BRIGHT = 1.5           # HDR radiance factor (stock warm floods ~1.0; apron floods here 1.5-4.5)
 
+# fork: a flood's candela follows the package's own light intensity (owner 2026-12-18, Orbx ESSA): canopy, soffit and pier
+# downlights (MSFS intensity 2-50) are small real fixtures beside the apron masts (150), but every light 6 m+ aimed down was
+# written at mast strength (20000-100000 cd), so ~2900 wide spills lit ESSA at night. The package's reference is the
+# FLOOD_REF_PCT percentile of its flood-light intensities (flood_reference); a dimmer light gets intensity / reference of the
+# mast candela, at least SMALL_FLOOD_MIN_CD, and its glow likewise. Packages whose floods are all alike (FSimStudios CYYC:
+# 10-25) keep their ramp lights nearly as they were.
+FLOOD_REF_PCT, SMALL_FLOOD_MIN_CD, SMALL_FLOOD_MIN_BB_CD = 90.0, 1500, 300
+
+
+def _gltf_json(glb_path):
+    """The glTF JSON of a .glb or .gltf file (no buffers)."""
+    import struct
+    b = Path(glb_path).read_bytes()
+    if b[:4] == b"glTF":
+        n = struct.unpack("<I", b[12:16])[0]
+        return json.JSONDecoder().raw_decode(b[20:20 + n].decode("utf-8", "replace"))[0]
+    return json.loads(b.decode("utf-8", "replace"))
+
+
+def flood_intensities(glb_path):
+    """MSFS intensities of the macro lights of one model that convert() writes as floods: 6 m+ up and aimed down, or omni
+    with a room-light intensity (aimed down there). Node transforms only, no meshes."""
+    try:
+        j = _gltf_json(glb_path)
+    except (OSError, ValueError):
+        return []
+    nodes = j.get("nodes") or []
+    parent = {c: i for i, nd in enumerate(nodes) for c in nd.get("children", [])}
+
+    def local(nd):
+        if "matrix" in nd:
+            return np.array(nd["matrix"], float).reshape(4, 4).T
+        x, y, z, w = nd.get("rotation", [0, 0, 0, 1])
+        R = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                      [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        M = np.eye(4); M[:3, :3] = R @ np.diag(nd.get("scale", [1, 1, 1])); M[:3, 3] = nd.get("translation", [0, 0, 0])
+        return M
+
+    out = []
+    for i, nd in enumerate(nodes):
+        ext = nd.get("extensions") or {}
+        m = ext.get("ASOBO_macro_light") or ext.get("ASOBO_advanced_light")
+        if not m:
+            continue
+        M, k = local(nd), i
+        while k in parent:
+            k = parent[k]; M = local(nodes[k]) @ M
+        y = M[1, 3]
+        d = M[:3, :3] @ np.array([0.0, 0.0, 1.0]); d /= np.linalg.norm(d) + 1e-12
+        inten = float(m.get("intensity", 1.0) or 0.0)
+        omni = float(m.get("cone_angle", m.get("outer_cone_angle", 360.0))) >= 359.0
+        if y >= ROOM_LIGHT_MAX_MOUNT_M and ((not omni and d[1] < -0.3)
+                                           or (omni and ROOM_LIGHT_MIN_INTENSITY <= inten < ROOM_LIGHT_MAX_INTENSITY)):
+            out.append(inten)
+    return out
+
+
+def flood_reference(glb_paths):
+    """The package's flood reference intensity (see FLOOD_REF_PCT), or None when it has no flood lights. LOD1+ files skipped."""
+    vals = []
+    for g in glb_paths:
+        stem = Path(g).stem.lower()
+        if "_lod" in stem and not stem.endswith(("_lod0", "_lod00")):
+            continue
+        vals += flood_intensities(g)
+    vals = [v for v in vals if v > 0]
+    return float(np.percentile(vals, FLOOD_REF_PCT)) if vals else None
+
 
 def _is_downlight_fixture(model_name):
     n = (model_name or "").lower()
@@ -2249,7 +2318,7 @@ def draw_distance_m(builders):
 
 
 def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.0, yaw=0.0, roll=0.0,
-            disable_proximity_animation=False, glass_opacity=DEFAULT_GLASS_OPACITY, lamp_glow=True):
+            disable_proximity_animation=False, glass_opacity=DEFAULT_GLASS_OPACITY, lamp_glow=True, flood_ref=None):
     global _EXPORTED_COUNT
     glb_path = Path(glb_path)
     objects_dir = Path(objects_dir)
@@ -4408,10 +4477,15 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                     m = max(r, g, b, 1e-6)
                     cr, cg, cb = r / m, g / m, b / m
                     cd = int(round(min(MAST_FLOOD_MAX_CD, max(MAST_FLOOD_MIN_CD, MAST_FLOOD_CD_PER_M2 * py * py)), -2))
+                    bb_cd = MAST_FLOOD_BB_CD
+                    if flood_ref and entry["intensity"] < flood_ref:      # a smaller fixture than the package's masts
+                        _k = max(float(entry["intensity"]), 0.0) / flood_ref
+                        cd = int(round(max(SMALL_FLOOD_MIN_CD, cd * _k), -2))
+                        bb_cd = int(round(max(SMALL_FLOOD_MIN_BB_CD, MAST_FLOOD_BB_CD * _k), -1))
                     f.write(f"LIGHT_PARAM spot_params_sp_pm {px:.5f} {py:.5f} {pz:.5f} "
                             f"{cr:.4f} {cg:.4f} {cb:.4f} 1 {cd}cd {dx:.5f} {dy:.5f} {dz:.5f} {MAST_FLOOD_WIDTH:.4f}\n")
                     f.write(f"LIGHT_PARAM spot_params_bb_pm {px:.5f} {py:.5f} {pz:.5f} "
-                            f"{cr:.4f} {cg:.4f} {cb:.4f} {MAST_FLOOD_BB_CD}cd 0 0 0 1\n")
+                            f"{cr:.4f} {cg:.4f} {cb:.4f} {bb_cd}cd 0 0 0 1\n")
                     light_ir_entries.append(mesh_ir_module.LightEntry(   # size carries the candela (mesh_ir.write_obj8)
                         pos=(px, py, pz), dir=(dx, dy, dz), color=(cr, cg, cb),
                         cone_angle=2.0 * math.degrees(math.acos(MAST_FLOOD_WIDTH)), size=float(cd),
