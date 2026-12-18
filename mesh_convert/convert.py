@@ -133,6 +133,7 @@ class MatBuilder:
         self.alpha_mode = "OPAQUE"
         self.authored_alpha_mode = "OPAQUE"   # fork: the glTF alphaMode as authored, before opaque-texture downgrades
         self.draw_order = 0                   # fork: the material's ASOBO_material_draw_order drawOrderOffset (0 = none)
+        self.authored_ys = []                 # fork: heights as authored (drawn layers stacked by millimetres)
         self.alpha_cutoff = 0.5
         self.double_sided = False
         self.is_glass = False
@@ -3504,6 +3505,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                     positions_world = apply_global_rotation(positions_world)
 
                     _authored_y = positions_world[:, 1].copy()   # fork: kept for _split_raised_ground_paint
+                    if len(_authored_y):
+                        builder.authored_ys.append(_authored_y[::max(1, len(_authored_y) // 2000)])
                     if this_node_is_flat:
                         # The whole FILE (not just this node) is confirmed
                         # nothing-but-flat: compress every vertex onto the
@@ -4273,6 +4276,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 alpha_mode=builder.alpha_mode,
                 authored_alpha_mode=builder.authored_alpha_mode,
                 draw_order=builder.draw_order,
+                authored_height=(float(np.median(np.concatenate(builder.authored_ys)))
+                                 if builder_is_draped and builder.authored_ys else None),
                 texture_opaque_frac=(_texture_opaque_fraction(textures_dir / builder.texture_name)
                                      if builder_is_draped and builder.texture_name
                                      and builder.authored_alpha_mode in ("OPAQUE", "MASK") else None),

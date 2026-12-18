@@ -166,7 +166,7 @@ _OPAQUE_BASE_MIN_FRAC = 0.25
 
 
 def _draped_group_for_texture(texture, names=None, alpha_mode=None, area=None, drawn_opaque=False, opaque_frac=None,
-                              draw_order=0):
+                              draw_order=0, role=None):
     """Which of the five ordered draped draw bands a same-texture layer
     belongs in, by keyword match on its texture file name -- see the
     _DRAPED_GROUP_* comment. Order of the checks matters: a solid
@@ -183,6 +183,8 @@ def _draped_group_for_texture(texture, names=None, alpha_mode=None, area=None, d
     # legends 10, damage/fuel/sewer patches 12, taxi sign bases 5, building shadows 1-2; its pavement and lines have none.
     if (draw_order or 0) > 0:
         return _DRAPED_GROUP_SIGNS
+    if role == "wear":          # ground_bake.pavement_sheets: over X-Plane's pavement, under every line
+        return _DRAPED_GROUP_WEAR
     name = Path(texture).name.lower()
     if any(k in name for k in _GROUND_FILL_KEYWORDS):
         if _is_marking_model(names):
@@ -195,6 +197,9 @@ def _draped_group_for_texture(texture, names=None, alpha_mode=None, area=None, d
     # guard the more generic "tile" substring match would shadow it here,
     # since BASE is checked before WEAR.
     if any(k in name for k in _BASE_KEYWORDS) and "tileseam" not in name:
+        # a cut-out that is mostly holes is a detail ON the pavement (LSGG's slab joints: 3 % opaque), not the pavement
+        if alpha_mode == "MASK" and opaque_frac is not None and opaque_frac < _OPAQUE_BASE_MIN_FRAC:
+            return _DRAPED_GROUP_WEAR
         return _DRAPED_GROUP_BASE
     if any(k in name for k in _WEAR_KEYWORDS):
         return _DRAPED_GROUP_WEAR
@@ -214,7 +219,8 @@ def _draped_group(ir, names, area=None):
             area = _mesh_surface_area(ir.positions, ir.indices)
     authored = getattr(ir, "authored_alpha_mode", None)   # older IRs (cache) lack it: their routing is left as it was
     return _draped_group_for_texture(ir.texture, names, authored, area, ir.alpha_mode != "BLEND",
-                                     getattr(ir, "texture_opaque_frac", None), getattr(ir, "draw_order", 0) or 0)
+                                     getattr(ir, "texture_opaque_frac", None), getattr(ir, "draw_order", 0) or 0,
+                                     getattr(ir, "ground_role", None))
 
 
 # One MSFS ground-poly material is exported as dozens of near-identical
@@ -326,6 +332,22 @@ def _texel_size_m(positions, uvs, indices, texture_path):
         return None
 
 
+def _median_height(members):
+    h = [x for x in (getattr(ir, "authored_height", None) for _e, ir in members) if x is not None]
+    return float(np.median(h)) if h else None
+
+
+def _rank_markings(fam_area, fam_height):
+    """Marking families, bottom first. Coplanar paint that the package stacks by millimetres keeps that stacking
+    (LSGG: stand numbers authored 1 mm over their yellow boxes; by area alone the numbers went under the boxes and
+    vanished), then the bigger goes under. Heights count in 0.5 mm steps and only within 5 cm of the ground: higher
+    ones are a model's own level, not a stacking order."""
+    def key(f):
+        h = fam_height.get(f)
+        return (round(h / 0.0005) if h is not None and abs(h) <= 0.05 else 0, -fam_area[f])
+    return sorted(fam_area, key=key)
+
+
 def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=(), draw_order_by_stem=None,
                          texel_by_stem=None):
     """Assign every draped stem in ONE draw band an ATTR_layer_group_draped
@@ -386,6 +408,14 @@ def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=(), dra
 # scales close to linearly with vertex count for reasonably-distributed
 # data.
 _MAX_MERGED_VERTS = 1_000_000
+
+
+def _buried_helper(ir):
+    """An untextured blended quad authored metres underground: the helper mesh that carries a light model's bounds (LSGG
+    'jsd_lsgg_light_yellow': 'Material #1749', 54 m down). MSFS never shows it; draped, it is a solid white sheet."""
+    h = getattr(ir, "authored_height", None)
+    return (h is not None and h < -5.0 and getattr(ir, "authored_alpha_mode", None) == "BLEND"
+            and Path(ir.texture or "").name.endswith("_flat.png"))
 
 
 def _load_candidate(obj_dir: Path, obj_stem: str):
@@ -865,6 +895,8 @@ def _mask_to_quads(mask, x0, z0, res):
     return rects
 
 
+_SEAM_WELD_UV_EPS = 0.004   # texture step across a welded seam above which each side keeps its own coordinates
+_SEAM_WELD_PHOTO_M = 60.0   # one texture across more ground than this is a photo or atlas, not a repeating tile
 _PAVEMENT_SEAM_WELD_EPS_M = 0.25   # boundary-vertex weld radius for base pavement
 # The apron concrete strips are OFFSET, not merely un-indexed: measured on the
 # real export the gaps between adjacent concretetiles_001 strips run 0.3-1.2 m
@@ -892,6 +924,20 @@ def _naked_vertex_mask(indices, n):
     return m
 
 
+def _metres_per_uv(positions, uvs, indices):
+    """ground metres one whole texture spans"""
+    t = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+    a, b, c = (positions[t[:, k]][:, [0, 2]] for k in range(3)); u, v, w = (uvs[t[:, k]] for k in range(3))
+    cr = lambda x, y: np.abs(x[:, 0] * y[:, 1] - x[:, 1] * y[:, 0]).sum()
+    return float(np.sqrt(cr(b - a, c - a) / max(cr(v - u, w - u), 1e-12)))
+
+
+def _is_detail_cutout(irs):
+    """a cut-out layer that is mostly holes (slab joints): detail over pavement, with no seam to close"""
+    f = [getattr(ir, "texture_opaque_frac", None) for ir in irs]
+    return all(ir.alpha_mode == "MASK" for ir in irs) and all(x is not None and x < _OPAQUE_BASE_MIN_FRAC for x in f)
+
+
 def _weld_component_gaps(positions, normals, uvs, indices, eps=_PAVEMENT_SEAM_WELD_EPS_M):
     """Close the terrain-through stripes along the tile boundaries of a
     grid-built base-pavement mesh. Measured on the real export: `asp_w_02` is
@@ -902,7 +948,7 @@ def _weld_component_gaps(positions, normals, uvs, indices, eps=_PAVEMENT_SEAM_WE
     along every such shared edge (the regular green grid).
 
     Fix: an actual INDEX weld (via _weld_vertices) of the BOUNDARY vertices
-    only, eps ~0.3 m, no UV gate (a UV step on tiling pavement is invisible).
+    only, eps ~0.3 m. On repeating pavement a UV step is let through; on a photo atlas each side keeps its own UVs.
     Merging the coincident boundary verts joins the tiles into one connected
     mesh, so there is no longer an inter-component edge to crack. Interior
     vertices are excluded (`only_indices`), and _weld_vertices never unions
@@ -920,6 +966,18 @@ def _weld_component_gaps(positions, normals, uvs, indices, eps=_PAVEMENT_SEAM_WE
     nP, nN, nU, nI = _weld_vertices(
         P, np.asarray(normals), np.asarray(uvs), np.asarray(indices),
         eps=eps, only_indices=np.nonzero(naked)[0].tolist(), uv_eps=None)
+    # A corner whose texture coordinates differ from the vertex it was welded to keeps its own, at the welded position:
+    # both sides still share one exact point (no crack), but the triangle no longer stretches across the texture. On an
+    # atlas that stretch was a torn shard (LSGG's landside road photos, 2026-12-18).
+    old = np.asarray(indices, dtype=np.int64); U0 = np.asarray(uvs, dtype=np.float64)
+    nI = np.array(nI, dtype=np.int64)
+    off = np.nonzero(np.abs(U0[old] - nU[nI]).max(1) > _SEAM_WELD_UV_EPS)[0]
+    if len(off) and _metres_per_uv(P, U0, old) > _SEAM_WELD_PHOTO_M:
+        src, inv = np.unique(old[off], return_inverse=True)
+        at = np.zeros(n, dtype=np.int64); at[old] = nI
+        base = len(nP)
+        nP, nN, nU = (np.vstack([nP, nP[at[src]]]), np.vstack([nN, np.asarray(normals)[src]]), np.vstack([nU, U0[src]]))
+        nI[off] = base + inv
     # Merging a sliver triangle's two boundary corners (directly, or via two
     # verts that were already coincident) collapses it to zero area -- drop
     # those so a single keeps no cruft (a merge re-runs _dedupe_faces_geom
@@ -1246,15 +1304,21 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
     groups = {}
     passthrough = []
 
+    buried = 0
     for entry in entries:
         if entry.get("library_path") or not entry.get("name") or abs(entry.get("agl", 0.0)) >= 0.01:
             passthrough.append(entry)
             continue
         ir = _load_candidate(obj_dir, entry["name"])
+        if ir is not None and _buried_helper(ir):
+            buried += 1
+            continue
         if ir is None:
             passthrough.append(entry)
             continue
         groups.setdefault(ir.texture, []).append((entry, ir))
+    if buried:
+        _log(f"Tile {tile_lat},{tile_lon}: {buried} untextured helper quad(s) authored deep underground left out.", "info")
 
     # Two passes: first weld every qualifying same-texture group into its
     # combined mesh and compute its footprint area without deciding an
@@ -1342,7 +1406,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                  else (_mesh_surface_area(ir.positions, ir.indices) if len(ir.positions) else 0.0)) for _, ir in members),
             merged_alpha_mode != "BLEND",
             min((f for f in (getattr(ir, "texture_opaque_frac", None) for _, ir in members) if f is not None), default=None),
-            merged_draw_order)
+            merged_draw_order, next((r for r in (getattr(ir, "ground_role", None) for _, ir in members) if r), None))
 
         # No vertex-to-vertex position weld for painted markings (not
         # needed -- _component_size_split reads the source objects' own
@@ -1360,7 +1424,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
         weld_normals = combined_normals
         weld_uvs = combined_uvs
         weld_indices = combined_indices
-        if merged_alpha_mode != "BLEND" and merged_group in (
+        if merged_alpha_mode != "BLEND" and not _is_detail_cutout([ir for _, ir in members]) and merged_group in (
                 _DRAPED_GROUP_GROUND, _DRAPED_GROUP_BASE, _DRAPED_GROUP_WEAR):
             weld_positions, weld_normals, weld_uvs, weld_indices, _n_seam = _weld_component_gaps(
                 weld_positions, weld_normals, weld_uvs, weld_indices)
@@ -1395,7 +1459,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                 "footprint_area": _mesh_surface_area(P, I) or None, "dup_tri_count": dup,
                 "alpha_mode": merged_alpha_mode, "double_sided": merged_double_sided,
                 "alpha_cutoff": merged_alpha_cutoff, "group": merged_group,
-                "markings_layer": markings_layer, "draw_order": merged_draw_order,
+                "markings_layer": markings_layer, "draw_order": merged_draw_order, "height": _median_height(members),
             })
 
         is_bed = (merged_group == _DRAPED_GROUP_LINES
@@ -1446,7 +1510,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
         # the pre-weld geometry; an index weld of boundary verts leaves the
         # triangle set intact, so it can't perturb the ranking.
         if (single_groups[key] in (_DRAPED_GROUP_GROUND, _DRAPED_GROUP_BASE, _DRAPED_GROUP_WEAR)
-                and ir.alpha_mode != "BLEND" and len(ir.positions)):
+                and ir.alpha_mode != "BLEND" and len(ir.positions) and not _is_detail_cutout([ir])):
             _wp, _wn, _wu, _wi, _n_seam = _weld_component_gaps(
                 ir.positions, ir.normals, ir.uvs, ir.indices)
             if _n_seam:
@@ -1517,7 +1581,13 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                 fam = family_by_stem.get(k, k)
                 rest_fam_area[fam] = rest_fam_area.get(fam, 0.0) + areas_by_stem[k]
                 rest_fam_members.setdefault(fam, []).append(k)
-            for i, fam in enumerate(sorted(rest_fam_area, key=lambda f: rest_fam_area[f], reverse=True)):
+            rest_fam_height = {}
+            for fam, ms in rest_fam_members.items():
+                hs = [h for h in (merge_by_stem[k].get("height") if k in merge_by_stem
+                                  else getattr(single_ir.get(k), "authored_height", None) for k in ms) if h is not None]
+                if hs:
+                    rest_fam_height[fam] = float(np.median(hs))
+            for i, fam in enumerate(_rank_markings(rest_fam_area, rest_fam_height)):
                 off = max(-4, min(4, -4 + i))
                 for k in rest_fam_members[fam]:
                     offsets_by_stem[k] = off

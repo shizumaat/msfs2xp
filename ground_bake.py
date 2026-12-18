@@ -363,7 +363,8 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
     (2 concrete, 1 asphalt) for the pavement those vertices enclose, or None where the package draws no pavement."""
     texs = _Tex(tex_roots, scratch); order = sorted(ground, key=lambda s: (int(m.group(1)) if (m := re.search(r'LAYER(\d+)', s, re.I)) else 0, s))
     items = [(lat, lon, hdg, mi, P, UV, C, T) for stem in order for (st, lat, lon, hdg) in placements if st == stem
-             for mi, P, UV, C, T in ground[stem] if not is_paint(mi) and material_class(mi) not in ('detail', 'photo')]
+             for mi, P, UV, C, T in ground[stem]
+             if mi.get('sheet') or (not is_paint(mi) and material_class(mi) not in ('detail', 'photo'))]
     if not items: return lambda verts: None
     lat0 = sum(i[0] for i in items) / len(items); lon0 = sum(i[1] for i in items) / len(items)
     m_lat, m_lon = geo_transform.metres_per_degree(lat0)
@@ -374,10 +375,19 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
     # the topmost material class per pixel: 0 none / open ground, 1 asphalt, 2 concrete
     cls = np.zeros((H, W), np.uint8)
     segs = []                                              # the pavement mesh's own outline edges, for snapping traces
+    sheet = np.zeros((H, W), bool)                         # pavement sheets (pavement_sheets)
     for (E, N), mi, UV, C, T in placed:
-        if material_class(mi) in ('asphalt', 'concrete'):
+        if mi.get('sheet') or material_class(mi) in ('asphalt', 'concrete'):
             import pave_trace
             segs.append(pave_trace.boundary_edges((E - e0) / res, (n1 - N) / res, T))
+        if mi.get('sheet'):
+            for light in (False, True):                    # each piece of the sheet is concrete or asphalt as a whole
+                if not (mi['light'] == light).any(): continue
+                one = np.zeros((H, W, 4), np.float32)
+                _raster(one, (E - e0) / res, (n1 - N) / res, mi, texs.get(mi['albedo']), UV, C, T[mi['light'] == light])
+                k = (one[..., 3] > .5) & (one[..., :3].max(-1) > SHEET_BLACK)
+                sheet |= k; cls[k] = 2 if light else 1; del one
+            continue
         one = np.zeros((H, W, 4), np.float32)
         _raster(one, (E - e0) / res, (n1 - N) / res, mi, texs.get(mi['albedo']), UV, C, T)
         # a translucent asphalt detail wash (Jetbeam's ASPHALT at ~50 %) tints what is under it; it is no surface of its own
@@ -385,8 +395,6 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         th = .05 if is_base_layer(mi) else .75 if material_class(mi) == 'asphalt' else .5
         cls[one[..., 3] > th] = {'asphalt': 1, 'concrete': 2}.get(material_class(mi), 3)
         del one
-    cv = np.zeros((H, W, 4), np.float32); cv[..., 3] = (cls == 1) | (cls == 2)
-    lum = np.where(cls == 2, 1.0, 0.0).astype(np.float32)
     log(f'Ground bake: pavement type read from the package ground ({W} x {H} px at {res:g} m).', 'info')
 
     def classify(verts):
@@ -439,8 +447,176 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
             ins ^= ((y[i] > gy) != (y[j] > gy)) & (gx < (x[j] - x[i]) * (gy - y[i]) / (y[j] - y[i] + 1e-12) + x[i]); j = i
         mk[y0:y1, x0:x1] = ins
         return mk
+    if sheet.any():
+        def covers(quads):
+            """whether the sheets carry the runways themselves (at least 90 % of each)"""
+            ms = [_ring_mask(q) for q in quads]
+            return all(m.any() and sheet[m].mean() >= .9 for m in ms)
+        pavement.covers = covers
     classify.pavement = pavement
     return classify
+
+
+# -------------------------------------------------- package markings ---
+MARK_RE = re.compile(r'mark|number|letter|legend', re.I)
+MARKS_MIN_M2 = 2000.0
+
+
+def paints_markings(model_files):
+    """m2 of flat ground markings (numbers, legends, stand boxes) the package models itself. Where it does, the gateway airport's
+    painted stand numbers and location signs are a second, displaced copy (LSGG stand 83: 1 m beside the package's own)."""
+    total = 0.0
+    for f in model_files:
+        try:
+            js, _ = _load_glb(f)
+            if not any(MARK_RE.search(m.get('name') or '') for m in js.get('materials', [])): continue
+            prims = primitives(f)
+        except Exception:
+            continue
+        for mi, P, UV, C, T in prims:
+            if not MARK_RE.search(mi['name'] or ''): continue
+            a = P[T[:, 1]] - P[T[:, 0]]; b = P[T[:, 2]] - P[T[:, 0]]; n = np.cross(a, b)
+            flat = (np.abs(n[:, 1]) > .95 * np.linalg.norm(n, axis=1)) & (np.abs(P[T][:, :, 1]).max(1) < FLAT_M)
+            total += .5 * float(np.abs(n[flat, 1]).sum())
+    return total
+
+
+# --------------------------------------------------- pavement sheets ---
+# Jetstream LSGG bakes its aprons, taxiways and runway into opaque grey photo sheets (jsd_lsgg_gr_1..7, 8-14 cm per pixel) under
+# names that say nothing. Drawn as they are they bury X-Plane's pavement: no rain, snow or puddles, and a blur close up. Owner
+# (LSGG, 2026-12-18): X-Plane's pavement is always to be seen under the overlays. So the sheets' outline becomes X-Plane pavement
+# and each sheet becomes a see-through layer of what differs from plain pavement: tyre marks, stains, joints, patches.
+SHEET_MIN_M2 = 20000.0
+SHEET_BLACK = 8 / 255             # the atlas gutter
+SHEET_CONCRETE_LUM = .6           # sRGB brightness: LSGG's concrete .69-.77, its asphalt .52
+SHEET_DARK_MAX, SHEET_LIGHT_MAX = .8, .35
+
+
+def _lum(rgb): return rgb[..., 0] * .2126 + rgb[..., 1] * .7152 + rgb[..., 2] * .0722
+
+
+def _light_pieces(tex, UV, T, area):
+    """per triangle: whether its piece of the sheet (connected triangles) is concrete (bright) by the median over the piece. One
+    answer per piece, so a tyre-black strip stays concrete and the pavement changes only where the package's pieces do."""
+    from draped_merge import _vertex_components
+    comp = np.asarray(_vertex_components(len(UV), T.reshape(-1)))[T[:, 0]]
+    h, w = tex.shape[:2]; out = np.zeros(len(T), bool); rng = np.random.default_rng(0)
+    for c in np.unique(comp):
+        k = np.nonzero(comp == c)[0]; n = 600
+        pr = area[k] / area[k].sum() if area[k].sum() > 0 else None
+        t = T[rng.choice(k, n, p=pr)]; r = rng.random((n, 2)); s = np.sqrt(r[:, :1])
+        uv = (np.concatenate([1 - s, s * (1 - r[:, 1:]), s * r[:, 1:]], 1)[:, :, None] * UV[t]).sum(1)
+        L = _lum(tex[(uv[:, 1] % 1 * h).astype(int) % h, (uv[:, 0] % 1 * w).astype(int) % w, :3])
+        L = L[L > SHEET_BLACK]
+        out[k] = len(L) > 0 and np.median(L) > SHEET_CONCRETE_LUM
+    return out
+
+
+def _uv_light(prims, size=1024):
+    """(size, size) mask of the texture's parts that concrete pieces use"""
+    from PIL import ImageDraw
+    im = Image.new('L', (size, size), 0); d = ImageDraw.Draw(im)
+    for UV, T, li in prims:
+        for t in T[li]: d.polygon([(float(u) * size, float(v) * size) for u, v in UV[t]], fill=255, outline=255)
+    return np.asarray(im) > 0
+
+
+def _sheet_kind(tex, UV, T, area):
+    """'sheet': opaque grey pavement; 'wash': an even grey see-through film over pavement; None: anything else (aerial photos
+    hold grass, roofs and cars: LSGG's airport, road and landside photos are 2-40 % green, its pavement sheets under 1 %)."""
+    rng = np.random.default_rng(0); n = 20000
+    t = T[rng.choice(len(T), n, p=area / area.sum())]; r = rng.random((n, 2)); s = np.sqrt(r[:, :1])
+    w = np.concatenate([1 - s, s * (1 - r[:, 1:]), s * r[:, 1:]], 1)
+    uv = (w[:, :, None] * UV[t]).sum(1)
+    h, wd = tex.shape[:2]
+    c = tex[(uv[:, 1] % 1 * h).astype(int) % h, (uv[:, 0] % 1 * wd).astype(int) % wd] * 255
+    rgb, al = c[:, :3], c[:, 3]
+    k = al > 20
+    if k.mean() < .95: return None
+    rgb = rgb[k]
+    green = ((rgb[:, 1] > rgb[:, 0] + 3) & (rgb[:, 1] > rgb[:, 2] + 8)).mean()
+    if green > .015 or np.percentile(np.ptp(rgb, 1), 90) > 20: return None
+    if (al > 127).mean() >= .95:
+        return 'sheet' if (rgb.max(1) < 8).mean() <= .02 and 60 <= np.median(_lum(rgb)) <= 230 else None
+    return 'wash' if np.percentile(al, 95) < 160 and al.std() < 30 else None
+
+
+def pavement_sheets(model_files, texs):
+    """{model stem: primitives} of the flat ground layers holding pavement sheets or washes, marked mi['sheet'] / mi['wash']"""
+    out = {}
+    for f in model_files:
+        prims = layer_model(f)
+        if not prims: continue
+        hit = False
+        for mi, P, UV, C, T in prims:
+            if is_paint(mi) or not mi['albedo'] or material_class(mi) in ('photo', 'ground'): continue
+            a = P[T[:, 1]] - P[T[:, 0]]; b = P[T[:, 2]] - P[T[:, 0]]
+            area = .5 * np.abs(a[:, 0] * b[:, 2] - a[:, 2] * b[:, 0])
+            if area.sum() < SHEET_MIN_M2: continue
+            tex = texs.get(mi['albedo'])
+            kind = _sheet_kind(tex, UV, T, area) if tex is not None else None
+            if kind: mi[kind] = hit = True
+            if kind == 'sheet': mi['light'] = _light_pieces(tex, UV, T, area)
+        if hit: out[Path(f).stem] = prims
+    return out if any(mi.get('sheet') for pr in out.values() for mi, *_ in pr) else {}
+
+
+def wear_layer(rgba, tone, light):
+    """A pavement sheet as a see-through layer: black where darker than plain pavement, white where lighter, clear where equal.
+    tone: {True: concrete, False: asphalt} plain brightness (sRGB 0..1); light: square mask of the concrete parts"""
+    a = rgba.astype(np.float32) / 255; L = _lum(a)
+    valid = (a[..., 3] > .5) & (a[..., :3].max(-1) > SHEET_BLACK)
+    n = light.shape[0]; H, W = L.shape
+    light = light[np.arange(H) * n // H][:, np.arange(W) * n // W]
+    ref = np.where(light, tone[True], tone[False]).astype(np.float32)
+    dark = np.clip((ref - L) / ref, 0, SHEET_DARK_MAX); lite = np.clip((L - ref) / (1 - ref), 0, SHEET_LIGHT_MAX)
+    al = np.where(L < ref, dark, lite) * valid
+    out = np.zeros(rgba.shape, np.uint8)
+    out[..., :3] = np.where(L < ref, 0, 255)[..., None]; out[..., 3] = (al * 255 + .5).astype(np.uint8)
+    return out
+
+
+def _see_through(sheets, converted_stems_map, obj_dir, tex_dir, log):
+    """Give the converted OBJs of the sheets their see-through texture, and sheets and washes the wear band."""
+    import dataclasses
+    obj_dir, tex_dir = Path(obj_dir), Path(tex_dir)
+    key = lambda p: Path(p).name.split('.')[0].lower()
+    uses = {}                                       # texture -> its (UV, T, concrete?) uses
+    for prims in sheets.values():
+        for mi, P, UV, C, T in prims:
+            if mi.get('sheet'): uses.setdefault(key(mi['albedo']), []).append((UV, T, mi['light']))
+    wash = {key(mi['albedo']) for pr in sheets.values() for mi, *_ in pr if mi.get('wash')}
+    irs = []
+    for st in sheets:
+        for o in converted_stems_map.get(st, []):
+            sc = mesh_ir.sidecar_path_for(obj_dir / f'{o}.obj')
+            if not sc.exists(): continue
+            ir = mesh_ir.load(sc)
+            if ir.draped and ir.texture: irs.append((o, sc, ir, next((k for k in sorted(uses, key=len, reverse=True) if key(ir.texture).startswith(k)), None)))
+    read = lambda ir: np.asarray(Image.open((obj_dir / ir.texture).resolve()).convert('RGBA'))
+    pool = []
+    for _o, _s, ir, k in irs:
+        if k:
+            s = read(ir)[::16, ::16].astype(np.float32) / 255
+            pool.append(_lum(s)[(s[..., 3] > .5) & (s[..., :3].max(-1) > SHEET_BLACK)])
+    if not pool: return 0
+    L = np.concatenate(pool); hi = L > SHEET_CONCRETE_LUM
+    tone = {True: float(np.median(L[hi])) if hi.any() else .75, False: float(np.median(L[~hi & (L > .3)])) if (~hi & (L > .3)).any() else .5}
+    n = 0
+    for o, sc, ir, k in irs:
+        if k:
+            im = read(ir); name = f'{Path(ir.texture).stem}_xpwear.png'
+            if not (tex_dir / name).exists():
+                Image.fromarray(wear_layer(im, tone, _uv_light(uses[k])), 'RGBA').save(tex_dir / name, compress_level=3)
+            ir = dataclasses.replace(ir, texture=f'../textures/{name}', texture_lit=None, texture_normal=None, alpha_mode='BLEND',
+                                     authored_alpha_mode='BLEND', texture_opaque_frac=None, ground_role='wear')
+        elif key(ir.texture) in wash:
+            ir = dataclasses.replace(ir, ground_role='wear')
+        else: continue
+        mesh_ir.write_obj8(ir, obj_dir / f'{o}.obj'); mesh_ir.save(ir, sc); n += 1
+    log(f'Pavement sheets: {len(uses)} opaque pavement texture(s) made see-through wear over X-Plane pavement '
+        f'(plain concrete {tone[True]:.2f}, asphalt {tone[False]:.2f}).', 'info')
+    return n
 
 
 CONCRETE_LUM = 0.33
@@ -500,7 +676,15 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
         elif overlay and (prims := layer_model(f)) and any(is_base(mi) for mi, *_ in prims if not is_paint(mi)):
             layers[Path(f).stem] = prims
     if not ground and not layers:
-        split_cross_tile(dsf_tiles, obj_dir, log); return {}, None
+        sheets = pavement_sheets(model_files, _Tex(pkg_roots, scratch)) if overlay else {}
+        if not sheets:
+            split_cross_tile(dsf_tiles, obj_dir, log); return {}, None
+        pl = [(st, p['lat'], p['lon'], p['hdg']) for p in all_placements if (st := resolve_stem(p)) in sheets]
+        only = {st: [x for x in pr if x[0].get('sheet')] for st, pr in sheets.items()}
+        classify = surface_classifier(only, pl, pkg_roots, scratch, log=log)
+        if hasattr(classify, 'pavement'): _see_through(sheets, converted_stems_map, obj_dir, tex_dir, log)
+        split_cross_tile(dsf_tiles, obj_dir, log)
+        return {}, classify if hasattr(classify, 'pavement') else None
     if ground:
         log(f'Ground bake: {len(ground)} blended ground model(s): ' + ', '.join(sorted(ground)[:8]) + (' ...' if len(ground) > 8 else ''), 'info')
     if layers:

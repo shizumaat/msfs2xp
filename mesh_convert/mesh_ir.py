@@ -80,6 +80,11 @@ class MeshIR:
     texture_opaque_frac: float | None = None
     # the source material's MSFS drawOrderOffset (ASOBO_material_draw_order); 0 when it sets none
     draw_order: int = 0
+    # median height (m) a draped layer was authored at, before draping zeroed it: packages stack coplanar paint by
+    # millimetres (LSGG: stand numbers 1 mm over their yellow boxes)
+    authored_height: float | None = None
+    # 'wear': a see-through pavement layer over X-Plane's own pavement (ground_bake.pavement_sheets); None = by name
+    ground_role: str | None = None
     alpha_cutoff: float = 0.5
     lights: list = field(default_factory=list)  # list[LightEntry] -- only for the "_lights" pseudo-sub-object
     # The night and normal-map textures the .obj was written with. Without

@@ -3717,7 +3717,13 @@ def _run_pipeline(opts, hooks):
                                 min(p[1] for p in _pts) - 0.013, max(p[1] for p in _pts) + 0.013)
                         _signs, _feet = gateway_fences.features(dsf_tiles, obj_dir)
                         gateway_fences.add(dsf_dest, xplane_root, _box, hooks.log, signs=_signs, feet=_feet)
-                        gateway_fences.add_markings(dsf_dest, xplane_root, _box, hooks.log)
+                        import ground_bake as _gb
+                        _own = _gb.paints_markings(model_files)
+                        if _own >= _gb.MARKS_MIN_M2:
+                            hooks.log(f"Gateway stand numbers and location signs not copied: the package paints its own "
+                                      f"ground markings ({_own:.0f} m2).", "info")
+                        else:
+                            gateway_fences.add_markings(dsf_dest, xplane_root, _box, hooks.log)
                 except Exception as e:
                     hooks.log(f"Gateway fences skipped ({e}).", "warning")
                 completed_tiles += 1

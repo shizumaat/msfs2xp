@@ -1670,12 +1670,17 @@ def build_native_airport(layout, stock_block=None, runway_surface="transparent",
     rows += _metadata(layout, stock_block, ident, flatten and bool(boundary))
     # fork: with apron_surface (the ground bake's overlay mode) runways get X-Plane's own surface too, and its
     # markings: MSFS paints runway markings itself from the runway record, so packages don't drape their own
-    runway_rows, light_objects = _runway_rows(layout, runway_surface != "native" and apron_surface is None, report,
+    quads = [_runway_quad(rw) for rw in layout.runways if rw.surface != _WATER]
+    # the package bakes the runway's own surface and paint too (LSGG): X-Plane pavement goes under it as traced pavement
+    # and the runway record stays transparent, so its markings are not drawn twice and the wear is not covered
+    paved = getattr(traced_pavement, "covers", None)
+    under = bool(paved and quads and paved(quads))
+    runway_rows, light_objects = _runway_rows(layout, runway_surface != "native" and (apron_surface is None or under), report,
                                               markings=True)
     rows += runway_rows
     rows += _pavement_rows(layout, report, apron_surface)
     if traced_pavement is not None:
-        rows += _traced_rows(traced_pavement([_runway_quad(rw) for rw in layout.runways if rw.surface != _WATER]), report)
+        rows += _traced_rows(traced_pavement([] if under else quads), report)
     rows += _line_rows(layout, plane, painted_lines, report, stock_block)
     rows += boundary
     rows += _point_rows(layout, stock_block, kind, report)
