@@ -1854,6 +1854,7 @@ class PipelineOptions:
     disable_cache: bool = False
     static_doors: bool = True
     approximate_substitution: bool = False
+    generic_clutter: bool = True      # fork: X-Plane library clutter where the package's MSFS objects have no names
     scan_terrain_vectors: bool = True
     pol_polygons: bool = False
     xplane_jetways: bool = False      # fork: jetways where the package has them, but X-Plane's own look
@@ -3542,6 +3543,15 @@ def _run_pipeline(opts, hooks):
         # the exclusion props is a real, valid tile X-Plane loads
         # correctly (dsf_compiler's pool/cmds encoding already handles
         # zero objects).
+        # fork: generic airport clutter from X-Plane's library where MSFS objects have no names (generic_clutter.py)
+        if (opts.generic_clutter and unresolved_objects and apt_native.is_usable(native_airport_layout)):
+            try:
+                import generic_clutter
+                for _k, _v in generic_clutter.plan(native_airport_layout, dsf_tiles, obj_dir,
+                                                   native_airport_layout.ident, hooks.log).items():
+                    dsf_tiles.setdefault(_k, []).extend(_v)
+            except Exception as e:
+                hooks.log(f"Generic airport clutter skipped ({e}).", "warning")
         all_tile_keys = set(dsf_tiles.keys()) | set(tile_exclusions.keys())
         if not all_tile_keys:
             hooks.log("[CRITICAL ERROR] No DSF tiles generated! Zero placements successfully matched to valid models.", "error")

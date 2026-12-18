@@ -648,8 +648,170 @@ def airport_boundary(layout, extra_points=(), margin_m=BOUNDARY_MARGIN_M):
     return ring
 
 
+
+AIRSIDE_CELL_M = 5.0        # raster cell of the airside boundary
+AIRSIDE_MARGIN_M = 25.0     # how far the boundary stands off the airside pavement and its buildings
+AIRSIDE_BUILDING_M = 30.0   # each nearby building placement counts as a disc this wide (its footprint is not known here)
+AIRSIDE_RUNWAY_STRIP_M = 120.0   # the runway strip each side of the pavement stays inside (no autogen trees or houses there)
+
+
+def _simplify(pts, tol):
+    """Douglas-Peucker on an open polyline."""
+    if len(pts) < 3:
+        return pts
+    a, b = pts[0], pts[-1]
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L = math.hypot(dx, dy) or 1e-9
+    i, dmax = 0, -1.0
+    for k in range(1, len(pts) - 1):
+        d = abs((pts[k][0] - a[0]) * dy - (pts[k][1] - a[1]) * dx) / L
+        if d > dmax:
+            i, dmax = k, d
+    if dmax <= tol:
+        return [a, b]
+    return _simplify(pts[:i + 1], tol)[:-1] + _simplify(pts[i:], tol)
+
+
+def _trace_outline(mask):
+    """Outer boundary (pixel corners, clockwise in image rows) of the set cells of a 2-D bool numpy array whose border
+    is clear: the edges between a set cell and a clear one, chained."""
+    import numpy as np
+    h, w = mask.shape
+    nxt = {}
+    ys, xs = np.nonzero(mask)
+    for y, x in zip(ys.tolist(), xs.tolist()):
+        if not mask[y - 1, x]:
+            nxt[(x, y)] = (x + 1, y)
+        if not mask[y, x + 1]:
+            nxt[(x + 1, y)] = (x + 1, y + 1)
+        if not mask[y + 1, x]:
+            nxt[(x + 1, y + 1)] = (x, y + 1)
+        if not mask[y, x - 1]:
+            nxt[(x, y + 1)] = (x, y)
+    if not nxt:
+        return []
+    start = min(nxt)
+    ring, cur = [start], nxt[start]
+    while cur != start and len(ring) <= len(nxt):
+        ring.append(cur)
+        cur = nxt.get(cur)
+        if cur is None:
+            break
+    return ring
+
+
+def airside_boundary(layout, extra_points=(), margin_m=AIRSIDE_MARGIN_M):
+    """fork (Noah, KMFR 2026-12-17: let X-Plane fill the landside with its own roads, lots and trees): the airport
+    boundary drawn round the airside only -- runways, taxiways, stands, helipads, the aprons they touch and the
+    buildings in extra_points -- instead of the convex hull, which swallowed the car parks and roads. X-Plane draws no
+    autogen inside an airport boundary. [(lat, lon), ...] counter-clockwise, or [] (then the convex hull is used)."""
+    try:
+        import numpy as np
+        from PIL import Image, ImageDraw, ImageFilter
+    except ImportError:
+        return []
+    plane = _Plane(layout.lat, layout.lon)
+    pts = [plane.xy(la, lo) for la, lo in _layout_points(layout)] + [plane.xy(la, lo) for la, lo in extra_points]
+    if not pts:
+        return []
+    c = AIRSIDE_CELL_M
+    pad = margin_m + AIRSIDE_BUILDING_M + 4 * c
+    x0, y0 = min(p[0] for p in pts) - pad, min(p[1] for p in pts) - pad
+    W = int((max(p[0] for p in pts) + pad - x0) / c) + 1
+    H = int((max(p[1] for p in pts) + pad - y0) / c) + 1
+    if W * H > 25_000_000:
+        return []
+    px = lambda x, y: ((x - x0) / c, (y - y0) / c)
+    seed = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(seed)
+    for rw in layout.runways:
+        (la1, lo1), (la2, lo2) = runway_ends(rw)
+        d.line([px(*plane.xy(la1, lo1)), px(*plane.xy(la2, lo2))], fill=255,
+               width=max(1, int(((getattr(rw, "width_m", 45.0) or 45.0) + 2 * AIRSIDE_RUNWAY_STRIP_M) / c)))
+    nodes = layout.taxi_nodes
+    for p in layout.taxi_paths:
+        if p.kind in (6, 7):                     # vehicle roads are landside-ish: they don't pull the boundary out
+            continue
+        a, b = p.start, layout.path_end_node(p)
+        if a < len(nodes) and b < len(nodes) and a != b:
+            d.line([px(*plane.xy(*nodes[a])), px(*plane.xy(*nodes[b]))], fill=255,
+                   width=max(1, int((p.width_m or 15.0) / c)))
+    for la, lo in [(s.lat, s.lon) for s in layout.parkings] + [(h.lat, h.lon) for h in layout.helipads]:
+        x, y = px(*plane.xy(la, lo)); r = 15.0 / c
+        d.ellipse([x - r, y - r, x + r, y + r], fill=255)
+    near = seed.filter(ImageFilter.MaxFilter(2 * int(10.0 / c) + 1))
+    nb = np.asarray(near) > 0
+    mask = Image.new("L", (W, H), 0)
+    m = ImageDraw.Draw(mask)
+    for poly in layout.aprons:
+        xy = [px(*plane.xy(*v)) for v in poly.vertices]
+        if len(xy) < 3:
+            continue
+        one = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(one).polygon(xy, fill=255)
+        if (np.asarray(one).astype(bool) & nb).any():     # an apron the airside reaches (not a car park)
+            m.polygon(xy, fill=255)
+    mask = Image.fromarray(np.maximum(np.asarray(mask), np.asarray(seed)))
+    m = ImageDraw.Draw(mask)
+    for la, lo in extra_points:
+        x, y = px(*plane.xy(la, lo)); r = AIRSIDE_BUILDING_M / 2 / c
+        m.ellipse([x - r, y - r, x + r, y + r], fill=255)
+    k = 2 * int(margin_m / c) + 1
+    mask = mask.filter(ImageFilter.MaxFilter(min(k, 99)))
+    if k > 99:
+        for _ in range((k - 99) // 98 + 1):
+            mask = mask.filter(ImageFilter.MaxFilter(99))
+    # one piece, no holes: fill from the border, keep what the fill doesn't reach
+    border = mask.copy()
+    ImageDraw.floodfill(border, (0, 0), 128)
+    solid = np.asarray(border) != 128
+    def pieces(lab):
+        from collections import deque as _dq
+        seen = np.zeros_like(lab, bool); out = []
+        for y0_, x0_ in zip(*np.nonzero(lab)):
+            if seen[y0_, x0_]:
+                continue
+            q = _dq([(y0_, x0_)]); seen[y0_, x0_] = True; cells = []
+            while q:
+                y, x = q.popleft(); cells.append((y, x))
+                for yy, xx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+                    if 0 <= yy < H and 0 <= xx < W and lab[yy, xx] and not seen[yy, xx]:
+                        seen[yy, xx] = True; q.append((yy, xx))
+            out.append(cells)
+        return sorted(out, key=len, reverse=True)
+    parts = pieces(solid)
+    if len(parts) > 1:
+        # buildings standing apart (a hangar row across a road): a corridor joins each to the main piece, so the
+        # boundary stays one ring and still takes them in
+        img = Image.fromarray((solid * 255).astype("uint8"))
+        dr = ImageDraw.Draw(img)
+        main = np.array(parts[0][::max(1, len(parts[0]) // 4000)])
+        for cells in parts[1:]:
+            a = np.array(cells[::max(1, len(cells) // 200)])
+            d2 = ((a[:, None, :] - main[None, :, :]) ** 2).sum(-1)
+            i, j = np.unravel_index(d2.argmin(), d2.shape)
+            dr.line([(int(a[i][1]), int(a[i][0])), (int(main[j][1]), int(main[j][0]))], fill=255,
+                    width=max(3, int(2 * margin_m / c)))
+        ImageDraw.floodfill(img, (0, 0), 128)
+        solid = np.asarray(img) != 128
+        parts = pieces(solid)
+    lab = solid
+    best = parts[0] if parts else None
+    keep = np.zeros_like(lab, bool)
+    ys, xs = zip(*best)
+    keep[list(ys), list(xs)] = True
+    keep[0, :] = keep[-1, :] = False
+    keep[:, 0] = keep[:, -1] = False
+    ring = _trace_outline(keep)
+    if len(ring) < 4:
+        return []
+    far = max(range(len(ring)), key=lambda k: (ring[k][0] - ring[0][0]) ** 2 + (ring[k][1] - ring[0][1]) ** 2)
+    ring = _simplify(ring[:far + 1], 2.0)[:-1] + _simplify(ring[far:] + [ring[0]], 2.0)[:-1]   # 2 cells = 10 m
+    out = [plane.latlon(x0 + x * c, y0 + y * c) for x, y in ring]
+    return _counter_clockwise(out) if len(out) >= 3 else []
+
 def _boundary_rows(layout, extra_points=()):
-    ring = airport_boundary(layout, extra_points)
+    ring = airside_boundary(layout, extra_points) or airport_boundary(layout, extra_points)
     if not ring:
         return []
     ring = _counter_clockwise(ring)

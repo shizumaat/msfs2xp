@@ -30,6 +30,8 @@ def build_parser():
     p.add_argument("--no-terrain-vectors", action="store_true", help="skip the TerrainVectorDb scan")
     p.add_argument("--xplane-jetways", action="store_true",
                    help="place X-Plane's own jetways where the package has jetways, instead of converting its custom ones")
+    p.add_argument("--no-generic-clutter", action="store_true",
+                   help="don't add X-Plane library ground equipment, vehicles and bins where MSFS objects have no names")
     p.add_argument("--no-xp-rules", action="store_true",
                    help="leave glass and emissive maps as converted (no XPAirportBuilder night/glass rules)")
     p.add_argument("--no-ground-bake", action="store_true",
@@ -89,7 +91,7 @@ def main(argv=None):
         approximate_substitution=a.approximate_substitution,
         scan_terrain_vectors=not a.no_terrain_vectors,
         pol_polygons=a.pol_polygons,
-        ground_bake=not a.no_ground_bake, xp_rules=not a.no_xp_rules, xplane_jetways=a.xplane_jetways, ground_bake_res=a.ground_bake_res,
+        ground_bake=not a.no_ground_bake, xp_rules=not a.no_xp_rules, generic_clutter=not a.no_generic_clutter, xplane_jetways=a.xplane_jetways, ground_bake_res=a.ground_bake_res,
         prompt_replacements=False,
         runway_surface="native" if a.native_runways else "transparent",
         native_painted_lines=a.painted_lines,

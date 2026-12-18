@@ -145,8 +145,11 @@ class TestNativeAirport(unittest.TestCase):
         grown = apt_native.airport_boundary(layout, [outside])
         self.assertGreater(max(a for a, _ in grown), outside[0])
         rows, _ = apt_native.build_native_airport(layout, boundary_points=[outside])
-        boundary_lats = [float(r.split()[1]) for r in rows[rows.index("130 Airport Boundary") + 1:]
-                         if r.startswith(("111 ", "113 "))][:len(grown)]
+        boundary_lats = []
+        for r in rows[rows.index("130 Airport Boundary") + 1:]:      # the written ring is the airside one
+            boundary_lats.append(float(r.split()[1]))
+            if r.startswith("113 "):
+                break
         self.assertGreater(max(boundary_lats), outside[0])
 
     def test_stock_flatten_is_not_kept_when_flatten_is_off(self):
