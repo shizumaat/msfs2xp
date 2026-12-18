@@ -148,6 +148,55 @@ SKIP_SUBSTITUTION = "__SKIP__"  # sentinel: user explicitly chose to place nothi
 
 
 REPLACEMENT_MIN_HEIGHT = {}
+REPLACEMENT_UNLESS_POLE = {}   # fork: key -> metres; not placed where converted geometry already stands 6 m+ that close
+
+
+def _drop_lib_on_own_poles(dsf_tiles, obj_dir, log=print):
+    """A stock MSFS mast the package places on one of its own poles (FSimStudios CYYC: Asobo's apron light mast, on the old
+    concourses' dark masts) would stand twice once its X-Plane stand-in goes in. Library entries marked "_unless_pole_m"
+    are dropped where a converted object's geometry rises 6 m+ within that radius. Returns entries dropped."""
+    import numpy as _np
+    conv = [e for v in dsf_tiles.values() for e in v if e.get("name")]
+    cache, dropped = {}, 0
+
+    def verts(name):
+        if name not in cache:
+            V = []
+            try:
+                for l in (Path(obj_dir) / f"{name}.obj").read_text(errors="replace").splitlines():
+                    if l.startswith("VT "):
+                        w = l.split(); V.append((float(w[1]), float(w[2]), float(w[3])))
+            except (OSError, ValueError, IndexError):
+                pass
+            A = _np.array(V) if V else _np.zeros((0, 3))
+            cache[name] = A[A[:, 1] >= 6.0] if len(A) else A
+        return cache[name]
+
+    for k, v in dsf_tiles.items():
+        keep = []
+        for e in v:
+            r = e.pop("_unless_pole_m", None)
+            if r is None:
+                keep.append(e); continue
+            hit = False
+            for c in conv:
+                dn = (e["lat"] - c["lat"]) * 111320.0
+                de = (e["lon"] - c["lon"]) * 111320.0 * math.cos(math.radians(c["lat"]))
+                if abs(dn) > 600 or abs(de) > 600:
+                    continue
+                V = verts(c["name"])
+                if not len(V):
+                    continue
+                h = math.radians(c["hdg"]); ch, sh = math.cos(h), math.sin(h)
+                lx, lnz = de * ch - dn * sh, de * sh + dn * ch          # into the object's frame: x east, z = -north
+                if (((V[:, 0] - lx) ** 2 + (V[:, 2] + lnz) ** 2) <= r * r).any():
+                    hit = True; break
+            if hit:
+                dropped += 1
+            else:
+                keep.append(e)
+        dsf_tiles[k] = keep
+    return dropped
 
 
 def load_object_replacements(*dirs):
@@ -177,6 +226,8 @@ def load_object_replacements(*dirs):
             if isinstance(v, dict):
                 if key and v.get("min_height_m") is not None:   # fork: only placed this high (rooftop items)
                     REPLACEMENT_MIN_HEIGHT[key] = float(v["min_height_m"])
+                if key and v.get("unless_pole_m") is not None:  # fork: not on the package's own pole
+                    REPLACEMENT_UNLESS_POLE[key] = float(v["unless_pole_m"])
                 v = v.get("library_path") or v.get("lib") or ""
             if not isinstance(v, str):
                 continue
@@ -2901,6 +2952,9 @@ def _run_pipeline(opts, hooks):
                     tile_lat, tile_lon = math.floor(p["lat"]), math.floor(p["lon"])
                     _lib_entry = {"name": None, "library_path": lib_path,
                                   "lat": p["lat"], "lon": p["lon"], "hdg": p["hdg"], "agl": 0.0}
+                    _up = REPLACEMENT_UNLESS_POLE.get(str(p.get("guid") or "").strip("{}").lower())
+                    if _up is not None:
+                        _lib_entry["_unless_pole_m"] = _up
                     # the MSFS height: AGL as placed, or MSL inside the author's own ground / when MSFS gave MSL
                     _h = float(p.get("height_offset", 0.0) or 0.0)
                     if _authored is not None:
@@ -3543,6 +3597,13 @@ def _run_pipeline(opts, hooks):
         # the exclusion props is a real, valid tile X-Plane loads
         # correctly (dsf_compiler's pool/cmds encoding already handles
         # zero objects).
+        if REPLACEMENT_UNLESS_POLE:
+            try:
+                _dp = _drop_lib_on_own_poles(dsf_tiles, obj_dir)
+                if _dp:
+                    hooks.log(f"{_dp} stock MSFS mast(s) standing on the package's own pole left to that pole.", "info")
+            except Exception as e:
+                hooks.log(f"Own-pole check skipped ({e}).", "warning")
         # fork: generic airport clutter from X-Plane's library where MSFS objects have no names (generic_clutter.py)
         if (opts.generic_clutter and unresolved_objects and apt_native.is_usable(native_airport_layout)):
             try:
