@@ -528,6 +528,50 @@ def _gateway_markings(layout, plane, stock_block, report):
     return (rows, polys) if rows else (None, None)
 
 
+def _away_from(pts, plane, polys, tol, step=1.0, min_len=4.0):
+    """The stretches of the (lat, lon) polyline pts farther than tol metres from every one of polys (local metres), as
+    (lat, lon) polylines of at least min_len metres; [pts] when all of it is."""
+    segs = [(p, q) for poly in polys for p, q in zip(poly, poly[1:])]
+    xy = [plane.xy(*v[:2]) for v in pts]
+    far = lambda x, y: all(_point_seg_dist(x, y, *p, *q) > tol for p, q in segs)
+    if all(far(*v) for v in xy) and all(far((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(xy, xy[1:])):
+        return [pts]
+    out, cur = [], []
+    for (a, b), (la, lb) in zip(zip(xy, xy[1:]), zip(pts, pts[1:])):
+        n = max(1, int(math.dist(a, b) / step))
+        for i in range(n + 1):
+            t = i / n
+            x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+            if far(x, y):
+                p = (la[0] + (lb[0] - la[0]) * t, la[1] + (lb[1] - la[1]) * t)
+                if not cur or cur[-1] != p:
+                    cur.append(p)
+            elif cur:
+                out.append(cur); cur = []
+    if cur:
+        out.append(cur)
+    keep = []
+    for c in out:
+        cxy = [plane.xy(*v) for v in c]
+        if len(c) >= 2 and sum(math.dist(p, q) for p, q in zip(cxy, cxy[1:])) >= min_len:
+            keep.append(_simplify_ll(c))
+    return keep
+
+
+def _simplify_ll(c):
+    """drop the in-line points the resampling added"""
+    if len(c) <= 2:
+        return c
+    out = [c[0]]
+    for i in range(1, len(c) - 1):
+        a, b, d = out[-1], c[i], c[i + 1]
+        cross = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0])
+        if abs(cross) > 1e-13:
+            out.append(b)
+    out.append(c[-1])
+    return out
+
+
 def _covered_by(pts_xy, polys, tol=2.5, share=0.6):
     """Most of a polyline lies within tol metres of one of polys."""
     if len(pts_xy) < 2:
@@ -568,8 +612,18 @@ def _line_rows(layout, plane, painted_lines, report, stock_block=None):
             pts, closed = _closed(list(pl.vertices))
             if pl.style in _PAINTED_REVERSED:
                 pts = pts[::-1]
-            rows += _linear_feature("Painted line", pts, code[0], code[1] if pl.lit else 0, closed)
-            report["painted lines"] = report.get("painted lines", 0) + 1
+            pieces = [pts]
+            if gateway and code[0] in _YELLOW_LINES:
+                # partly beside a gateway line (KMFR: an edge line 4.5 m inside the gateway's, which is the one on the
+                # paint in imagery): keep only the stretches the gateway has no line for
+                pieces = _away_from(pts, plane, gateway_xy, GATEWAY_YELLOW_TOL_M)
+                if len(pieces) != 1 or len(pieces[0]) != len(pts):
+                    closed = False
+                    report["package lines cut where gateway markings run"] = \
+                        report.get("package lines cut where gateway markings run", 0) + 1
+            for piece in pieces:
+                rows += _linear_feature("Painted line", piece, code[0], code[1] if pl.lit else 0, closed)
+                report["painted lines"] = report.get("painted lines", 0) + 1
 
     if gateway:
         rows += gateway
