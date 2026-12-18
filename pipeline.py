@@ -46,6 +46,7 @@ import lamp_posts
 import runway_clutter
 import draped_merge
 import scenery_viewer
+import stock_objects
 import geo_transform
 from mesh_convert import mesh_ir
 from mesh_convert.convert import dds_file_is_xplane_loadable, decode_dds_bytes_to_png
@@ -211,8 +212,11 @@ def load_simprop_names(pkg):
     with a readable 'descr' (LHBP_Terminal_Int_1_SimPropContainer,
     SHS_Clutter_ApronLight_001, ...) -- used to give the replacement
     picker a real name instead of a bare GUID for placements whose own
-    title is blank. Missing/broken file -> {}."""
-    out = {}
+    title is blank. Underneath sit the stock MSFS library names from
+    data/msfs_stock_objects.json (stock_objects.py, imported from the
+    MSFS_Stock_Collector zip); the package's own names win. Missing/broken
+    files -> those entries are just absent."""
+    out = dict(stock_objects.stock_names())
     try:
         raw = json.loads((Path(pkg) / "SimPropContainers" / "simPropContainers.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -225,6 +229,12 @@ def load_simprop_names(pkg):
         if g and d:
             out[g] = d
     return out
+
+
+def _placement_title(p, names):
+    """A placement's own title, else its name from load_simprop_names (so a
+    blank-title stock object still reaches the keyword substitution)."""
+    return p.get("title") or names.get(str(p.get("guid") or "").strip().strip("{}").lower()) or ""
 
 
 def resolve_library_substitution(title, guid=None, approximate=False, replacements=None):
@@ -2885,7 +2895,7 @@ def _run_pipeline(opts, hooks):
                         f"sub-objects) was NOT corrected -- {sorted(group_reasons)}", "info")
             else:
                 lib_path = resolve_library_substitution(
-                    p.get("title"), guid=p.get("guid"),
+                    _placement_title(p, simprop_names), guid=p.get("guid"),
                     approximate=opts.approximate_substitution,
                     replacements=object_replacements)
                 if lib_path == SKIP_SUBSTITUTION:
@@ -2930,6 +2940,10 @@ def _run_pipeline(opts, hooks):
                     _nm = (p.get("title") or simprop_names.get(_gkey) or "").strip()
                     rec = unresolved_objects.setdefault(_key, {
                         "title": _nm, "guid": p.get("guid") or "", "count": 0, "positions": []})
+                    if _gkey and "stock" not in rec:
+                        _st = stock_objects.describe(_gkey)
+                        if _st:
+                            rec["stock"] = _st
                     if _nm and not rec["title"]:
                         rec["title"] = _nm
                     rec["count"] += 1
@@ -3128,7 +3142,7 @@ def _run_pipeline(opts, hooks):
                 _skipped = 0
                 for _p in unmatched_placements:
                     _lp = resolve_library_substitution(
-                        _p.get("title"), guid=_p.get("guid"),
+                        _placement_title(_p, simprop_names), guid=_p.get("guid"),
                         approximate=opts.approximate_substitution,
                         replacements=object_replacements)
                     if _lp == SKIP_SUBSTITUTION:
