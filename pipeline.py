@@ -2008,6 +2008,11 @@ class PipelineHooks:
     def mark_complete(self):
         pass
 
+    def stage(self, name):
+        """the finishing pass about to run once the tiles are compiled ("apt", "textures", "xp_rules", "pow2", "cleanup"):
+        none of them reports progress, and together they can take minutes (fork: XPAirportBuilder labels its bar with it)"""
+        pass
+
     def prompt_replacements(self, pkg, xplane_root):
         """Show the replacement picker and block until it's closed. No-op
         by default (nothing to show it on)."""
@@ -3752,6 +3757,7 @@ def _run_pipeline(opts, hooks):
         # can derive from the MSFS BGL. Reuses the same real-world
         # airport's complete block from the user's own installed
         # X-Plane "Global Airports" pack instead (see apt_dat.py).
+        getattr(hooks, "stage", lambda n: None)("apt")
         hooks.log(f"\n{'='*50}\n5. GENERATING apt.dat\n{'='*50}", "header")
         apt_path = out / "Earth nav data" / "apt.dat"
         wrote_apt = False
@@ -3861,6 +3867,7 @@ def _run_pipeline(opts, hooks):
         # the ones nothing references any more removed. Before the sidecar
         # sweep below: the MeshIR sidecars make measuring objects fast.
         try:
+            getattr(hooks, "stage", lambda n: None)("textures")
             _shrunk, _unused = texture_budget.apply_texture_budget(out, max_side=opts.max_texture, log=hooks.log)
             if _shrunk or _unused:
                 hooks.log(f"Textures: {_shrunk} reduced to fit the objects they're drawn on "
@@ -3872,11 +3879,13 @@ def _run_pipeline(opts, hooks):
         if opts.xp_rules:
             try:
                 import xp_rules
+                getattr(hooks, "stage", lambda n: None)("xp_rules")
                 xp_rules.apply(out, log=hooks.log)
             except Exception as e:
                 hooks.log(f"XP rules pass failed ({e}).", "warning")
 
         try:
+            getattr(hooks, "stage", lambda n: None)("pow2")
             _pot = texture_budget.apply_pow2(out, log=hooks.log)
             if _pot:
                 hooks.log(f"Textures: {_pot} resampled to power-of-two sides (X-Plane draws other sizes with holes).", "info")

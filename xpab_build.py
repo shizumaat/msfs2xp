@@ -11,6 +11,7 @@ jetways: 'convert' (the package's own jetways as working X-Plane 12 jetways) or 
 on_event(dict): progress, as kit.msfs_pack:
     {'step': 'convert', 'stage': 'overall'|'step1'..'step4', 'i': n, 'n': total}
     {'step': 'log', 'level': 'info'|'warning'|..., 'text': ...}
+    {'step': 'finish', 'stage': 'apt'|'textures'|'xp_rules'|'pow2'}: a finishing pass begins (no progress of its own)
     {'step': 'dsf', 'tile': '+33-113.dsf', 'ok': True}
     {'step': 'done', 'pack': pack}
 Without on_event the events go to stdout as JSON lines. Any PipelineOptions field can be passed in **options.
@@ -37,6 +38,9 @@ class _Events(PipelineHooks):
 
     def progress(self, step, value, maximum=100):
         self.ev({'step': 'convert', 'stage': step, 'i': int(value), 'n': int(maximum)})
+
+    def stage(self, name):
+        self.ev({'step': 'finish', 'stage': name})
 
 
 def build(src, pack, jetways='convert', on_event=None, **options):
