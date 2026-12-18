@@ -49,9 +49,10 @@ def _write_glass_textures(tex_dir):
     nm.paste((128, 128, int(INNER_N_F0 * 255), int(INNER_N_GLOSS * 255)), (8, 0, 16, 8)); nm.save(tex_dir / GLASS_NML)
 
 
-def _inner_panes(lines, centre=None):
+def _inner_panes(lines, centre=None, cover=None):
     """Glass object lines (after _glass_obj): every pane gets one copy facing into the building (toward centre, the model's plan
-    centre (x, z); skylights face down), drawn culled at night only. MSFS glass is often modelled twice, back to back: such twins
+    centre (x, z); skylights face down), drawn culled at night only. cover(V, tri, (nx, nz)): True if the pane's normal side is
+    the building's inside, False if the other side is, None if it can't tell (then the plan centre decides). MSFS glass is often modelled twice, back to back: such twins
     get a single inner pane. Returns (lines, panes)."""
     V, I, head, body = [], [], [], []
     for l in lines:
@@ -89,7 +90,10 @@ def _inner_panes(lines, centre=None):
             if key in seen: continue
             seen.add(key)
             nx, ny, nz = (sum(V[i][3 + j] for i in t) / 3 for j in range(3))
-            if abs(ny) > 0.5 or centre is None:
+            side = cover(V, t, (nx, nz)) if (cover is not None and abs(ny) <= 0.5) else None
+            if side is not None:
+                inward = side
+            elif abs(ny) > 0.5 or centre is None:
                 inward = ny < 0
             else:
                 cx, cz = (sum(V[i][0] for i in t) / 3, sum(V[i][2] for i in t) / 3)
@@ -133,6 +137,55 @@ def _glass_obj(lines):
 
 
 MODEL_RE = re.compile(r'^(.*_[0-9a-f]{32})_')
+_covers = {}
+COVER_CELL, COVER_STEPS = 1.0, (2.0, 4.0, 7.0, 11.0)
+
+
+def _model_cover(p, glass_files):
+    """Which side of a wall pane is the building's inside: the side with the model's own (non-glass) geometry above the pane's
+    middle a few metres out, i.e. under a roof or a floor above. The plan centre alone fails on long or L-shaped terminals
+    (FSimStudios CYYC: 40 % of the inner night panes faced out, so from inside the glass read as clear and from outside as a
+    dark mirror). Returns cover(V, tri, (nx, nz)) for _inner_panes, or None."""
+    m = MODEL_RE.match(p.name)
+    if not m: return None
+    key = m.group(1)
+    if key not in _covers:
+        top = {}
+        for q in p.parent.glob(key + '_*.obj'):
+            if q in glass_files or re.search(r'_b\d+\.obj$|__t|dlrank', q.name):
+                continue
+            V, spans, I = _tris(q.read_text(errors='replace').splitlines())
+            if not len(V) or not I:
+                continue
+            I = np.array(I[:len(I) // 3 * 3])
+            if I.max() >= len(V):
+                continue
+            T = V[I].reshape(-1, 3, 3)
+            lo = np.floor(T[:, :, [0, 2]].min(1) / COVER_CELL).astype(int)
+            hi = np.floor(T[:, :, [0, 2]].max(1) / COVER_CELL).astype(int)
+            ym = T[:, :, 1].max(1)
+            for (x0, z0), (x1, z1), y in zip(lo, hi, ym):
+                if (x1 - x0 + 1) * (z1 - z0 + 1) > 2500:        # a huge sheet: its middle only
+                    x0 = x1 = (x0 + x1) // 2; z0 = z1 = (z0 + z1) // 2
+                for x in range(x0, x1 + 1):
+                    for z in range(z0, z1 + 1):
+                        if top.get((x, z), -1e9) < y:
+                            top[(x, z)] = y
+        _covers[key] = top
+    top = _covers[key]
+    if not top: return None
+
+    def cover(V, t, n):
+        cx, cy, cz = (sum(V[i][j] for i in t) / 3 for j in range(3))
+        l = (n[0] ** 2 + n[1] ** 2) ** .5
+        if l < 1e-6: return None
+        ux, uz = n[0] / l, n[1] / l
+        def hits(sgn):
+            return sum(top.get((int(np.floor((cx + sgn * ux * s) / COVER_CELL)), int(np.floor((cz + sgn * uz * s) / COVER_CELL))),
+                               -1e9) > cy + 0.5 for s in COVER_STEPS)
+        a, b = hits(1), hits(-1)
+        return None if a == b else a > b
+    return cover
 _centres = {}
 
 
@@ -379,9 +432,146 @@ def _drop_glass_overlaps(files, log):
     return dropped
 
 
+COPLANAR_M, SEPARATE_M = 0.02, 0.04
+
+
+def _separate_from_opaque(files, obj_dir):
+    """Glass panes lying in the same plane as an opaque surface of their model (FSimStudios CYYC: 'Glass_Main' drawn exactly on
+    the alpha-cut 'WindowFrames', 715 m2 of clerestory band) z-fight: the frames flicker through the glass. Such a pane's corners
+    are moved SEPARATE_M behind it (toward the building's inside where that can be told, else against the pane's normal).
+    Returns panes moved."""
+    moved = 0
+    by_model = {}
+    for p in files:
+        m = MODEL_RE.match(p.name)
+        if m: by_model.setdefault(m.group(1), []).append(p)
+    for key, ps in by_model.items():
+        grid = {}
+        for q in obj_dir.glob(key + '_*.obj'):
+            if q in files or SPLIT_RE.search(q.name).group(1) or '__t' in q.name or 'dlrank' in q.name:
+                continue
+            V, spans, I = _tris(q.read_text(errors='replace').splitlines())
+            I = I[:len(I) // 3 * 3]
+            if not I or max(I) >= len(V):
+                continue
+            T = V[np.array(I)].reshape(-1, 3, 3)
+            N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); A = np.linalg.norm(N, axis=1); ok = A > 1e-9
+            T, N = T[ok], N[ok] / A[ok, None]
+            for t, n in zip(T, N):
+                grid.setdefault(tuple((t.mean(0) // 2).astype(int)), []).append((t, n))
+        if not grid:
+            continue
+        for p in ps:
+            L = files[p]
+            V, spans, I = _tris(L)
+            shift = {}
+            for _, st, cnt in spans:
+                for k in range(st, st + cnt - 2, 3):
+                    t = I[k:k + 3]
+                    if max(t) >= len(V): continue
+                    T = V[t]; n = np.cross(T[1] - T[0], T[2] - T[0]); a = np.linalg.norm(n)
+                    if a < 1e-9: continue
+                    n = n / a; c = T.mean(0); cell = tuple((c // 2).astype(int)); hit = False
+                    for dx in (-1, 0, 1):
+                        for dy in (-1, 0, 1):
+                            for dz in (-1, 0, 1):
+                                for U, un in grid.get((cell[0] + dx, cell[1] + dy, cell[2] + dz), ()):
+                                    if abs(un @ n) < 0.995 or abs(un @ (c - U[0])) > COPLANAR_M: continue
+                                    v0, v1, v2 = U[1] - U[0], U[2] - U[0], c - U[0]
+                                    d00, d01, d11 = v0 @ v0, v0 @ v1, v1 @ v1; den = d00 * d11 - d01 * d01
+                                    if abs(den) < 1e-12: continue
+                                    v = (d11 * (v2 @ v0) - d01 * (v2 @ v1)) / den
+                                    w = (d00 * (v2 @ v1) - d01 * (v2 @ v0)) / den
+                                    if v >= -0.01 and w >= -0.01 and v + w <= 1.01: hit = True; break
+                                if hit: break
+                            if hit: break
+                        if hit: break
+                    if not hit: continue
+                    cover = _model_cover(p, set(files))
+                    side = cover(V, t, (n[0], n[2])) if cover and abs(n[1]) <= 0.5 else None
+                    d = (n if side else -n) * SEPARATE_M          # inside is the normal's side -> move that way
+                    for i in t: shift.setdefault(i, d)
+                    moved += 1
+            if shift:
+                out, vi = [], 0
+                for l in L:
+                    if l.startswith('VT '):
+                        if vi in shift:
+                            w = l.split(); x = [float(w[1 + j]) + shift[vi][j] for j in range(3)]
+                            l = 'VT %.4f %.4f %.4f ' % tuple(x) + ' '.join(w[4:])
+                        vi += 1
+                    out.append(l)
+                files[p] = out
+    return moved
+
+
+LAMP_FRACTION = 0.03
+GLOW, GLOW_MAX_PX, GLOW_SUFFIX = 0.18, 1024, '_xpglow.png'
+INTERIOR_RE = re.compile(r'interior|_inte_|_int\d*\.obj|ceiling|floor|carpet|terr?azzo|marble|granit|wallpaper|linoleum|'
+                         r'restaurant|shops?\b|stands|bays|_seats?', re.I)
+
+
+def _sparse(f):
+    """An emissive map that is dark but for a few small spots (lamp lenses, sign letters): under LAMP_FRACTION of its pixels lit."""
+    a = np.asarray(Image.open(f).convert('RGB'))
+    return (a.max(2) > 40).mean() < LAMP_FRACTION
+
+
+def _interior_glow(obj_dir, tex_dir, glass_files):
+    """Lit interiors (KMSO kit.interior_glow, owner 'Interiors only'): MSFS lights a terminal's inside with its glass and a few
+    lamp maps, so at night an X-Plane conversion is dark behind the windows. A model's interior surfaces (floors, ceilings,
+    interior walls: INTERIOR_RE on the material, and mostly under the model's own geometry) with no emissive map get their
+    albedo at GLOW as TEXTURE_LIT, so at night the inside reads lit through the glass. Never exteriors, never glass."""
+    models = {MODEL_RE.match(p.name).group(1) for p in glass_files if MODEL_RE.match(p.name)}
+    n, made = 0, {}
+    for key in sorted(models):
+        cover = None
+        for q in sorted(obj_dir.glob(key + '_*.obj')):
+            if q in glass_files or not INTERIOR_RE.search(q.name[len(key):]):
+                continue
+            L = q.read_text(errors='replace').splitlines()
+            if any(l.startswith('TEXTURE_LIT') for l in L):
+                continue
+            tex = next((l.split(None, 1)[1].strip() for l in L if l.startswith('TEXTURE ') and len(l.split()) > 1), '')
+            src = tex_dir / tex.split('/')[-1]
+            if not tex or not src.exists():
+                continue
+            top = _covers.get(key)
+            if top is None:
+                _model_cover(q, glass_files); top = _covers.get(key) or {}
+            V, spans, I = _tris(L)
+            I = I[:len(I) // 3 * 3]
+            if not I or max(I) >= len(V):
+                continue
+            C = V[np.array(I)].reshape(-1, 3, 3).mean(1)
+            under = np.mean([top.get((int(np.floor(c[0] / COVER_CELL)), int(np.floor(c[2] / COVER_CELL))), -1e9) > c[1] + 0.5
+                             for c in C[:: max(1, len(C) // 2000)]])
+            if under < 0.6:
+                continue
+            if src.name not in made:
+                out = tex_dir / (src.stem + GLOW_SUFFIX)
+                if not out.exists() or out.stat().st_mtime < src.stat().st_mtime:
+                    im = Image.open(src).convert('RGB')
+                    if max(im.size) > GLOW_MAX_PX:
+                        im.thumbnail((GLOW_MAX_PX, GLOW_MAX_PX))
+                    a = np.asarray(im).astype(np.float32) * GLOW
+                    Image.fromarray(a.round().astype(np.uint8), 'RGB').save(out)
+                made[src.name] = out.name
+            k = next(i for i, l in enumerate(L) if l.startswith('TEXTURE '))
+            L.insert(k + 1, f'TEXTURE_LIT ../textures/{made[src.name]}')
+            q.write_text('\n'.join(L) + '\n'); n += 1
+            for b in obj_dir.glob(q.stem + '_b*.obj'):          # its split copies
+                Lb = b.read_text(errors='replace').splitlines()
+                if not any(l.startswith('TEXTURE_LIT') for l in Lb):
+                    kb = next((i for i, l in enumerate(Lb) if l.startswith('TEXTURE ')), None)
+                    if kb is not None:
+                        Lb.insert(kb + 1, f'TEXTURE_LIT ../textures/{made[src.name]}'); b.write_text('\n'.join(Lb) + '\n'); n += 1
+    return n
+
+
 def apply(pack, log=lambda m, lvl='info': print(m)):
     pack = Path(pack); obj_dir, tex_dir = pack / 'objects', pack / 'textures'
-    _write_glass_textures(tex_dir)
+    _write_glass_textures(tex_dir); _covers.clear()
     glass = inner = 0; lit_used = {}
     # panes two glass objects of one model both draw: kept once (before the day/night glass rewrite below)
     fresh = {}
@@ -390,9 +580,11 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         if not any(l.startswith(MARK) for l in L[:6]) and _is_glass(p, L):
             fresh[p] = L
     overlaps = _drop_glass_overlaps(fresh, log)
+    separated = _separate_from_opaque(fresh, obj_dir)
     for p, L in fresh.items():
-        if overlaps:
+        if overlaps or separated:
             p.write_text('\n'.join(L) + '\n')
+    glass_files = set(fresh)
     for p in sorted(obj_dir.glob('*.obj')):
         L = p.read_text(errors='replace').splitlines()
         for l in L:
@@ -402,7 +594,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             continue
         if _is_glass(p, L):
             L, n = _glass_obj(L)
-            L, k = _inner_panes(L, _model_centre(p))
+            L, k = _inner_panes(L, _model_centre(p), _model_cover(p, glass_files))
             glass += 1; inner += k
         L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules')
         p.write_text('\n'.join(L) + '\n')
@@ -413,6 +605,8 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         if LAMP_RE.search(name) or name.endswith(SOFT_SUFFIX):
             kept += not name.endswith(SOFT_SUFFIX); continue
         f = tex_dir / name
+        if f.suffix.lower() == '.png' and f.exists() and _sparse(f):
+            kept += 1; continue                  # lamp lenses and signs on a dark map (FSS *_LM): the fixtures glow themselves
         if f.suffix.lower() == '.png' and f.exists():
             soft = f.with_name(f.stem + SOFT_SUFFIX)        # a dimmed copy: re-running never dims twice
             if not soft.exists() or soft.stat().st_mtime < f.stat().st_mtime:
@@ -422,9 +616,12 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             _relit(refs, name, soft.name); dimmed += 1
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
             _relit(refs, name, None); dropped += 1
+    glow = _interior_glow(obj_dir, tex_dir, glass_files)
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
-        f'{overlaps} pane(s) another glass object of the model already draws dropped (z-fighting); '
+        f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
+        f'they lay on (z-fighting); '
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
+        f'{glow} interior surface object(s) given a {int(GLOW * 100)} % night glow; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 
