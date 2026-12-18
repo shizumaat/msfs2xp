@@ -151,6 +151,32 @@ REPLACEMENT_MIN_HEIGHT = {}
 REPLACEMENT_UNLESS_POLE = {}   # fork: key -> (radius m, height m); not placed where converted geometry rises that high that close
 
 
+REPLACEMENT_AIM_AT_STAND = set()
+AIM_STAND_REACH_M = 150.0
+
+
+def _aim_lib_at_stands(dsf_tiles, stands):
+    """Library flood masts marked "_aim_stand" (X-Plane's directional masts shine along their heading) are turned to face
+    the nearest stand within AIM_STAND_REACH_M (owner 2026-12-18, CYYC: "they all point the same way, they should be aimed
+    at their respective gates"). `stands`: [(lat, lon)]. Returns entries turned."""
+    turned = 0
+    for v in dsf_tiles.values():
+        for e in v:
+            if not e.pop("_aim_stand", False) or not stands:
+                continue
+            best = None
+            for la, lo in stands:
+                dn = (la - e["lat"]) * 111320.0
+                de = (lo - e["lon"]) * 111320.0 * math.cos(math.radians(e["lat"]))
+                d = math.hypot(de, dn)
+                if d <= AIM_STAND_REACH_M and (best is None or d < best[0]):
+                    best = (d, de, dn)
+            if best and best[0] > 1.0:
+                e["hdg"] = math.degrees(math.atan2(best[1], best[2])) % 360.0
+                turned += 1
+    return turned
+
+
 def _drop_lib_on_own_poles(dsf_tiles, obj_dir, log=print):
     """A stock MSFS mast the package places on one of its own poles (FSimStudios CYYC: Asobo's apron light mast, on the old
     concourses' dark masts) would stand twice once its X-Plane stand-in goes in. Library entries marked "_unless_pole_m"
@@ -228,6 +254,8 @@ def load_object_replacements(*dirs):
             if isinstance(v, dict):
                 if key and v.get("min_height_m") is not None:   # fork: only placed this high (rooftop items)
                     REPLACEMENT_MIN_HEIGHT[key] = float(v["min_height_m"])
+                if key and v.get("aim_at_stand"):              # fork: a directional flood mast, turned to its stand
+                    REPLACEMENT_AIM_AT_STAND.add(key)
                 if key and v.get("unless_pole_m") is not None:  # fork: not on the package's own pole
                     REPLACEMENT_UNLESS_POLE[key] = (float(v["unless_pole_m"]), float(v.get("pole_min_height_m", 6.0)))
                 v = v.get("library_path") or v.get("lib") or ""
@@ -2954,6 +2982,8 @@ def _run_pipeline(opts, hooks):
                     tile_lat, tile_lon = math.floor(p["lat"]), math.floor(p["lon"])
                     _lib_entry = {"name": None, "library_path": lib_path,
                                   "lat": p["lat"], "lon": p["lon"], "hdg": p["hdg"], "agl": 0.0}
+                    if str(p.get("guid") or "").strip("{}").lower() in REPLACEMENT_AIM_AT_STAND:
+                        _lib_entry["_aim_stand"] = True
                     _up = REPLACEMENT_UNLESS_POLE.get(str(p.get("guid") or "").strip("{}").lower())
                     if _up is not None:
                         _lib_entry["_unless_pole_m"] = _up
@@ -3599,6 +3629,14 @@ def _run_pipeline(opts, hooks):
         # the exclusion props is a real, valid tile X-Plane loads
         # correctly (dsf_compiler's pool/cmds encoding already handles
         # zero objects).
+        if REPLACEMENT_AIM_AT_STAND:
+            try:
+                _st = [(q.lat, q.lon) for q in getattr(native_airport_layout, "parkings", None) or []]
+                _ta = _aim_lib_at_stands(dsf_tiles, _st)
+                if _ta:
+                    hooks.log(f"{_ta} stock MSFS flood mast(s) turned to face the stand nearest them.", "info")
+            except Exception as e:
+                hooks.log(f"Flood mast aiming skipped ({e}).", "warning")
         if REPLACEMENT_UNLESS_POLE:
             try:
                 _dp = _drop_lib_on_own_poles(dsf_tiles, obj_dir)
