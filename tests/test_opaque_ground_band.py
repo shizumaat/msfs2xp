@@ -50,6 +50,11 @@ class TestOpaqueGroundBand(unittest.TestCase):
         out = D._rank_band_by_family({"a": 10.0, "b": 1e5, "c": 50.0}, {}, (), {"a": 12, "b": 0, "c": 10})
         self.assertLess(out["b"], out["c"]); self.assertLess(out["c"], out["a"])
 
+    def test_ground_band_coarse_imagery_under_fine(self):
+        out = D._rank_band_by_family({"photo": 1e6, "sheet": 5e4, "roads": 1e5}, {}, (), {},
+                                     {"photo": 0.25, "sheet": 0.11, "roads": 0.05})
+        self.assertLess(out["photo"], out["sheet"]); self.assertLess(out["sheet"], out["roads"])
+
     def test_older_ir_without_authored_mode_is_unchanged(self):
         ir = _ir("../textures/lsgg_gp_30cm_1.dds", None, 1e6)
         self.assertEqual(D._draped_group(ir, ["LSGG_GP_30cm_1"]), D._DRAPED_GROUP_LINES)

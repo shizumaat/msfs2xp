@@ -306,7 +306,28 @@ def _marking_colour_role(texture):
     return _MARKING_ROLE_OTHER
 
 
-def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=(), draw_order_by_stem=None):
+def _texel_size_m(positions, uvs, indices, texture_path):
+    """Ground metres per texel of a draped layer (square root of mesh area over UV area times the texture's pixels), or
+    None when its texture can't be read."""
+    try:
+        from PIL import Image
+        with Image.open(texture_path) as im:
+            w, h = im.size
+        P = np.asarray(positions, dtype=np.float64)[:, [0, 2]]
+        U = np.asarray(uvs, dtype=np.float64)[:, :2]
+        I = np.asarray(indices).reshape(-1, 3)
+
+        def area(X):
+            a = X[I[:, 1]] - X[I[:, 0]]; b = X[I[:, 2]] - X[I[:, 0]]
+            return float(np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum() / 2)
+        uv = area(U) * w * h
+        return (area(P) / uv) ** 0.5 if uv > 0 else None
+    except Exception:
+        return None
+
+
+def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=(), draw_order_by_stem=None,
+                         texel_by_stem=None):
     """Assign every draped stem in ONE draw band an ATTR_layer_group_draped
     offset. Stems collapse into ranking families (_family_key) FIRST -- so
     the ~50 per-placement bakes of one dirt decal, or the retint copies of
@@ -327,7 +348,11 @@ def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=(), dra
     they went under it -- the asphalt's raw saw-toothed border showed.
 
     draw_order_by_stem: the package's own MSFS drawOrderOffset per stem. It orders first, lowest underneath, before
-    cut-out and area."""
+    cut-out and area.
+
+    texel_by_stem: ground metres per texel, given for the bottom band only. There the coarser imagery goes under the
+    finer, as packages layer it: Jetstream LSGG's 16-25 cm airport photo under its 8-12 cm landside sheets under its
+    4-7 cm road photos. Ranked by area the photo, the biggest, went over its own detail sheets."""
     if not band_area_by_stem:
         return {}
     fam_area = {}
@@ -340,8 +365,14 @@ def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=(), dra
     fam_cutout = {f: all(m in cutout for m in ms) for f, ms in fam_members.items()}
     dob = draw_order_by_stem or {}
     fam_order = {f: max(dob.get(m, 0) for m in ms) for f, ms in fam_members.items()}
+    tex = texel_by_stem or {}
+    fam_texel = {f: max((tex[m] for m in ms if tex.get(m)), default=0.0) for f, ms in fam_members.items()}
     out = {}
-    for slot_i, fam in enumerate(sorted(fam_area, key=lambda f: (fam_order[f], fam_cutout[f], -fam_area[f]))):
+    if tex:
+        key = lambda f: (fam_order[f], -fam_texel[f], -fam_area[f])      # coarse imagery under fine
+    else:
+        key = lambda f: (fam_order[f], fam_cutout[f], -fam_area[f])
+    for slot_i, fam in enumerate(sorted(fam_area, key=key)):
         offset = max(-5, min(5, -5 + slot_i))
         for stem in fam_members[fam]:
             out[stem] = offset
@@ -1434,6 +1465,8 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
     family_by_stem = {m["stem"]: _family_key(m["texture"]) for m in pending_merges}
     family_by_stem.update(single_families)
 
+    merge_by_stem = {m["stem"]: m for m in pending_merges}
+    single_ir_all = {f"_single_{i}": ir for i, (_e, ir) in enumerate(singles)}
     draw_order_by_stem = {m["stem"]: m.get("draw_order", 0) or 0 for m in pending_merges}
     draw_order_by_stem.update({f"_single_{i}": getattr(ir, "draw_order", 0) or 0 for i, (_e, ir) in enumerate(singles)})
     cutout_stems = {m["stem"] for m in pending_merges if m.get("alpha_mode") in ("MASK", "BLEND")}
@@ -1501,7 +1534,22 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                  f"routed to the '{band}' draw band -- more than its 11 (-5..+5) offset slots, so the "
                  f"lowest-priority ones clamp onto the +5 slot together. Still far better than the whole "
                  f"tile's layers fighting for one band.", "warning")
-        offsets_by_stem.update(_rank_band_by_family(band_areas, family_by_stem, cutout_stems, draw_order_by_stem))
+        texel = None
+        if band == _DRAPED_GROUP_GROUND:
+            texel = {}
+            for k in band_stems:
+                m = merge_by_stem.get(k)
+                if m is not None:
+                    pos, uv, idx, t = m["positions"], m["uvs"], m["indices"], m["texture"]
+                else:
+                    ir = single_ir_all.get(k)
+                    if ir is None:
+                        continue
+                    pos, uv, idx, t = ir.positions, ir.uvs, ir.indices, ir.texture
+                if len(idx):
+                    texel[k] = _texel_size_m(pos, uv, idx, (Path(obj_dir) / t).resolve())
+        offsets_by_stem.update(_rank_band_by_family(band_areas, family_by_stem, cutout_stems, draw_order_by_stem,
+                                                    texel))
 
     def _to_tile_frame(ir, lat, lon, hdg):
         pos = np.empty((len(ir.positions), 3), dtype=np.float64)
