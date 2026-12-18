@@ -6,7 +6,15 @@ has no fence at all (Noah, KMFR 2026-12-17). When the gateway airport is the sam
 apt_native), its fence facades (lib/airport/Common_Elements/Fence_Facades/*.fac) near the airport are copied into the
 converted DSF tile: the tile is turned to text with Laminar's DSFTool, the fence polygons appended, and encoded again.
 Nothing changes when DSFTool or the gateway tile can't be found.
+
+Fitted to the converted scenery (Noah, KMFR 2026-12-17):
+  gates   small signs MSFS hangs on its fence gates (about a metre across, floating a metre or more up, often one on
+          each face) are found among the converted placements (features()). A fence passing within GATE_SNAP_M of one
+          is bent through the sign and given a gate there: a GATE_W_M segment drawn with the facade's common_gate
+          wall (Fence.fac wall 4).
+  cuts    a fence stops at the walls of a converted building instead of running through it.
 """
+import math
 import os
 import shutil
 import subprocess
@@ -15,6 +23,157 @@ import tempfile
 from pathlib import Path
 
 FENCE_PREFIX = "lib/airport/Common_Elements/Fence_Facades/"
+GATE_WALL = {"lib/airport/Common_Elements/Fence_Facades/Fence.fac": 4}   # facade -> its gate wall index
+GATE_SNAP_M = 8.0
+GATE_W_M = 6.0
+SIGN_MAX_M, SIGN_MIN_AGL_M = 1.6, 0.8
+BUILDING_MIN_H_M, BUILDING_MIN_AREA_M2 = 2.5, 25.0
+
+
+def _obj_box(path, cache):
+    if path not in cache:
+        box = None
+        try:
+            xs, ys, zs = [], [], []
+            with open(path, errors="replace") as f:
+                for line in f:
+                    if line.startswith("VT "):
+                        v = line.split()
+                        xs.append(float(v[1])); ys.append(float(v[2])); zs.append(float(v[3]))
+            if xs:
+                box = (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
+        except OSError:
+            pass
+        cache[path] = box
+    return cache[path]
+
+
+def features(dsf_tiles, obj_dir):
+    """(signs [(lat, lon)], footprints [[(lat, lon) x4]]) from the converted placements of one build.
+    A sign: a whole placement (all its parts at one point) under SIGN_MAX_M across and tall, AGL SIGN_MIN_AGL_M up.
+    A footprint: one part's box at least BUILDING_MIN_H_M tall and BUILDING_MIN_AREA_M2 in plan."""
+    cache, groups, feet = {}, {}, []
+    for objs in dsf_tiles.values():
+        for o in objs:
+            if o.get("library_path") or not o.get("name"):
+                continue
+            box = _obj_box(Path(obj_dir) / f"{o['name']}.obj", cache)
+            if box is None:
+                continue
+            groups.setdefault((round(o["lat"], 7), round(o["lon"], 7)), []).append((o, box))
+            x0, x1, y0, y1, z0, z1 = box
+            if y1 - max(y0, 0.0) >= BUILDING_MIN_H_M and (x1 - x0) * (z1 - z0) >= BUILDING_MIN_AREA_M2:
+                h = math.radians(o.get("hdg", 0.0))
+                m_lat, m_lon = 111132.0, 111320.0 * math.cos(math.radians(o["lat"]))
+                ring = []
+                for x, z in ((x0, z0), (x1, z0), (x1, z1), (x0, z1)):
+                    e = x * math.cos(h) - z * math.sin(h)
+                    n = -x * math.sin(h) - z * math.cos(h)
+                    ring.append((o["lat"] + n / m_lat, o["lon"] + e / m_lon))
+                feet.append(ring)
+    signs = []
+    for (lat, lon), parts in groups.items():
+        x0 = min(b[0] for _o, b in parts); x1 = max(b[1] for _o, b in parts)
+        y0 = min(b[2] for _o, b in parts); y1 = max(b[3] for _o, b in parts)
+        z0 = min(b[4] for _o, b in parts); z1 = max(b[5] for _o, b in parts)
+        agl = max(o.get("agl", 0.0) for o, _b in parts) + y0
+        if max(x1 - x0, z1 - z0) <= SIGN_MAX_M and y1 - y0 <= SIGN_MAX_M and agl >= SIGN_MIN_AGL_M:
+            signs.append((lat, lon))
+    # one sign on each face of a gate: one gate
+    merged = []
+    for la, lo in signs:
+        for k, (a, b, n) in enumerate(merged):
+            if abs(la - a) * 111132.0 < 3.0 and abs(lo - b) * 111320.0 * math.cos(math.radians(la)) < 3.0:
+                merged[k] = ((a * n + la) / (n + 1), (b * n + lo) / (n + 1), n + 1)
+                break
+        else:
+            merged.append((la, lo, 1))
+    return [(a, b) for a, b, _n in merged], feet
+
+
+def _inside(p, poly):
+    x, y = p
+    c = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            c = not c
+    return c
+
+
+def fit(points, gate_wall, signs_xy, feet_xy, step=0.5):
+    """points [(x, y, wall)] of one open fence -> (list of fences, gates made). Gates at signs within GATE_SNAP_M,
+    and pieces inside a building footprint removed."""
+    pts = [list(p) for p in points]
+    gates = 0
+    if gate_wall is not None:
+        # signs a few metres apart mark one wide gate (KMFR: a sign each side of a double gate)
+        groups = []
+        for sx, sy in signs_xy:
+            for g in groups:
+                if any(math.dist((sx, sy), q) < GATE_W_M + 2.0 for q in g):
+                    g.append((sx, sy)); break
+            else:
+                groups.append([(sx, sy)])
+        for g in groups:
+            sx, sy = sum(q[0] for q in g) / len(g), sum(q[1] for q in g) / len(g)
+            span = max((math.dist(a, b) for a in g for b in g), default=0.0)
+            best = None
+            for i in range(len(pts) - 1):
+                ax, ay, _w = pts[i]; bx, by, _w2 = pts[i + 1]
+                dx, dy = bx - ax, by - ay
+                L2 = dx * dx + dy * dy
+                if L2 < 1e-6:
+                    continue
+                t = max(0.0, min(1.0, ((sx - ax) * dx + (sy - ay) * dy) / L2))
+                d = math.hypot(ax + t * dx - sx, ay + t * dy - sy)
+                if best is None or d < best[0]:
+                    best = (d, i, dx, dy, math.sqrt(L2))
+            if best is None or best[0] > GATE_SNAP_M:
+                continue
+            _d, i, dx, dy, L = best
+            ux, uy = dx / L, dy / L
+            half = max(GATE_W_M, span + 3.0) / 2
+            p1 = [sx - ux * half, sy - uy * half, gate_wall]
+            p2 = [sx + ux * half, sy + uy * half, pts[i][2]]
+            # fence corners inside the gate's span go: the gate is one straight piece
+            before = [q for q in pts[:i + 1] if math.dist(q[:2], (sx, sy)) > half + 0.5]
+            after = [q for q in pts[i + 1:] if math.dist(q[:2], (sx, sy)) > half + 0.5]
+            if before:
+                before[-1] = [before[-1][0], before[-1][1], pts[i][2]]
+            pts = before + [p1, p2] + after      # the fence bends through the sign: p1..p2 is the gate
+            gates += 1
+    # cut where the fence runs inside a building: walk each segment in `step` m, end a piece at the last point
+    # outside, start the next at the first point outside again
+    def inb(x, y):
+        return any(_inside((x, y), f) for f in feet_xy)
+    pieces, cur, last_out = [], [], None
+    for i in range(len(pts) - 1):
+        ax, ay, w = pts[i]; bx, by, _ = pts[i + 1]
+        n = max(1, int(math.hypot(bx - ax, by - ay) / step))
+        for k in range(n + (1 if i == len(pts) - 2 else 0)):
+            t = k / n
+            x, y = ax + (bx - ax) * t, ay + (by - ay) * t
+            if inb(x, y):
+                if cur:
+                    if last_out and cur[-1][:2] != last_out[:2]:
+                        cur.append(last_out)
+                    if len(cur) >= 2:
+                        pieces.append(cur)
+                    cur = []
+                last_out = None
+            else:
+                pt = [x, y, w]
+                if not cur or k == 0:
+                    cur.append(pt)
+                last_out = pt
+    if cur:
+        if last_out and cur[-1][:2] != last_out[:2]:
+            cur.append(last_out)
+        if len(cur) >= 2:
+            pieces.append(cur)
+    # drop slivers left between a building and a gate or a corner
+    pieces = [p for p in pieces if sum(math.dist(a[:2], b[:2]) for a, b in zip(p, p[1:])) >= 2.0]
+    return pieces, gates
 
 
 def dsftool():
@@ -59,8 +218,48 @@ def fence_polygons(text, box):
     return out
 
 
-def add(dsf_path, xplane_root, box, log=print):
-    """Copy the gateway's fences inside box into dsf_path (one converted tile). Returns the count added."""
+def _refit(fences, signs, feet):
+    """fences [(def, block lines)] -> (new list, gates made, fences cut)"""
+    if not signs and not feet:
+        return fences, 0, 0
+    lat0 = sum(b[0] for b in signs) / len(signs) if signs else feet[0][0][0]
+    lon0 = sum(b[1] for b in signs) / len(signs) if signs else feet[0][0][1]
+    m_lat, m_lon = 111132.0, 111320.0 * math.cos(math.radians(lat0))
+    xy = lambda la, lo: ((lo - lon0) * m_lon, (la - lat0) * m_lat)
+    signs_xy = [xy(*p) for p in signs]
+    feet_xy = [[xy(*p) for p in f] for f in feet]
+    out, gates, cut = [], 0, 0
+    for d, block in fences:
+        head = block[0].split()
+        if head[3] not in ("2", "3"):            # curved (bezier) fences: copied as they are
+            out.append((d, block)); continue
+        windings, cur = [], None
+        for line in block[1:]:
+            f = line.split()
+            if f[0] == "BEGIN_WINDING":
+                cur = []
+            elif f[0] == "POLYGON_POINT" and cur is not None:
+                x, y = xy(float(f[2]), float(f[1]))
+                cur.append((x, y, int(float(f[3])) if len(f) > 3 else 0))
+            elif f[0] == "END_WINDING" and cur is not None:
+                windings.append(cur); cur = None
+        if len(windings) != 1:
+            out.append((d, block)); continue
+        pieces, g = fit(windings[0], GATE_WALL.get(d), signs_xy, feet_xy)
+        gates += g
+        cut += len(pieces) != 1
+        for piece in pieces:
+            lines = [" ".join(["BEGIN_POLYGON", head[1], head[2], "3"]), "BEGIN_WINDING"]
+            for x, y, w in piece:
+                lines.append(f"POLYGON_POINT {lon0 + x / m_lon:.9f} {lat0 + y / m_lat:.9f} {w:.9f}")
+            lines += ["END_WINDING", "END_POLYGON"]
+            out.append((d, lines))
+    return out, gates, cut
+
+
+def add(dsf_path, xplane_root, box, log=print, signs=(), feet=()):
+    """Copy the gateway's fences inside box into dsf_path (one converted tile), with gates at signs and cut at
+    building footprints (features()). Returns the count added."""
     tool = dsftool()
     if tool is None or not xplane_root:
         return 0
@@ -75,6 +274,8 @@ def add(dsf_path, xplane_root, box, log=print):
         fences = fence_polygons(gtxt.read_text(errors="replace"), box)
         if not fences:
             return 0
+        n_gw = len(fences)
+        fences, gates, cut = _refit(fences, list(signs), list(feet))
         lines = mtxt.read_text(errors="replace").splitlines()
         defs = [l.split()[1] for l in lines if l.startswith("POLYGON_DEF ")]
         new_defs = []
@@ -96,8 +297,10 @@ def add(dsf_path, xplane_root, box, log=print):
         mtxt.write_text("\n".join(lines) + "\n")
         r = subprocess.run([tool, "--text2dsf", str(mtxt), str(out)], capture_output=True, text=True)
         if r.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
-            log(f"Gateway fences not added to {dsf_path.name} (DSFTool: {(r.stderr or r.stdout).strip()[:200]}).", "warning")
+            log(f"Gateway fences not added to {dsf_path.name} (DSFTool: {(r.stderr or r.stdout).strip()[-300:]}).", "warning")
             return 0
         shutil.copyfile(out, dsf_path)
-    log(f"{len(fences)} fence(s) from the X-Plane gateway airport added to {dsf_path.name}.", "info")
+    log(f"{n_gw} fence(s) from the X-Plane gateway airport added to {dsf_path.name}"
+        + (f" ({gates} gate(s) under the package's {len(signs)} gate sign(s)"
+           f"; {len(fences)} fence piece(s) after stopping at building walls)" if signs or feet else "") + ".", "info")
     return len(fences)

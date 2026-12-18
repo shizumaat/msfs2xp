@@ -1433,6 +1433,16 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
                 native_positions):
             truck_rows.append(f"1206 {new_a} {new_b} {direction}")
     edge_rows = _drop_route_islands(edge_rows, report)
+    # a node no taxi or vehicle edge uses any more (island dropped above): WED drops it on import, so leave it out
+    used_ids = set()
+    for r in edge_rows + truck_rows:
+        f = r.split()
+        if f[0] in ("1202", "1206"):
+            used_ids.update(f[1:3])
+    n_before = len(node_rows)
+    node_rows = [r for r in node_rows if r.split()[4] in used_ids]
+    if len(node_rows) < n_before:
+        report["unused taxi nodes left out"] = n_before - len(node_rows)
     rows.append(f"1200 {_text(airport_name)}".rstrip())
     rows += node_rows + edge_rows + truck_rows
     report["taxi network nodes"] = len(node_rows)

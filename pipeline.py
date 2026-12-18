@@ -3602,7 +3602,8 @@ def _run_pipeline(opts, hooks):
                                 or [(_lay.lat, _lay.lon)])
                         _box = (min(p[0] for p in _pts) - 0.01, max(p[0] for p in _pts) + 0.01,
                                 min(p[1] for p in _pts) - 0.013, max(p[1] for p in _pts) + 0.013)
-                        gateway_fences.add(dsf_dest, xplane_root, _box, hooks.log)
+                        _signs, _feet = gateway_fences.features(dsf_tiles, obj_dir)
+                        gateway_fences.add(dsf_dest, xplane_root, _box, hooks.log, signs=_signs, feet=_feet)
                 except Exception as e:
                     hooks.log(f"Gateway fences skipped ({e}).", "warning")
                 completed_tiles += 1
