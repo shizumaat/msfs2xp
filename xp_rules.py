@@ -1228,6 +1228,123 @@ def _piece_placements(pack):
     return out
 
 
+SEAT_MIN_M, SEAT_MAX_M, SEAT_FRONT_M, SEAT_MOUNT_M = 0.15, 1.2, 0.05, 6.0
+
+
+def _closest_on_tris(p, T):
+    """Closest point to p on each triangle of T (n,3,3), vectorised (Ericson, Real-Time Collision Detection 5.1.5)."""
+    a, b, c = T[:, 0], T[:, 1], T[:, 2]
+    ab, ac, ap = b - a, c - a, p - a
+    d1, d2 = (ab * ap).sum(1), (ac * ap).sum(1)
+    bp = p - b; d3, d4 = (ab * bp).sum(1), (ac * bp).sum(1)
+    cp = p - c; d5, d6 = (ab * cp).sum(1), (ac * cp).sum(1)
+    va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
+    den = va + vb + vc
+    den = np.where(np.abs(den) < 1e-12, 1e-12, den)
+    v, w = vb / den, vc / den
+    out = a + ab * v[:, None] + ac * w[:, None]                              # inside the face
+    with np.errstate(divide='ignore', invalid='ignore'):
+        m = (vc <= 0) & (d1 >= 0) & (d3 <= 0); t = d1 / (d1 - d3)           # edge ab
+        out = np.where(m[:, None], a + ab * np.nan_to_num(t)[:, None], out)
+        m2 = (vb <= 0) & (d2 >= 0) & (d6 <= 0); t = d2 / (d2 - d6)          # edge ac
+        out = np.where(m2[:, None], a + ac * np.nan_to_num(t)[:, None], out)
+        m3 = (va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0); t = (d4 - d3) / ((d4 - d3) + (d5 - d6))   # edge bc
+        out = np.where(m3[:, None], b + (c - b) * np.nan_to_num(t)[:, None], out)
+    out = np.where(((d1 <= 0) & (d2 <= 0))[:, None], a, out)                 # vertex regions
+    out = np.where(((d3 >= 0) & (d4 <= d3))[:, None], b, out)
+    out = np.where(((d6 >= 0) & (d5 <= d6))[:, None], c, out)
+    return out
+
+
+def _obj_tris(path):
+    V, I = [], []
+    try:
+        for l in path.read_text(errors='replace').split('\n'):
+            if l.startswith('VT '):
+                V.append([float(x) for x in l.split()[1:4]])
+            elif l.startswith('IDX10 ') or l.startswith('IDX '):
+                I.extend(int(x) for x in l.split()[1:])
+    except (OSError, ValueError):
+        return np.zeros((0, 3, 3))
+    if not V or len(I) < 3:
+        return np.zeros((0, 3, 3))
+    V = np.array(V); I = np.array(I[:len(I) // 3 * 3]).reshape(-1, 3)
+    return V[I[(I < len(V)).all(1)]]
+
+
+def _seat_lights_in_fixtures(pack, obj_dir):
+    """Move each mounted flood (SEAT_MOUNT_M+ up) of a placed model onto its own fixture's surface when it hangs
+    SEAT_MIN_M..SEAT_MAX_M off it. MSFS draws a node with a non-uniform scale differently from what the converter can
+    reproduce (Orbx ESSA's apron masts, scale 0.41/0.73/0.41: no single scale rule seats all their lamps), so the lamp
+    heads come out up to ~0.7 m from the lights the package placed at their lenses, and the glows hung beside the masts
+    (owner 2026-12-18). The surface the light is nearest is its fixture; the glow and spill sit SEAT_FRONT_M in front
+    of it."""
+    groups = {}
+    try:
+        with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
+            for row in csv.DictReader(f):
+                parts = []
+                for part in (row.get('final_parts') or '').split():
+                    stem, _, lift = part.partition('@')
+                    try:
+                        parts.append((stem, float(lift or 0)))
+                    except ValueError:
+                        parts.append((stem, 0.0))
+                lights = [(s, l) for s, l in parts if re.search(r'_lights(_L\d+)?$', s)]
+                mesh = [(s, l) for s, l in parts if not re.search(r'_lights(_L\d+)?$', s)]
+                for s, l in lights:
+                    if mesh and s not in groups:
+                        groups[s] = (l, mesh)
+    except OSError:
+        return 0
+    seated = 0
+    tri_cache = {}
+    for stem, (lift, mesh) in sorted(groups.items()):
+        p = obj_dir / f'{stem}.obj'
+        try:
+            L = p.read_text(errors='replace').split('\n')
+        except OSError:
+            continue
+        floods = [(i, l.split()) for i, l in enumerate(L) if l.startswith('LIGHT_PARAM spot_params_sp_pm')]
+        floods = [(i, w) for i, w in floods if len(w) >= 14 and float(w[3]) >= SEAT_MOUNT_M]
+        if not floods:
+            continue
+        T = []
+        for s, ml in mesh:
+            if s not in tri_cache:
+                tri_cache[s] = _obj_tris(obj_dir / f'{s}.obj')
+            if len(tri_cache[s]):
+                T.append(tri_cache[s] + np.array([0.0, ml - lift, 0.0]))
+        if not T:
+            continue
+        T = np.vstack(T)
+        moved = {}
+        for i, w in floods:
+            try:
+                q = np.array([float(w[2]), float(w[3]), float(w[4])]); d = np.array([float(w[10]), float(w[11]), float(w[12])])
+            except ValueError:
+                continue
+            near = T[np.abs(T.mean(1) - q).max(1) < SEAT_MAX_M + 30.0]
+            if not len(near):
+                continue
+            C = _closest_on_tris(q, near)
+            dist = np.linalg.norm(C - q, axis=1); k = int(dist.argmin())
+            if not (SEAT_MIN_M < dist[k] <= SEAT_MAX_M):
+                continue
+            n = d / (np.linalg.norm(d) + 1e-12)
+            new = C[k] + SEAT_FRONT_M * n
+            moved[tuple(w[2:5])] = [f'{new[0]:.5f}', f'{new[1]:.5f}', f'{new[2]:.5f}']
+            w[2:5] = moved[tuple(w[2:5])]; L[i] = ' '.join(w); seated += 1
+        if moved:
+            for i, l in enumerate(L):
+                if l.startswith('LIGHT_PARAM spot_params_bb_pm'):
+                    w = l.split()
+                    if tuple(w[2:5]) in moved:
+                        w[2:5] = moved[tuple(w[2:5])]; L[i] = ' '.join(w)
+            p.write_text('\n'.join(L))
+    return seated
+
+
 BARE_LAMP_MIN_M = 3.0
 
 
@@ -1532,6 +1649,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
     merged = _merge_floods(obj_dir)
     aimed = _aim_at_stands(Path(pack), obj_dir)
     bare = _hide_bare_lamps(Path(pack), obj_dir)
+    seated = _seat_lights_in_fixtures(Path(pack), obj_dir)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
@@ -1541,7 +1659,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         f'{GLOW_LUMINANCE} nits ({int(GLOW_FILL * 100)} % fill where the pack marks fixtures); {fixtures} interior fixture '
         f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses, {masts} at unlit lamp masts, {doubled} of these '
         f'dropped beside the pack\'s own lights, {merged} flood(s) merged into a neighbour within {FLOOD_MERGE_M:g} m, '
-        f'{aimed} aimed at the stand nearest them, {bare} mast-less lamp model(s) dropped; '
+        f'{aimed} aimed at the stand nearest them, {bare} mast-less lamp model(s) dropped, {seated} flood(s) moved onto their fixture; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 
