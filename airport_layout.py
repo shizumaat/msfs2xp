@@ -779,7 +779,7 @@ def _parse_jetway_2020(rec, near):
     """MSFS 2020 jetway (0x00DE in a 0x0056 airport record, FSimStudios CYYC: 96/104 bytes): gate name/number at 6,
     then at 18 an embedded SimObject placement (id 0x0019, u16 size): lon/lat dwords at +4/+8, heading u16 at +22,
     and at its end scale f32, title length u32, title, zero padding."""
-    if len(rec) < 18 + 0x24 or _u16(rec, 18) != 0x0019:
+    if len(rec) < 18 + 0x24 or _u16(rec, 18) not in (0x0019, 0x001D):   # 0x1D: MSFS 2024 KMFR, 92 bytes
         return None
     size = _u16(rec, 20)
     end = 18 + size
@@ -790,6 +790,14 @@ def _parse_jetway_2020(rec, near):
     if near is not None and not near.accepts(lat, lon):
         return None
     hdg = _u16(rec, 18 + 22) * 360.0 / 65536.0
+    if _u16(rec, 18) == 0x001D:
+        # MSFS 2024 (KMFR, 92 bytes): scale f32 at 18 + 44, u32 title length at 18 + 48, the title at 18 + 54, past the
+        # embedded record's own size to the end of the jetway record
+        n = _u32(rec, 18 + 48)
+        title = rec[18 + 54:18 + 54 + n].rstrip(b"\0")
+        if 0 < n <= len(rec) - 18 - 54 and title and all(32 <= c < 127 for c in title):
+            return (lat, lon, hdg, title.decode("ascii"))
+        return None
     for at in range(18 + 0x24, end - 4):           # title length u32, then the title; only zero padding after it
         n = _u32(rec, at)
         if 0 < n <= end - at - 4 and not rec[at + 4 + n:end].strip(b"\0"):

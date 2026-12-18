@@ -147,6 +147,9 @@ def build_title_stem_index(converted_stems_map):
 SKIP_SUBSTITUTION = "__SKIP__"  # sentinel: user explicitly chose to place nothing for this object
 
 
+REPLACEMENT_MIN_HEIGHT = {}
+
+
 def load_object_replacements(*dirs):
     """Load the user's saved "this missing object -> that X-Plane library
     path" picks (written by pick_replacements.py, see message from the
@@ -170,11 +173,13 @@ def load_object_replacements(*dirs):
         if not isinstance(entries, dict):
             continue
         for k, v in entries.items():
+            key = str(k).strip().strip("{}").lower()
             if isinstance(v, dict):
+                if key and v.get("min_height_m") is not None:   # fork: only placed this high (rooftop items)
+                    REPLACEMENT_MIN_HEIGHT[key] = float(v["min_height_m"])
                 v = v.get("library_path") or v.get("lib") or ""
             if not isinstance(v, str):
                 continue
-            key = str(k).strip().strip("{}").lower()
             if not key:
                 continue
             v = v.strip()
@@ -2886,6 +2891,9 @@ def _run_pipeline(opts, hooks):
                     # user deliberately chose to place nothing for this
                     # object -- count it as resolved, don't re-list it
                     matched_count += 1
+                elif lib_path and (abs(float(p.get("height_offset", 0.0) or 0.0))
+                                   < REPLACEMENT_MIN_HEIGHT.get(str(p.get("guid") or "").strip("{}").lower(), -1.0)):
+                    matched_count += 1   # fork: a rooftop item (KMFR: on the ground) -- its X-Plane stand-in would float
                 elif lib_path:
                     matched_count += 1
                     library_substitution_count += 1
@@ -3572,6 +3580,21 @@ def _run_pipeline(opts, hooks):
                 except Exception as e:
                     hooks.log(f"Failed to compile DSF tile {file_name}: {e}", "error")
                     
+                # fork: the gateway airport's fences, when it is this airport (MSFS fences are unnamed stock objects)
+                try:
+                    if (matched_apt_block and native_airport_layout is not None and dsf_dest.is_file()
+                            and apt_native._stock_runways_match(native_airport_layout, matched_apt_block)):
+                        import gateway_fences
+                        _lay = native_airport_layout
+                        _pts = ([(la, lo) for la, lo in (airport_boundary_points or [])]
+                                + [(n.lat, n.lon) for n in (_lay.parkings or [])]
+                                + [pos for rw in _lay.runways for pos in apt_native.runway_ends(rw)]
+                                or [(_lay.lat, _lay.lon)])
+                        _box = (min(p[0] for p in _pts) - 0.01, max(p[0] for p in _pts) + 0.01,
+                                min(p[1] for p in _pts) - 0.013, max(p[1] for p in _pts) + 0.013)
+                        gateway_fences.add(dsf_dest, xplane_root, _box, hooks.log)
+                except Exception as e:
+                    hooks.log(f"Gateway fences skipped ({e}).", "warning")
                 completed_tiles += 1
                 hooks.progress("step4", completed_tiles, total_tiles)
                 hooks.progress("overall", 75 + (25 * (completed_tiles / total_tiles)), 100)
@@ -3635,6 +3658,15 @@ def _run_pipeline(opts, hooks):
                     getattr(a, "material", "") for a in (native_airport_layout.aprons or []))),
                 flatten=opts.flatten_airport, boundary_points=airport_boundary_points,
                 apron_surface=apron_surface, traced_pavement=traced_pavement)
+            if opts.usable_jetways and opts.xp_version != "xp11" and getattr(native_airport_layout, "jetways", None):
+                try:
+                    import simobject_jetways
+                    _jrows, _jused = simobject_jetways.stock_rows(native_airport_layout.jetways, pkg)
+                    if _jrows:
+                        rows += _jrows
+                        apt_report["X-Plane jetways for stock MSFS jetways"] = len(_jrows)
+                except Exception as e:
+                    hooks.log(f"Stock jetways skipped ({e}).", "warning")
             if jetway_instances:
                 _stands = [sp for sp in native_airport_layout.parkings if apt_native.is_aircraft_stand(sp.kind)]
                 rows += jetway_rig.rows_for(jetway_instances, stands=_stands, xplane_look=opts.xplane_jetways)

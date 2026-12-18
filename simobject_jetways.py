@@ -6,6 +6,8 @@ through jetway_rig, the same way rigged modelLib jetways are converted. Added in
 import configparser, re
 from pathlib import Path
 
+import math
+
 import jetway_rig
 
 
@@ -94,3 +96,32 @@ def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None
     if missing:
         log('Airport-record jetways not converted: ' + ', '.join(sorted(missing)), 'warning')
     return placed
+
+
+# A stock MSFS jetway SimObject (e.g. "KJFK_Jetway_03", KMFR 2024) lives in the sim's own library, not in the package,
+# so it can not be converted. Its placement is then turned into one of X-Plane 12's own jetways (apt.dat 1500, no 1501
+# row). Offsets measured at KMFR gates 4 and 5 against imagery: the rotunda stands about STOCK_FWD m ahead of and
+# STOCK_RIGHT m to the right of the placement point along its heading, and the tunnel parks pointing back past it.
+STOCK_FWD, STOCK_RIGHT, STOCK_TUNNEL_OFFSET, STOCK_LENGTH = 5.0, 16.0, -107.0, 17.0
+
+
+def stock_rows(jetways, pkg, have=()):
+    """apt.dat 1500 rows for jetways whose SimObject title is not in the package (and not in have, the titles that
+    were converted). Returns (rows, titles used)."""
+    idx = index(pkg)
+    rows, used = [], set()
+    for lat, lon, hdg, title in jetways:
+        key = title.lower()
+        if key in idx or key in have or "jetway" not in key:
+            continue
+        h = math.radians(hdg)
+        de = STOCK_FWD * math.sin(h) + STOCK_RIGHT * math.cos(h)
+        dn = STOCK_FWD * math.cos(h) - STOCK_RIGHT * math.sin(h)
+        m_lat = 111132.0
+        m_lon = 111320.0 * math.cos(math.radians(lat))
+        r_lat, r_lon = lat + dn / m_lat, lon + de / m_lon
+        tunnel = (hdg + STOCK_TUNNEL_OFFSET) % 360.0
+        size, length = jetway_rig.valid_size(0, STOCK_LENGTH)
+        rows.append(f"1500 {r_lat:.8f} {r_lon:.8f} {tunnel:.1f} 0 {size} {tunnel:.1f} {length:.2f} {tunnel:.1f}")
+        used.add(title)
+    return rows, used
