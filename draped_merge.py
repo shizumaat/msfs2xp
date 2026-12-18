@@ -165,7 +165,8 @@ _OPAQUE_BASE_MIN_M2 = 2000.0
 _OPAQUE_BASE_MIN_FRAC = 0.25
 
 
-def _draped_group_for_texture(texture, names=None, alpha_mode=None, area=None, drawn_opaque=False, opaque_frac=None):
+def _draped_group_for_texture(texture, names=None, alpha_mode=None, area=None, drawn_opaque=False, opaque_frac=None,
+                              draw_order=0):
     """Which of the five ordered draped draw bands a same-texture layer
     belongs in, by keyword match on its texture file name -- see the
     _DRAPED_GROUP_* comment. Order of the checks matters: a solid
@@ -177,6 +178,11 @@ def _draped_group_for_texture(texture, names=None, alpha_mode=None, area=None, d
     'YellowMarkings' / 'RedMarkings' on cyxy_gp_white): a layer whose
     model is named as markings stays a marking, or it was sent under the
     asphalt and every taxi line at the airport disappeared."""
+    # The package's own order wins over any name: MSFS draws a material with a drawOrderOffset after every ground layer
+    # without one (opaque first, then blended, then by rising offset). Jetstream LSGG sets it only on its decals: painted
+    # legends 10, damage/fuel/sewer patches 12, taxi sign bases 5, building shadows 1-2; its pavement and lines have none.
+    if (draw_order or 0) > 0:
+        return _DRAPED_GROUP_SIGNS
     name = Path(texture).name.lower()
     if any(k in name for k in _GROUND_FILL_KEYWORDS):
         if _is_marking_model(names):
@@ -208,7 +214,7 @@ def _draped_group(ir, names, area=None):
             area = _mesh_surface_area(ir.positions, ir.indices)
     authored = getattr(ir, "authored_alpha_mode", None)   # older IRs (cache) lack it: their routing is left as it was
     return _draped_group_for_texture(ir.texture, names, authored, area, ir.alpha_mode != "BLEND",
-                                     getattr(ir, "texture_opaque_frac", None))
+                                     getattr(ir, "texture_opaque_frac", None), getattr(ir, "draw_order", 0) or 0)
 
 
 # One MSFS ground-poly material is exported as dozens of near-identical
@@ -300,7 +306,7 @@ def _marking_colour_role(texture):
     return _MARKING_ROLE_OTHER
 
 
-def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=()):
+def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=(), draw_order_by_stem=None):
     """Assign every draped stem in ONE draw band an ATTR_layer_group_draped
     offset. Stems collapse into ranking families (_family_key) FIRST -- so
     the ~50 per-placement bakes of one dirt decal, or the retint copies of
@@ -318,7 +324,10 @@ def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=()):
     them is an overlay, so it goes above every opaque family whatever its
     area: Tailwind CYXY's alpha-edged 'AsphaltEdges' strips cover more
     ground than the opaque asphalt they soften, and ranked by area alone
-    they went under it -- the asphalt's raw saw-toothed border showed."""
+    they went under it -- the asphalt's raw saw-toothed border showed.
+
+    draw_order_by_stem: the package's own MSFS drawOrderOffset per stem. It orders first, lowest underneath, before
+    cut-out and area."""
     if not band_area_by_stem:
         return {}
     fam_area = {}
@@ -329,8 +338,10 @@ def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=()):
         fam_members.setdefault(fam, []).append(stem)
     cutout = set(cutout_stems)
     fam_cutout = {f: all(m in cutout for m in ms) for f, ms in fam_members.items()}
+    dob = draw_order_by_stem or {}
+    fam_order = {f: max(dob.get(m, 0) for m in ms) for f, ms in fam_members.items()}
     out = {}
-    for slot_i, fam in enumerate(sorted(fam_area, key=lambda f: (fam_cutout[f], -fam_area[f]))):
+    for slot_i, fam in enumerate(sorted(fam_area, key=lambda f: (fam_order[f], fam_cutout[f], -fam_area[f]))):
         offset = max(-5, min(5, -5 + slot_i))
         for stem in fam_members[fam]:
             out[stem] = offset
@@ -1292,13 +1303,15 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
         else:
             merged_alpha_mode = "OPAQUE"
         _authored = {getattr(ir, "authored_alpha_mode", None) for _, ir in members}
+        merged_draw_order = max((getattr(ir, "draw_order", 0) or 0) for _, ir in members)
         merged_group = _draped_group_for_texture(
             texture, [ir.name for _, ir in members] + [e.get("name", "") for e, _ in members],
             "BLEND" if "BLEND" in _authored or None in _authored else ("MASK" if "MASK" in _authored else "OPAQUE"),
             sum((ir.footprint_area_m2 if ir.footprint_area_m2 is not None
                  else (_mesh_surface_area(ir.positions, ir.indices) if len(ir.positions) else 0.0)) for _, ir in members),
             merged_alpha_mode != "BLEND",
-            min((f for f in (getattr(ir, "texture_opaque_frac", None) for _, ir in members) if f is not None), default=None))
+            min((f for f in (getattr(ir, "texture_opaque_frac", None) for _, ir in members) if f is not None), default=None),
+            merged_draw_order)
 
         # No vertex-to-vertex position weld for painted markings (not
         # needed -- _component_size_split reads the source objects' own
@@ -1351,7 +1364,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                 "footprint_area": _mesh_surface_area(P, I) or None, "dup_tri_count": dup,
                 "alpha_mode": merged_alpha_mode, "double_sided": merged_double_sided,
                 "alpha_cutoff": merged_alpha_cutoff, "group": merged_group,
-                "markings_layer": markings_layer,
+                "markings_layer": markings_layer, "draw_order": merged_draw_order,
             })
 
         is_bed = (merged_group == _DRAPED_GROUP_LINES
@@ -1421,6 +1434,8 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
     family_by_stem = {m["stem"]: _family_key(m["texture"]) for m in pending_merges}
     family_by_stem.update(single_families)
 
+    draw_order_by_stem = {m["stem"]: m.get("draw_order", 0) or 0 for m in pending_merges}
+    draw_order_by_stem.update({f"_single_{i}": getattr(ir, "draw_order", 0) or 0 for i, (_e, ir) in enumerate(singles)})
     cutout_stems = {m["stem"] for m in pending_merges if m.get("alpha_mode") in ("MASK", "BLEND")}
     cutout_stems |= {f"_single_{i}" for i, (_e, ir) in enumerate(singles) if ir.alpha_mode in ("MASK", "BLEND")}
 
@@ -1486,7 +1501,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                  f"routed to the '{band}' draw band -- more than its 11 (-5..+5) offset slots, so the "
                  f"lowest-priority ones clamp onto the +5 slot together. Still far better than the whole "
                  f"tile's layers fighting for one band.", "warning")
-        offsets_by_stem.update(_rank_band_by_family(band_areas, family_by_stem, cutout_stems))
+        offsets_by_stem.update(_rank_band_by_family(band_areas, family_by_stem, cutout_stems, draw_order_by_stem))
 
     def _to_tile_frame(ir, lat, lon, hdg):
         pos = np.empty((len(ir.positions), 3), dtype=np.float64)

@@ -40,6 +40,16 @@ class TestOpaqueGroundBand(unittest.TestCase):
         ir = _ir("../textures/runway.dds", "MASK", 1e6); ir.texture_opaque_frac = 0.08
         self.assertEqual(D._draped_group(ir, ["esms-twthreshold"]), D._DRAPED_GROUP_LINES)
 
+    def test_package_draw_order_beats_names(self):
+        ir = _ir("../textures/jsd_lsgg_decals_markings.png", "BLEND", 20.0); ir.draw_order = 10
+        self.assertEqual(D._draped_group(ir, ["jsd_lsgg_decal_30kmh"]), D._DRAPED_GROUP_SIGNS)
+        ir = _ir("../textures/concrete_tiles.png", "BLEND", 5e4); ir.draw_order = 1
+        self.assertEqual(D._draped_group(ir, ["shadow"]), D._DRAPED_GROUP_SIGNS)
+
+    def test_draw_order_ranks_first_in_band(self):
+        out = D._rank_band_by_family({"a": 10.0, "b": 1e5, "c": 50.0}, {}, (), {"a": 12, "b": 0, "c": 10})
+        self.assertLess(out["b"], out["c"]); self.assertLess(out["c"], out["a"])
+
     def test_older_ir_without_authored_mode_is_unchanged(self):
         ir = _ir("../textures/lsgg_gp_30cm_1.dds", None, 1e6)
         self.assertEqual(D._draped_group(ir, ["LSGG_GP_30cm_1"]), D._DRAPED_GROUP_LINES)

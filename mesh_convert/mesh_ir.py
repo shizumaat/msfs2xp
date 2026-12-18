@@ -78,6 +78,8 @@ class MeshIR:
     authored_alpha_mode: str | None = None
     # share of the texture's texels at least half opaque (draped OPAQUE/MASK layers only; None otherwise)
     texture_opaque_frac: float | None = None
+    # the source material's MSFS drawOrderOffset (ASOBO_material_draw_order); 0 when it sets none
+    draw_order: int = 0
     alpha_cutoff: float = 0.5
     lights: list = field(default_factory=list)  # list[LightEntry] -- only for the "_lights" pseudo-sub-object
     # The night and normal-map textures the .obj was written with. Without
