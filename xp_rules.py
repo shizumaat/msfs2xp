@@ -44,36 +44,57 @@ INNER_N_RGBA, INNER_N_F0, INNER_N_GLOSS = (22, 24, 27, 166), 0.5, 0.97
 # nothing modelled behind them (FSimStudios CYYC's Marriott is a shell: see-through by day, an empty cage at night) are opaque
 # mirror glass by day and, at night, each pane shows one generic hotel/office room from the tiles: dark, curtains drawn, half
 # open, lit (owner 2026-12-18: "a generic hotel lit texture ... some windows with closed curtains and others open randomly").
-GLASS_W, GLASS_H, ROOM_TILE = 512, 64, 64
+GLASS_W, GLASS_H, ROOM_TILE = 1024, 64, 64
 DAY_UV, INNER_UV = (16 / GLASS_W, 0.5), (48 / GLASS_W, 0.5)
-ROOM_TILES = 7
-ROOM_PICK = [0, 0, 0, 1, 2, 2, 3, 3, 4, 4, 5, 6]       # dark rooms most common, then drawn curtains
+# room tiles: 0 dark, 1 dark + screen, 2/3 curtains drawn, 4 half open, 5 open lit, 6 curtains dim, 7 office floor (cool,
+# even), 8 stairwell (cool, bright), 9 work light (hangar, warehouse), 10 lobby (warm, bright)
+ROOM_TILES = 11
+DARK, OFFICE, STAIR, WORK, LOBBY = 0, 7, 8, 9, 10
+ROOM_PICK = {'hotel': [0, 0, 0, 1, 2, 2, 3, 3, 4, 4, 5, 6],     # dark rooms most common, then drawn curtains
+             'office': [0, 0, 0, 1, 7, 7, 7, 7, 7, 7],
+             'work': [0, 0, 0, 0, 0, 9, 9]}
+# late night (sim local time 00:30-05:30) a share of the lit rooms go dark: hotels half, offices most
+LATE_OFF = (1800, 19800, 'sim/time/local_time_sec')
+LATE_OFF_SHARE = {'hotel': 0.5, 'office': 0.8, 'work': 0.0}
+KIND_RES = [('work', re.compile(r'hangar|warehouse|cargo|freight|maint|depot|garage|shed|fbo', re.I)),
+            ('office', re.compile(r'office|admin|headquart|\bhq\b|tower', re.I))]
 GLASS_LIT, GLASS_LUMINANCE = 'xpab_day_glass_lit.png', 1000
 # shell panes are opaque mirror glass by day too (owner 2026-12-18, CYYC Marriott: "there's no interior, so we can't have any
 # transparency"): blue-grey, fully opaque, the day pane's F0 and gloss
 SHELL_RGBA = (62, 72, 82, 255)
 SHELL_CELL_M, SHELL_MIN_PANES, SHELL_MAX_FURNISHED = 20.0, 12, 0.1
+ROOM_MIN_STOREYS, ROOM_ROW_GAP_M, ROOM_GRID_CV = 3, 1.5, 0.35
 
 
 def _room_tile(k):
-    """LIT of room tile k (64 x 64, RGB 0-255 at GLASS_LUMINANCE): 0 dark, 1 dark with a faint screen, 2/3 curtains drawn (warm,
-    beige), 4 curtains half open, 5 open and lit, 6 curtains drawn, dim."""
+    """LIT of room tile k (64 x 64, RGB 0-255 at GLASS_LUMINANCE); see ROOM_TILES."""
     S = ROOM_TILE; y, x = np.mgrid[0:S, 0:S] / (S - 1)
     warm, beige, room = np.array([255, 190, 120]), np.array([255, 222, 180]), np.array([255, 214, 160])
+    cool = np.array([225, 238, 255])
     folds = 0.8 + 0.2 * np.cos(x * np.pi * 14) ** 2                      # curtain folds
     ceiling = 1.0 - 0.45 * y                                              # a room lit from its ceiling: brighter at the top
-    if k == 0: a = np.zeros((S, S, 3))
-    elif k == 1:
-        a = np.zeros((S, S, 3)); a[int(S * .55):int(S * .75), int(S * .3):int(S * .55)] = (40, 60, 110)
+    a = np.zeros((S, S, 3))
+    if k == 1: a[int(S * .55):int(S * .75), int(S * .3):int(S * .55)] = (40, 60, 110)
     elif k == 2: a = warm * (0.11 * folds)[..., None]
     elif k == 3: a = beige * (0.13 * folds)[..., None]
     elif k == 4:
         a = warm * (0.10 * folds)[..., None]
         gap = (x > .35) & (x < .65); a[gap] = (room * (0.20 * ceiling)[..., None])[gap]
     elif k == 5: a = room * (0.22 * ceiling)[..., None]
-    else: a = warm * (0.06 * folds)[..., None]
+    elif k == 6: a = warm * (0.06 * folds)[..., None]
+    elif k == 7:                                                          # office: even cool light, ceiling panels
+        a = cool * (0.16 * (1.0 - 0.25 * y))[..., None]
+        a[(y < .08) & ((x * 4) % 1 < .6)] = cool * 0.30
+    elif k == 8: a = cool * (0.24 * (1.0 - 0.2 * y))[..., None]           # stairwell
+    elif k == 9: a = np.array([255, 205, 150]) * (0.12 * (1.0 - 0.5 * y))[..., None]   # work light
+    elif k == 10: a = room * (0.30 * (1.0 - 0.3 * y))[..., None]          # lobby
     a[:2] = a[-2:] = 0; a[:, :2] = a[:, -2:] = 0                         # a dark frame keeps rooms apart
     return np.clip(a, 0, 255).astype(np.uint8)
+
+
+def _building_kind(name):
+    """'work' (hangar, warehouse), 'office' or 'hotel' (the default for a storeyed shell) from the object's name."""
+    return next((k for k, r in KIND_RES if r.search(name)), 'hotel')
 
 
 def _write_glass_textures(tex_dir):
@@ -87,10 +108,14 @@ def _write_glass_textures(tex_dir):
     Image.fromarray(lit, 'RGB').save(tex_dir / GLASS_LIT)
 
 
-def _shell_panes(V, tris):
+def _shell_panes(V, tris, kind='hotel'):
     """Vertices and indices for shell panes: tris (vertex index triples) grouped into panes (triangles sharing a corner), each
     pane flat-shaded with its mean normal (MSFS's twisted quads showed as light and dark triangles in one frame) and mapped
-    whole onto one room tile, chosen by a hash of its position. Appends to V; returns indices."""
+    whole onto one room tile. Panes are grouped into facades (same facing, same plane within 2 m) and the facade into rows
+    and columns. Owner 2026-12-18 rules: rooms only on a facade of ROOM_MIN_STOREYS+ rows whose window heights and row
+    spacing are regular (else dark; 'work' buildings light a few work lights instead); the bottom row is a lit lobby; the top
+    row of 4+ is plant, dark; a column of narrow panes on 3+ rows is a lit stairwell; LATE_OFF_SHARE of the lit rooms go dark
+    late at night. Appends to V; returns (always, until_late, after_late) index lists."""
     parent = {}
     def find(a):
         while parent.setdefault(a, a) != a:
@@ -104,27 +129,77 @@ def _shell_panes(V, tris):
     panes = {}
     for t in tris:
         panes.setdefault(find(keyv(t[0])), []).append(t)
-    out = []
+    recs = []
     for grp in panes.values():
         idx = [i for t in grp for i in t]
         P = np.array([V[i][:3] for i in idx]); N = np.array([V[i][3:6] for i in idx]).mean(0)
         N = N / (np.linalg.norm(N) or 1)
         h = np.array([-N[2], 0.0, N[0]]); h = h / (np.linalg.norm(h) or 1)
-        s, yv = P @ h, P[:, 1]
+        recs.append(dict(idx=idx, P=P, N=N, h=h, c=P.mean(0), s=P @ h))
+    fac = {}
+    for n, r in enumerate(recs):
+        N = r['N']
+        az = int(round(np.degrees(np.arctan2(N[2], N[0])) / 15.0)) % 24 if abs(N[1]) < 0.7 else 99
+        fac.setdefault((az, int(round(float(r['c'] @ N) / 2.0))), []).append(n)
+    tile = {}
+    for members in fac.values():
+        hf = recs[members[0]]['h']
+        for n in members:
+            r = recs[n]; sp = r['P'] @ hf
+            r['sc'], r['w'], r['yc'], r['ht'] = (sp.min() + sp.max()) / 2, np.ptp(sp), r['c'][1], np.ptp(r['P'][:, 1])
+        order = sorted(members, key=lambda n: recs[n]['yc'])
+        rows = [[order[0]]]
+        for n in order[1:]:
+            (rows[-1] if recs[n]['yc'] - recs[rows[-1][-1]]['yc'] < ROOM_ROW_GAP_M else rows.append([]) or rows[-1]).append(n)
+        hts = np.array([recs[n]['ht'] for n in members]); ys = np.array([np.mean([recs[n]['yc'] for n in r]) for r in rows])
+        gaps = np.diff(ys)
+        grid = len(rows) >= ROOM_MIN_STOREYS and hts.std() / (hts.mean() or 1) <= ROOM_GRID_CV and \
+            gaps.std() / (gaps.mean() or 1) <= ROOM_GRID_CV
+        for n in members:
+            c = recs[n]['c']
+            hh = (int(np.floor(c[0] / 1.5)) * 73856093) ^ (int(np.floor(c[1] / 1.5)) * 19349663) ^ \
+                (int(np.floor(c[2] / 1.5)) * 83492791)
+            hh &= 0x7fffffff
+            recs[n]['hash'] = hh
+            if kind == 'work' or grid:
+                pick = ROOM_PICK['work' if kind == 'work' else kind]
+                tile[n] = pick[hh % len(pick)]
+            else:
+                tile[n] = DARK
+        if not grid or kind == 'work': continue
+        for n in rows[0]: tile[n] = LOBBY
+        if len(rows) >= 4:
+            for n in rows[-1]: tile[n] = DARK
+        wmed = np.median([recs[n]['w'] for n in members])
+        cols = {}
+        for n in members:
+            if recs[n]['w'] < 0.6 * wmed:
+                cols.setdefault(int(round(recs[n]['sc'] / 1.0)), set()).add(next(k for k, r in enumerate(rows) if n in r))
+        for n in members:
+            r = recs[n]
+            if r['w'] < 0.6 * wmed and len(cols.get(int(round(r['sc'] / 1.0)), ())) >= 3 and tile[n] != LOBBY:
+                tile[n] = STAIR
+    always, early, late = [], [], []
+    def emit(r, k, dest):
+        P, N, h, idx = r['P'], r['N'], r['h'], r['idx']
+        s, yv = r['s'], P[:, 1]
         s0, s1, y0, y1 = s.min(), s.max(), yv.min(), yv.max()
-        c = P.mean(0)
-        hh = (int(np.floor(c[0] / 1.5)) * 73856093) ^ (int(np.floor(c[1] / 1.5)) * 19349663) ^ (int(np.floor(c[2] / 1.5)) * 83492791)
-        k = ROOM_PICK[hh % len(ROOM_PICK)]
-        for i in idx:
-            p = np.array(V[i][:3])
-            u = ((p @ h) - s0) / ((s1 - s0) or 1); w = (p[1] - y0) / ((y1 - y0) or 1)
+        for j, i in enumerate(idx):
+            u = (s[j] - s0) / ((s1 - s0) or 1); w = (yv[j] - y0) / ((y1 - y0) or 1)
             U = (64 + ROOM_TILE * k + 2 + u * (ROOM_TILE - 4)) / GLASS_W
             Vv = 1 - (2 + (1 - w) * (GLASS_H - 4)) / GLASS_H
-            out.append(len(V)); V.append(V[i][:3] + list(N) + [U, Vv])
-    return out
+            dest.append(len(V)); V.append(V[i][:3] + list(N) + [U, Vv])
+    share = LATE_OFF_SHARE.get(kind, 0.0)
+    for n, r in enumerate(recs):
+        k = tile[n]
+        if k in (2, 3, 4, 5, OFFICE, WORK) and ((r['hash'] >> 8) % 100) < share * 100:
+            emit(r, k, early); emit(r, DARK if k != 4 else 6, late)
+        else:
+            emit(r, k, always)
+    return always, early, late
 
 
-def _inner_panes(lines, centre=None, cover=None, furnished=None):
+def _inner_panes(lines, centre=None, cover=None, furnished=None, kind='hotel'):
     """Glass object lines (after _glass_obj): every pane gets one copy facing into the building (toward centre, the model's plan
     centre (x, z); skylights face down), drawn culled at night only. cover(V, tri, (nx, nz)): True if the pane's normal side is
     the building's inside, False if the other side is, None if it can't tell (then the plan centre decides). MSFS glass is often modelled twice, back to back: such twins
@@ -201,8 +276,13 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None):
         if keep: out.append(f'TRIS {a} {len(keep)}')
         out.append('ANIM_end')
         if solid_t:
-            solid = _shell_panes(V, solid_t)
+            solid, early, late = _shell_panes(V, solid_t, kind)
             out.append(f'TRIS {len(NI)} {len(solid)}'); NI += solid
+            t0, t1, tdref = LATE_OFF
+            if early:
+                out += ['ANIM_begin', f'ANIM_hide {t0} {t1} {tdref}', f'TRIS {len(NI)} {len(early)}', 'ANIM_end']; NI += early
+                out += ['ANIM_begin', f'ANIM_hide 0 {t0} {tdref}', f'ANIM_hide {t1} 86400 {tdref}',
+                        f'TRIS {len(NI)} {len(late)}', 'ANIM_end']; NI += late
         b = len(NI); NI += inner; n += len(inner) // 3
         out += (['ATTR_cull'] if no_cull else []) + ['ANIM_begin', f'ANIM_hide {DUSK} 90 {DREF}', f'TRIS {b} {len(inner)}']
         out += ['ANIM_end'] + (['ATTR_no_cull'] if no_cull else []); skip_end = True
@@ -841,7 +921,8 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             continue
         if _is_glass(p, L):
             L, n = _glass_obj(L)
-            L, k = _inner_panes(L, _model_centre(p), _model_cover(p, glass_files), _model_furnished(p, glass_files))
+            L, k = _inner_panes(L, _model_centre(p), _model_cover(p, glass_files), _model_furnished(p, glass_files),
+                                 _building_kind(p.name))
             glass += 1; inner += k
         L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules')
         p.write_text('\n'.join(L) + '\n')
