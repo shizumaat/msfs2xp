@@ -137,7 +137,7 @@ def apron_surface_fn(aprons, mats):
 def _texture_png(mat, tex_dir, done):
     """the material's texture as a PNG in tex_dir. MSFS 2024 material libraries ship their textures as KTX2 (BC7 etc.), which
     Pillow cannot open: those go through the pipeline's own KTX2 decoder (the one the models' textures use). Raises when the
-    texture cannot be decoded (the caller then draws that decal as a flat tint)."""
+    texture cannot be decoded (the caller then draws that decal in X-Plane's painted-area colour)."""
     src = str(mat['texture'])
     name = 'msfsmat_' + re.sub(r'[^A-Za-z0-9_]+', '_', mat['name']).strip('_').lower() + '.png'
     if name not in done:
@@ -156,13 +156,26 @@ def _texture_png(mat, tex_dir, done):
     return name
 
 
-def _solid_png(rgba, tex_dir, done):
-    name = 'msfsmat_tint_%02x%02x%02x%02x.png' % rgba
-    if name not in done:
-        from PIL import Image
-        Image.new('RGBA', (8, 8), rgba).save(Path(tex_dir) / name)
-        done.add(name)
-    return name
+# X-Plane's own painted-area polygons (lib/airport/markings/colored_area_*.pol, Noah 2026-12-18) for a painted tint the
+# package gives no texture of its own: the hue picks the colour. MSFS multiplies the tint over its warm asphalt albedo,
+# which pulls a cyan tint green (KMFR's islands: tint hue 186, green-painted in imagery), so green runs to 195.
+COLORED_AREA = 'lib/airport/markings/colored_area_%s.pol'
+
+
+def colored_area(r, g, b):
+    """The colored_area colour for a tint (0-255 RGB)."""
+    import colorsys
+    h, l, sat = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+    if sat < 0.15 or max(r, g, b) - min(r, g, b) < PAINT_MIN_SAT:
+        return 'white' if l > 0.5 else 'black'
+    h *= 360.0
+    if h < 20 or h >= 330:
+        return 'red'
+    if h < 70:
+        return 'yellow'
+    if h < 195:
+        return 'green'
+    return 'blue'
 
 
 def decal_polygons(aprons, mats, tex_dir, polygons_dir, log=print):
@@ -180,12 +193,14 @@ def decal_polygons(aprons, mats, tex_dir, polygons_dir, log=print):
                 tex = _texture_png(m, tex_dir, done)
                 rep = poly.tiling_m if poly.tiling_m > 0.01 else 25.0
             except (OSError, ValueError) as e:                 # one bad texture: this decal tinted, not the whole ground lost
-                log(f'MSFS material ground: {m["name"]}: {e}; drawn as a flat tint.', 'warning')
+                log(f'MSFS material ground: {m["name"]}: {e}; drawn with X-Plane\'s painted-area colour.', 'warning')
         if tex is None:
             r, g, b, _a = _bgra(poly.tint)
-            tex = _solid_png((r, g, b, 230), tex_dir, done)
-            rep = 25.0
-        pol = pol_writer.write_pol_for_texture(polygons_dir, tex, layer_group='markings')
+            pol = COLORED_AREA % colored_area(r, g, b)
+            done.add(pol)
+            rep = 30.0
+        else:
+            pol = pol_writer.write_pol_for_texture(polygons_dir, tex, layer_group='markings')
         lat0, lon0 = poly.vertices[0]
         m_lat, m_lon = geo_transform.metres_per_degree(lat0)
         c, s = math.cos(poly.rotation), math.sin(poly.rotation)
