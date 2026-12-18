@@ -304,3 +304,36 @@ def add(dsf_path, xplane_root, box, log=print, signs=(), feet=()):
         + (f" ({gates} gate(s) under the package's {len(signs)} gate sign(s)"
            f"; {len(fences)} fence piece(s) after stopping at building walls)" if signs or feet else "") + ".", "info")
     return len(fences)
+
+
+def append_polygons(dsf_path, polys, log=print):
+    """Add facade chains to a built DSF tile: polys [(def path, height param, [(lat, lon, wall), ...])].
+    Returns the count added (0 when DSFTool is missing or the tile can't be rewritten)."""
+    tool = dsftool()
+    dsf_path = Path(dsf_path)
+    if tool is None or not polys or not dsf_path.is_file():
+        return 0
+    with tempfile.TemporaryDirectory() as td:
+        mtxt, out = Path(td) / "mine.txt", Path(td) / "new.dsf"
+        if not _to_text(tool, dsf_path, mtxt):
+            return 0
+        lines = mtxt.read_text(errors="replace").splitlines()
+        defs = [l.split()[1] for l in lines if l.startswith("POLYGON_DEF ")]
+        new_defs = [d for d in dict.fromkeys(p[0] for p in polys) if d not in defs]
+        index = {d: i for i, d in enumerate(defs + new_defs)}
+        last_def = max((i for i, l in enumerate(lines) if l.startswith(("POLYGON_DEF ", "OBJECT_DEF ", "TERRAIN_DEF ",
+                                                                         "NETWORK_DEF ", "RASTER_DEF "))), default=None)
+        if last_def is None:
+            return 0
+        lines[last_def + 1:last_def + 1] = [f"POLYGON_DEF {d}" for d in new_defs]
+        for d, param, pts in polys:
+            lines += [f"BEGIN_POLYGON {index[d]} {int(param)} 3", "BEGIN_WINDING"]
+            lines += [f"POLYGON_POINT {lo:.9f} {la:.9f} {w:.9f}" for la, lo, w in pts]
+            lines += ["END_WINDING", "END_POLYGON"]
+        mtxt.write_text("\n".join(lines) + "\n")
+        r = subprocess.run([tool, "--text2dsf", str(mtxt), str(out)], capture_output=True, text=True)
+        if r.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
+            log(f"Facades not added to {dsf_path.name} (DSFTool: {(r.stderr or r.stdout).strip()[-300:]}).", "warning")
+            return 0
+        shutil.copyfile(out, dsf_path)
+    return len(polys)

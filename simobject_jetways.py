@@ -99,13 +99,20 @@ def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None
 
 
 # A stock MSFS jetway SimObject (e.g. "KJFK_Jetway_03", KMFR 2024) lives in the sim's own library, not in the package,
-# so it can not be converted. Its placement is then turned into one of X-Plane 12's own jetways (apt.dat 1500, no 1501
-# row). Where the rotunda stands (Noah, KMFR 2026-12-17: "the model provides the point on the building where the
-# jetways start"): on the terminal model's own jetway mount (jetway_mounts.find, a drum drawn with a jetway material),
-# else at the placement point itself. The tunnel parks pointing at the stand the record names, else along the
-# placement heading.
+# so it can not be converted. It becomes one of X-Plane 12's own jetways, built the way WED builds one from a jetway
+# facade (Noah, KMFR 2026-12-17: "a short straight segment with the building attachment that aligns more square to
+# the building, then to a rotunda, then the telescoping jetway and cab"):
+#   rotunda   at the MSFS placement point, the pivot MSFS turns the jetway about;
+#   building  the terminal model's own jetway mount (jetway_mounts.find) if it has one, else the nearest wall;
+#   walkway   when the two are over CONNECT_MIN_M apart, a fixed walkway (the facade's Connection wall, a DSF facade
+#             chain) leaves the wall square for up to STUB_M, then runs to the rotunda;
+#   tunnel    the apt.dat 1500 row at the rotunda: the smallest tunnel size whose reach covers the rotunda-to-stand
+#             distance, parked at its shortest, pointing at the stand; the cab faces the fuselage.
+STOCK_FACADE = "lib/airport/Ramp_Equipment/Jetways/Jetway_1_solid.fac"   # style 0 (#cabin 0), as the 1500 rows say
+FACADE_CONNECTION_WALL, FACADE_TUNNEL_WALL0 = 9, 4
+CONNECT_MIN_M, STUB_M = 3.0, 4.0
+DOOR_FWD, DOOR_LEFT = 0.33, 0.06   # front left door from the stand point, as shares of the span (A320: 11.5 m, 2 m)
 STOCK_LENGTH = 17.0
-STOCK_RETRACT_M = 12.0     # the parked cab stops this far short of the stand's centre
 
 
 def _bearing(lat1, lon1, lat2, lon2):
@@ -113,21 +120,21 @@ def _bearing(lat1, lon1, lat2, lon2):
     return math.degrees(math.atan2((lon2 - lon1) * m_lon, lat2 - lat1)) % 360.0
 
 
-def stock_rows(jetways, pkg, have=(), stands=(), mount=None, log=None):
-    """apt.dat 1500 rows for jetways whose SimObject title is not in the package (and not in have, the titles that
-    were converted). stands: the layout's Parking list; mount(lat, lon) -> (lat, lon, radius, top) or None.
-    Returns (rows, titles used)."""
+def stock_rows(jetways, pkg, have=(), stands=(), mount=None, wall=None, log=None):
+    """For jetways whose SimObject title is not in the package (nor in have, the titles that were converted):
+    (apt.dat 1500 rows, titles used, walkways) where walkways are DSF facade chains
+    (STOCK_FACADE, [(lat, lon, wall index), ...]). stands: the layout's Parking list;
+    mount(lat, lon) -> (lat, lon, radius, top) or None; wall(lat, lon) -> outward (east, north) normal or None."""
     idx = index(pkg)
-    rows, used = [], set()
+    rows, used, walkways = [], set(), []
     for jw in jetways:
         lat, lon, hdg, title = jw[:4]
         key = title.lower()
         if key in idx or key in have or "jetway" not in key:
             continue
-        r_lat, r_lon, how = lat, lon, "placement point"
-        found = mount(lat, lon) if mount else None
-        if found:
-            r_lat, r_lon, how = found[0], found[1], f"terminal's jetway mount ({found[2]:.1f} m drum)"
+        m_lat = 111132.0
+        m_lon = 111320.0 * math.cos(math.radians(lat))
+        r_lat, r_lon = lat, lon                       # the rotunda: MSFS's pivot
         stand = None
         if len(jw) > 4 and jw[4]:
             name_code, number = jw[4]
@@ -136,16 +143,48 @@ def stock_rows(jetways, pkg, have=(), stands=(), mount=None, log=None):
             if cands:
                 stand = min(cands, key=lambda s: (s.lat - lat) ** 2 + (s.lon - lon) ** 2)
         if stand is not None:
-            tunnel = _bearing(r_lat, r_lon, stand.lat, stand.lon)
-            m_lat = 111132.0
-            m_lon = 111320.0 * math.cos(math.radians(r_lat))
-            dist = math.hypot((stand.lat - r_lat) * m_lat, (stand.lon - r_lon) * m_lon)
-            want = max(5.0, min(STOCK_LENGTH, dist - STOCK_RETRACT_M))
+            # the aircraft's front left door: about a third of its length ahead of the stand point (its centre),
+            # a little left of the centre line; the stand's radius is about half the wing span
+            h = math.radians(stand.heading)
+            span = 2.0 * (stand.radius_m or 18.0)
+            fwd, left = DOOR_FWD * span, DOOR_LEFT * span
+            de = fwd * math.sin(h) - left * math.cos(h)
+            dn = fwd * math.cos(h) + left * math.sin(h)
+            d_lat, d_lon = stand.lat + dn / m_lat, stand.lon + de / m_lon
+            tunnel = _bearing(r_lat, r_lon, d_lat, d_lon)
+            dist = math.hypot((d_lat - r_lat) * m_lat, (d_lon - r_lon) * m_lon)
+            size = next((k for k, (lo_, hi_) in enumerate(jetway_rig.TUNNEL_SIZES) if hi_ >= dist),
+                        len(jetway_rig.TUNNEL_SIZES) - 1)
+            length = jetway_rig.TUNNEL_SIZES[size][0]
+            cab = (stand.heading + 90.0) % 360.0      # the jetway serves the left side: the cab looks at it
         else:
-            tunnel, want = hdg % 360.0, STOCK_LENGTH
-        size, length = jetway_rig.valid_size(0, want)
-        rows.append(f"1500 {r_lat:.8f} {r_lon:.8f} {tunnel:.1f} 0 {size} {tunnel:.1f} {length:.2f} {tunnel:.1f}")
+            tunnel, cab = hdg % 360.0, hdg % 360.0
+            size, length = jetway_rig.valid_size(0, STOCK_LENGTH)
+        rows.append(f"1500 {r_lat:.8f} {r_lon:.8f} {tunnel:.1f} 0 {size} {tunnel:.1f} {length:.2f} {cab:.1f}")
+        # the fixed walkway from the building
+        found = mount(lat, lon) if mount else None
+        how = "no walkway"
+        if found:
+            a_lat, a_lon = found[0], found[1]
+            ax, ay = (a_lon - r_lon) * m_lon, (a_lat - r_lat) * m_lat
+            d = math.hypot(ax, ay)
+            if d >= CONNECT_MIN_M:
+                chain = [(a_lat, a_lon, FACADE_CONNECTION_WALL)]
+                n = wall(a_lat, a_lon) if wall else None
+                if n is not None:
+                    # square off the wall: a stub along the wall's normal, as long as it still heads for the rotunda
+                    along = (-ax) * n[0] + (-ay) * n[1]
+                    stub = min(STUB_M, along - 1.0)
+                    if stub >= 1.0 and along < d - 0.5:
+                        sx, sy = ax + n[0] * stub, ay + n[1] * stub
+                        chain.append((r_lat + sy / m_lat, r_lon + sx / m_lon, FACADE_CONNECTION_WALL))
+                chain.append((r_lat, r_lon, FACADE_TUNNEL_WALL0 + size))
+                walkways.append((STOCK_FACADE, chain))
+                how = f"{d:.0f} m walkway from the terminal's jetway mount"
+            else:
+                how = "rotunda on the terminal's jetway mount"
         if log:
-            log(f"Stock jetway {title} at gate {stand.display_name if stand else '?'}: rotunda on the {how}.", "info")
+            log(f"Stock jetway {title} at {stand.display_name if stand else 'an unknown stand'}: rotunda at its MSFS "
+                f"pivot, {how}, tunnel size {size}.", "info")
         used.add(title)
-    return rows, used
+    return rows, used, walkways

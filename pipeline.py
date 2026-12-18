@@ -3687,12 +3687,27 @@ def _run_pipeline(opts, hooks):
                 try:
                     import simobject_jetways
                     import jetway_mounts
-                    _jrows, _jused = simobject_jetways.stock_rows(
+                    import gateway_fences
+                    _jfeet = gateway_fences.features(dsf_tiles, obj_dir)[1]
+                    _jrows, _jused, _jwalks = simobject_jetways.stock_rows(
                         native_airport_layout.jetways, pkg, stands=native_airport_layout.parkings,
-                        mount=lambda la, lo: jetway_mounts.find((la, lo), dsf_tiles, obj_dir), log=hooks.log)
+                        mount=lambda la, lo: jetway_mounts.find((la, lo), dsf_tiles, obj_dir),
+                        wall=lambda la, lo: jetway_mounts.wall_normal(la, lo, _jfeet), log=hooks.log)
                     if _jrows:
                         rows += _jrows
                         apt_report["X-Plane jetways for stock MSFS jetways"] = len(_jrows)
+                    # their fixed walkways: facade chains in the DSF tile under each rotunda
+                    _by_tile = {}
+                    for _fac, _chain in _jwalks:
+                        _la, _lo = _chain[-1][0], _chain[-1][1]
+                        _tl, _tn = math.floor(_la), math.floor(_lo)
+                        _by_tile.setdefault((_tl, _tn), []).append((_fac, 1, _chain))
+                    for (_tl, _tn), _polys in _by_tile.items():
+                        _dsf = (out / "Earth nav data" / f"{math.floor(_tl / 10) * 10:+03d}{math.floor(_tn / 10) * 10:+04d}"
+                                / f"{_tl:+03d}{_tn:+04d}.dsf")
+                        _n = gateway_fences.append_polygons(_dsf, _polys, hooks.log)
+                        if _n:
+                            apt_report["fixed jetway walkways"] = apt_report.get("fixed jetway walkways", 0) + _n
                 except Exception as e:
                     hooks.log(f"Stock jetways skipped ({e}).", "warning")
             if jetway_instances:

@@ -105,3 +105,28 @@ def find(jetway_latlon, dsf_tiles, obj_dir, search_m=SEARCH_M):
                 if d <= search_m and (best is None or d < best[0]):
                     best = (d, lat0 + ny / m_lat, lon0 + ex / m_lon, r, top)
     return best[1:] if best else None
+
+
+def wall_normal(lat, lon, footprints, reach_m=12.0):
+    """(east, north) unit normal of the building wall nearest (lat, lon), pointing out of the building, or None.
+    footprints: [[(lat, lon) x4]] (gateway_fences.features)."""
+    m_lat = 111132.0
+    m_lon = 111320.0 * math.cos(math.radians(lat))
+    best = None
+    for ring in footprints:
+        pts = [((lo - lon) * m_lon, (la - lat) * m_lat) for la, lo in ring]
+        cx = sum(p[0] for p in pts) / len(pts); cy = sum(p[1] for p in pts) / len(pts)
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            L = math.hypot(dx, dy)
+            if L < 2.0:
+                continue
+            t = max(0.0, min(1.0, (-a[0] * dx - a[1] * dy) / (L * L)))
+            d = math.hypot(a[0] + t * dx, a[1] + t * dy)
+            if d <= reach_m and (best is None or d < best[0]):
+                nx, ny = dy / L, -dx / L
+                mx, my = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+                if (mx - cx) * nx + (my - cy) * ny < 0:
+                    nx, ny = -nx, -ny
+                best = (d, nx, ny)
+    return best[1:] if best else None
