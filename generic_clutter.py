@@ -55,6 +55,8 @@ HANGAR = [("tug", .5), ("towbar", .4), ("GPU", .3), ("stairs", .35), ("pickup", 
           ("cones", .3)]
 TAXI_CLEAR_M = 12.0
 STRIP_M = 75.0
+CAR_CLEAR_M = 25.0     # nothing within this of a parked car (car parks are landside)
+RAMP_REACH_M = 45.0    # apron items stand at most this far from a stand or a taxi path
 
 
 def _family(kind):
@@ -170,22 +172,42 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
     stands = [plane.xy(s.lat, s.lon) for s in layout.parkings]
 
     def _airside(poly):
-        for v in poly:
-            if any(math.dist(v, st) < 40.0 for st in stands) or any(_seg_d(v, a, b) < 25.0 for a, b in reach):
+        # a stand on it, or a taxi path running onto it (an end or its middle inside): a car park only touching a
+        # taxiway edge or lying beside a stand is not airside (Noah, KMFR: tow bars in the Million Air car park)
+        if any(_inside(st, poly) for st in stands):
+            return True
+        for a, b in reach:
+            mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            if _inside(a, poly) or _inside(b, poly) or _inside(mid, poly):
                 return True
-        return any(_inside(st, poly) for st in stands) or any(_inside(a, poly) for a, _b in reach)
+        return False
     aprons = [a for a in aprons if _airside(a)]
 
+    ramp = [(a, b) for a, b in reach] + [(st, st) for st in stands]
+    try:
+        from apt_native import airside_boundary
+        ring = [plane.xy(la, lo) for la, lo in airside_boundary(layout)]
+    except Exception:
+        ring = []
+
     def on_apron(x, y):
-        return any(_inside((x, y), a) for a in aprons)
+        # on an airside apron, and near where aircraft actually move or park (a ramp, not a car park beside it)
+        return (any(_inside((x, y), a) for a in aprons)
+                and any(_seg_d((x, y), a, b) < RAMP_REACH_M for a, b in ramp))
+
+    def airside(x, y):
+        return not ring or _inside((x, y), ring)
 
     def clear_of_traffic(x, y, r):
+        if not cars.free(x, y, r + CAR_CLEAR_M):    # parked cars nearby: a car park, not the ramp
+            return False
         for a, b, half in taxi:
             if _seg_d((x, y), a, b) < max(TAXI_CLEAR_M, half + 3.0) + r:
                 return False
         return all(_seg_d((x, y), a, b) >= STRIP_M for a, b in rw_lines)
 
     occ = _Grid()
+    cars = _Grid(40.0)
     buildings = []
     cache = {}
     for (_tl, _tn), objs in dsf_tiles.items():
@@ -193,6 +215,8 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
             x, y = plane.xy(o["lat"], o["lon"])
             if o.get("library_path"):
                 occ.add(x, y, 2.0)
+                if o["library_path"].startswith("lib/cars/"):
+                    cars.add(x, y, 2.0)
                 continue
             box = _obj_box(Path(obj_dir) / f"{o.get('name')}.obj", cache)
             if box is None:
@@ -224,7 +248,7 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
     def try_place(item, cands, hdg_of, apron=True):
         for (x, y) in cands:
             r = R[item]
-            if (on_apron(x, y) == apron) and clear_of_traffic(x, y, r) and occ.free(x, y, r):
+            if (on_apron(x, y) == apron) and airside(x, y) and clear_of_traffic(x, y, r) and occ.free(x, y, r):
                 put(item, x, y, hdg_of(x, y))
                 return True
         return False
@@ -276,6 +300,23 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
             cx = sum(c[0] for c in corners) / 4; cy = sum(c[1] for c in corners) / 4
             if (mx - cx) * nx + (my - cy) * ny < 0:
                 nx, ny = -nx, -ny
+            # the wall must face the ramp: the nearest stand or taxi path lies ahead of it, not off to a side
+            # (a side wall looking onto a car park between two buildings is landside)
+            near = None
+            for ra, rb in ramp:
+                dd = _seg_d((mx, my), ra, rb)
+                if near is None or dd < near[0]:
+                    ax_, ay_ = ra; bx_, by_ = rb
+                    vx, vy = bx_ - ax_, by_ - ay_
+                    L2 = vx * vx + vy * vy
+                    t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((mx - ax_) * vx + (my - ay_) * vy) / L2))
+                    near = (dd, ax_ + t * vx, ay_ + t * vy)
+            if near is None or near[0] > 120.0:
+                continue
+            tx, ty = near[1] - mx, near[2] - my
+            tl = math.hypot(tx, ty) or 1e-9
+            if (tx * nx + ty * ny) / tl < 0.7:
+                continue
             if on_apron(mx + nx * 10, my + ny * 10) and (best is None or L > best[2]):
                 best = (a, b, L, nx, ny)
         wall_hdg = None

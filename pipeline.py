@@ -3668,6 +3668,20 @@ def _run_pipeline(opts, hooks):
                     getattr(a, "material", "") for a in (native_airport_layout.aprons or []))),
                 flatten=opts.flatten_airport, boundary_points=airport_boundary_points,
                 apron_surface=apron_surface, traced_pavement=traced_pavement)
+            # fork (Noah, KMFR 2026-12-17: two windsocks side by side): a windsock the package places as an object
+            # (now X-Plane's windsock_lit) and an apt.dat windsock row a few metres away -- keep only the object.
+            _socks = [(o["lat"], o["lon"]) for _objs in dsf_tiles.values() for o in _objs
+                      if "windsock" in (o.get("library_path") or "").lower()]
+            if _socks:
+                def _near_sock(r):
+                    f = r.split()
+                    la, lo = float(f[1]), float(f[2])
+                    return any(abs(la - a) * 111132.0 < 50 and abs(lo - b) * 111320.0 * math.cos(math.radians(a)) < 50
+                               for a, b in _socks)
+                _n = len(rows)
+                rows = [r for r in rows if not (r.startswith("19 ") and _near_sock(r))]
+                if len(rows) < _n:
+                    apt_report["windsock rows dropped (the package places that windsock)"] = _n - len(rows)
             if opts.usable_jetways and opts.xp_version != "xp11" and getattr(native_airport_layout, "jetways", None):
                 try:
                     import simobject_jetways
