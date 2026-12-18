@@ -60,8 +60,8 @@ def _lod0(mdir, xml_text):
 def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None, log=print):
     """Convert each jetway type once and append (jetway, lat, lon, hdg) to instances. Returns the count placed."""
     idx = index(pkg); built = {}; placed = 0; missing = set(); by_model = {}
-    n_types = len({t.lower() for _a, _b, _c, t in jetways})
-    for i, (lat, lon, hdg, title) in enumerate(jetways, 1):
+    n_types = len({jw[3].lower() for jw in jetways})
+    for i, (lat, lon, hdg, title, *_gate) in enumerate(jetways, 1):
         key = title.lower()
         if key not in built:
             log(f'Airport-record jetway type {len(built) + 1}/{n_types}: converting {title} '
@@ -100,28 +100,52 @@ def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None
 
 # A stock MSFS jetway SimObject (e.g. "KJFK_Jetway_03", KMFR 2024) lives in the sim's own library, not in the package,
 # so it can not be converted. Its placement is then turned into one of X-Plane 12's own jetways (apt.dat 1500, no 1501
-# row). Offsets measured at KMFR gates 4 and 5 against imagery: the rotunda stands about STOCK_FWD m ahead of and
-# STOCK_RIGHT m to the right of the placement point along its heading, and the tunnel parks pointing back past it.
-STOCK_FWD, STOCK_RIGHT, STOCK_TUNNEL_OFFSET, STOCK_LENGTH = 5.0, 16.0, -107.0, 17.0
+# row). Where the rotunda stands (Noah, KMFR 2026-12-17: "the model provides the point on the building where the
+# jetways start"): on the terminal model's own jetway mount (jetway_mounts.find, a drum drawn with a jetway material),
+# else at the placement point itself. The tunnel parks pointing at the stand the record names, else along the
+# placement heading.
+STOCK_LENGTH = 17.0
+STOCK_RETRACT_M = 12.0     # the parked cab stops this far short of the stand's centre
 
 
-def stock_rows(jetways, pkg, have=()):
+def _bearing(lat1, lon1, lat2, lon2):
+    m_lon = math.cos(math.radians(lat1))
+    return math.degrees(math.atan2((lon2 - lon1) * m_lon, lat2 - lat1)) % 360.0
+
+
+def stock_rows(jetways, pkg, have=(), stands=(), mount=None, log=None):
     """apt.dat 1500 rows for jetways whose SimObject title is not in the package (and not in have, the titles that
-    were converted). Returns (rows, titles used)."""
+    were converted). stands: the layout's Parking list; mount(lat, lon) -> (lat, lon, radius, top) or None.
+    Returns (rows, titles used)."""
     idx = index(pkg)
     rows, used = [], set()
-    for lat, lon, hdg, title in jetways:
+    for jw in jetways:
+        lat, lon, hdg, title = jw[:4]
         key = title.lower()
         if key in idx or key in have or "jetway" not in key:
             continue
-        h = math.radians(hdg)
-        de = STOCK_FWD * math.sin(h) + STOCK_RIGHT * math.cos(h)
-        dn = STOCK_FWD * math.cos(h) - STOCK_RIGHT * math.sin(h)
-        m_lat = 111132.0
-        m_lon = 111320.0 * math.cos(math.radians(lat))
-        r_lat, r_lon = lat + dn / m_lat, lon + de / m_lon
-        tunnel = (hdg + STOCK_TUNNEL_OFFSET) % 360.0
-        size, length = jetway_rig.valid_size(0, STOCK_LENGTH)
+        r_lat, r_lon, how = lat, lon, "placement point"
+        found = mount(lat, lon) if mount else None
+        if found:
+            r_lat, r_lon, how = found[0], found[1], f"terminal's jetway mount ({found[2]:.1f} m drum)"
+        stand = None
+        if len(jw) > 4 and jw[4]:
+            name_code, number = jw[4]
+            cands = [s for s in stands if s.number == number and s.name_code == name_code] or \
+                    [s for s in stands if s.number == number]
+            if cands:
+                stand = min(cands, key=lambda s: (s.lat - lat) ** 2 + (s.lon - lon) ** 2)
+        if stand is not None:
+            tunnel = _bearing(r_lat, r_lon, stand.lat, stand.lon)
+            m_lat = 111132.0
+            m_lon = 111320.0 * math.cos(math.radians(r_lat))
+            dist = math.hypot((stand.lat - r_lat) * m_lat, (stand.lon - r_lon) * m_lon)
+            want = max(5.0, min(STOCK_LENGTH, dist - STOCK_RETRACT_M))
+        else:
+            tunnel, want = hdg % 360.0, STOCK_LENGTH
+        size, length = jetway_rig.valid_size(0, want)
         rows.append(f"1500 {r_lat:.8f} {r_lon:.8f} {tunnel:.1f} 0 {size} {tunnel:.1f} {length:.2f} {tunnel:.1f}")
+        if log:
+            log(f"Stock jetway {title} at gate {stand.display_name if stand else '?'}: rotunda on the {how}.", "info")
         used.add(title)
     return rows, used

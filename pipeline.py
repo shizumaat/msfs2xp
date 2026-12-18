@@ -3671,7 +3671,10 @@ def _run_pipeline(opts, hooks):
             if opts.usable_jetways and opts.xp_version != "xp11" and getattr(native_airport_layout, "jetways", None):
                 try:
                     import simobject_jetways
-                    _jrows, _jused = simobject_jetways.stock_rows(native_airport_layout.jetways, pkg)
+                    import jetway_mounts
+                    _jrows, _jused = simobject_jetways.stock_rows(
+                        native_airport_layout.jetways, pkg, stands=native_airport_layout.parkings,
+                        mount=lambda la, lo: jetway_mounts.find((la, lo), dsf_tiles, obj_dir), log=hooks.log)
                     if _jrows:
                         rows += _jrows
                         apt_report["X-Plane jetways for stock MSFS jetways"] = len(_jrows)

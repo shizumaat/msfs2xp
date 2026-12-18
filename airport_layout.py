@@ -796,7 +796,8 @@ def _parse_jetway_2020(rec, near):
         n = _u32(rec, 18 + 48)
         title = rec[18 + 54:18 + 54 + n].rstrip(b"\0")
         if 0 < n <= len(rec) - 18 - 54 and title and all(32 <= c < 127 for c in title):
-            return (lat, lon, hdg, title.decode("ascii"))
+            # fifth: the stand it serves, (name code, number) as in Parking: u16 number at 6, name code at 8
+            return (lat, lon, hdg, title.decode("ascii"), (_u16(rec, 8), _u16(rec, 6)))
         return None
     for at in range(18 + 0x24, end - 4):           # title length u32, then the title; only zero padding after it
         n = _u32(rec, at)

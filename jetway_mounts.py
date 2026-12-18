@@ -1,0 +1,107 @@
+"""
+Where a terminal model's own jetway mount stands (shizumaat fork, MIT).
+
+Noah, KMFR 2026-12-17: the X-Plane jetways that stand in for stock MSFS jetways did not join the terminal where the
+model has its mount. MSFS terminals often model the building end of each jetway themselves: a round drum (the
+rotunda shell) on a short fixed stub, drawn with a material or texture named for jetways. This finds those drums in
+the converted models placed near a jetway, so the X-Plane jetway's rotunda can stand on them.
+
+A drum is a vertical cylinder: vertices that repeat at two or more heights (its walls) and lie on a circle of radius
+DRUM_R_MIN..DRUM_R_MAX m. Found by a small RANSAC over those wall vertices.
+"""
+import math
+import random
+from pathlib import Path
+
+DRUM_R_MIN, DRUM_R_MAX = 1.2, 4.5
+SEARCH_M = 40.0
+MIN_ON_CIRCLE = 8
+
+
+def _read_obj(path):
+    vs = []
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                if line.startswith("VT "):
+                    p = line.split()
+                    vs.append((float(p[1]), float(p[2]), float(p[3])))
+    except OSError:
+        pass
+    return vs
+
+
+def _circle(a, b, c):
+    ax, ay = a; bx, by = b; cx, cy = c
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-9:
+        return None
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay) + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx) + (cx * cx + cy * cy) * (bx - ax)) / d
+    return ux, uy, math.hypot(ax - ux, ay - uy)
+
+
+def drums_in(vertices, seed=1):
+    """[(x, z, r, top_y)] vertical cylinders among OBJ vertices (x east, z south, y up, object frame)."""
+    heights = {}
+    for x, y, z in vertices:
+        heights.setdefault((round(x, 2), round(z, 2)), set()).add(round(y, 1))
+    wall = [k for k, ys in heights.items() if len(ys) >= 2]
+    out = []
+    rng = random.Random(seed)
+    pts = list(wall)
+    while len(pts) >= MIN_ON_CIRCLE:
+        best = None
+        for _ in range(400):
+            a = rng.choice(pts)
+            near = [p for p in pts if math.dist(p, a) <= 2 * DRUM_R_MAX]
+            if len(near) < 3:
+                continue
+            b, c = rng.sample(near, 2)
+            fit = _circle(a, b, c)
+            if not fit or not (DRUM_R_MIN <= fit[2] <= DRUM_R_MAX):
+                continue
+            on = [p for p in near if abs(math.dist(p, fit[:2]) - fit[2]) < 0.08]
+            # a real drum: points spread round the circle, not just on one arc
+            angs = sorted(math.atan2(p[1] - fit[1], p[0] - fit[0]) for p in on)
+            gaps = [b2 - a2 for a2, b2 in zip(angs, angs[1:])] + ([angs[0] + 2 * math.pi - angs[-1]] if angs else [])
+            if len(on) >= MIN_ON_CIRCLE and max(gaps) < math.pi and (best is None or len(on) > len(best[1])):
+                best = (fit, on)
+        if best is None:
+            break
+        (cx, cz, r), on = best
+        top = max(y for x, y, z in vertices if abs(math.hypot(x - cx, z - cz) - r) < 0.1)
+        out.append((cx, cz, r, top))
+        pts = [p for p in pts if math.hypot(p[0] - cx, p[1] - cz) > r + 0.5]
+    return out
+
+
+def find(jetway_latlon, dsf_tiles, obj_dir, search_m=SEARCH_M):
+    """(lat, lon, radius_m, top_m) of the nearest jetway drum in a converted model placed near jetway_latlon, or None.
+    Models whose part name says jetway (the converter names parts after their MSFS material) are searched."""
+    lat0, lon0 = jetway_latlon
+    m_lat = 111132.0
+    m_lon = 111320.0 * math.cos(math.radians(lat0))
+    best = None
+    seen = set()
+    for objs in dsf_tiles.values():
+        for o in objs:
+            name = o.get("name") or ""
+            if "jetway" not in name.lower() or o.get("library_path"):
+                continue
+            dx, dy = (o["lon"] - lon0) * m_lon, (o["lat"] - lat0) * m_lat
+            if math.hypot(dx, dy) > 300.0:
+                continue
+            key = (name, round(o["lat"], 7), round(o["lon"], 7))
+            if key in seen:
+                continue
+            seen.add(key)
+            h = math.radians(o.get("hdg", 0.0))
+            for x, z, r, top in drums_in(_read_obj(Path(obj_dir) / f"{name}.obj")):
+                e = x * math.cos(h) - z * math.sin(h)
+                n = -x * math.sin(h) - z * math.cos(h)
+                ex, ny = dx + e, dy + n
+                d = math.hypot(ex, ny)
+                if d <= search_m and (best is None or d < best[0]):
+                    best = (d, lat0 + ny / m_lat, lon0 + ex / m_lon, r, top)
+    return best[1:] if best else None
