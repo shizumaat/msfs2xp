@@ -74,6 +74,12 @@ class TestBuriedHelper(unittest.TestCase):
         self.assertFalse(D._buried_helper(ir(authored_alpha_mode='OPAQUE')))
 
 
+class TestSlabJoints(unittest.TestCase):
+    def test_only_the_names_of_joint_layers_match(self):
+        for n in ('jsd_lsgg_concr_tiles_1_albd.dds', 'ConcreteJoints.dds', 'slab_concrete.png'): self.assertTrue(G.JOINT_RE.search(n))
+        for n in ('jsd_lsgg_ground_lines.dds', 'concrete_01.dds', 'roof_tiles.dds'): self.assertFalse(G.JOINT_RE.search(n))
+
+
 class TestPhotoSeam(unittest.TestCase):
     def test_atlas_pieces_keep_their_own_texture_coordinates(self):
         # two 100 m photo pieces meeting on the ground, cut from opposite corners of one atlas

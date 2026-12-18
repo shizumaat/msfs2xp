@@ -17,7 +17,7 @@ X-Plane shows as glowing walls. This pass:
 
 Run on a pack: python xp_rules.py "<pack folder>"   (the pipeline also calls apply() at the end of a build).
 """
-import csv, re, sys
+import csv, math, re, sys
 from pathlib import Path
 
 import numpy as np
@@ -1272,13 +1272,79 @@ def _obj_tris(path):
     return V[I[(I < len(V)).all(1)]]
 
 
+def _other_surfaces(pack, obj_dir):
+    """f(light stem, (x, y, z) strings) -> whether another placed model has a surface within SEAT_MAX_M of that light (a terminal's
+    lamps can be one model and its canopy another: ESSA's EXT / INT pairs). Heights are above ground, near enough between
+    neighbours on one apron."""
+    from geo_transform import metres_per_degree
+    boxes, where, tris = {}, {}, {}
+    rows = []
+    try:
+        with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
+            for n, row in enumerate(csv.DictReader(f)):
+                try:
+                    at = float(row['lat']), float(row['lon']), math.radians(float(row['heading']))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                for part in (row.get('final_parts') or '').split():
+                    s, _, lift = part.partition('@')
+                    try:
+                        lift = float(lift or 0)
+                    except ValueError:
+                        lift = 0.0
+                    if re.search(r'_lights(_L\d+)?$', s):
+                        where.setdefault(s, (n, at, lift))
+                    else:
+                        rows.append((n, s, at, lift))
+    except OSError:
+        pass
+    if not rows:
+        return lambda stem, at: False
+    la0, lo0 = rows[0][2][:2]; m_lat, m_lon = metres_per_degree(la0)
+
+    def local(at):
+        return (at[1] - lo0) * m_lon, (at[0] - la0) * m_lat
+
+    def piece(s):
+        if s not in tris:
+            t = _obj_tris(obj_dir / f'{s}.obj')
+            tris[s] = t if len(t) and np.ptp(t[..., 1]) > 0.05 else np.zeros((0, 3, 3))     # flat ground sheets are no fixture
+            boxes[s] = float(np.hypot(t[..., 0], t[..., 2]).max()) if len(tris[s]) else -1.0
+        return tris[s]
+    at_xy = np.array([local(r[2]) for r in rows])
+
+    def found(stem, pos):
+        if stem not in where:
+            return False
+        n, at, lift = where[stem]; x, y, z = (float(v) for v in pos); c, si = math.cos(at[2]), math.sin(at[2])
+        e, nn = local(at); e += x * c - z * si; nn -= x * si + z * c; up = y + lift
+        d = np.hypot(at_xy[:, 0] - e, at_xy[:, 1] - nn)
+        for i in np.nonzero(d < 600.0)[0]:
+            rn, s, rat, rl = rows[i]
+            if rn == n:
+                continue
+            t = piece(s)
+            if not len(t) or d[i] > boxes[s] + SEAT_MAX_M:
+                continue
+            c2, s2 = math.cos(rat[2]), math.sin(rat[2]); de, dn = e - at_xy[i, 0], nn - at_xy[i, 1]
+            q = np.array([de * c2 - dn * s2, up - rl, -de * s2 - dn * c2])
+            k = t[((q >= t.min(1) - SEAT_MAX_M) & (q <= t.max(1) + SEAT_MAX_M)).all(1)]
+            if len(k) and np.linalg.norm(_closest_on_tris(q, k) - q, axis=1).min() <= SEAT_MAX_M:
+                return True
+        return False
+    return found
+
+
 def _seat_lights_in_fixtures(pack, obj_dir):
     """Move each mounted flood (SEAT_MOUNT_M+ up) of a placed model onto its own fixture's surface when it hangs
     SEAT_MIN_M..SEAT_MAX_M off it. MSFS draws a node with a non-uniform scale differently from what the converter can
     reproduce (Orbx ESSA's apron masts, scale 0.41/0.73/0.41: no single scale rule seats all their lamps), so the lamp
     heads come out up to ~0.7 m from the lights the package placed at their lenses, and the glows hung beside the masts
     (owner 2026-12-18). The surface the light is nearest is its fixture; the glow and spill sit SEAT_FRONT_M in front
-    of it."""
+    of it. Each glow (bb) is seated by itself, since a merged flood leaves glows without a spill of their own (LSGG's apron
+    masts: 4 lamps, 1 flood). A glow further than SEAT_MAX_M from every surface, of its own model and of the other placed
+    models, marks no fixture: it is a fill light MSFS never draws (LSGG's GVA Center, 2.2 m off the facade), so the glow
+    goes and the spill stays (owner 2026-12-18). Returns (seated, hidden)."""
     groups = {}
     try:
         with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
@@ -1296,8 +1362,9 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                     if mesh and s not in groups:
                         groups[s] = (l, mesh)
     except OSError:
-        return 0
-    seated = 0
+        return 0, 0
+    seated = hidden = 0
+    _on_other_model = _other_surfaces(pack, obj_dir)
     tri_cache = {}
     for stem, (lift, mesh) in sorted(groups.items()):
         p = obj_dir / f'{stem}.obj'
@@ -1305,9 +1372,14 @@ def _seat_lights_in_fixtures(pack, obj_dir):
             L = p.read_text(errors='replace').split('\n')
         except OSError:
             continue
-        floods = [(i, l.split()) for i, l in enumerate(L) if l.startswith('LIGHT_PARAM spot_params_sp_pm')]
-        floods = [(i, w) for i, w in floods if len(w) >= 14 and float(w[3]) >= SEAT_MOUNT_M]
-        if not floods:
+        lamps = []                                        # (line, words, index of the beam in them, is a glow)
+        for i, l in enumerate(L):
+            w = l.split()
+            if l.startswith('LIGHT_PARAM spot_params_sp_pm') and len(w) >= 14:
+                lamps.append((i, w, 10, False))
+            elif l.startswith('LIGHT_PARAM spot_params_bb_pm') and len(w) >= 12:
+                lamps.append((i, w, 9, True))
+        if not lamps:
             continue
         T = []
         for s, ml in mesh:
@@ -1317,50 +1389,67 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                 T.append(tri_cache[s] + np.array([0.0, ml - lift, 0.0]))
         if not T:
             continue
-        T = np.vstack(T)
-        moved = {}
-        for i, w in floods:
-            try:
-                q = np.array([float(w[2]), float(w[3]), float(w[4])]); d = np.array([float(w[10]), float(w[11]), float(w[12])])
-            except ValueError:
-                continue
-            near = T[np.abs(T.mean(1) - q).max(1) < SEAT_MAX_M + 30.0]
-            if not len(near):
-                continue
-            C = _closest_on_tris(q, near)
-            dist = np.linalg.norm(C - q, axis=1); k = int(dist.argmin())
-            if not (SEAT_MIN_M < dist[k] <= SEAT_MAX_M):
-                continue
-            n = d / (np.linalg.norm(d) + 1e-12)
-            new = C[k] + SEAT_FRONT_M * n
-            moved[tuple(w[2:5])] = [f'{new[0]:.5f}', f'{new[1]:.5f}', f'{new[2]:.5f}']
-            w[2:5] = moved[tuple(w[2:5])]; L[i] = ' '.join(w); seated += 1
-        if moved:
-            for i, l in enumerate(L):
-                if l.startswith('LIGHT_PARAM spot_params_bb_pm'):
-                    w = l.split()
-                    if tuple(w[2:5]) in moved:
-                        w[2:5] = moved[tuple(w[2:5])]; L[i] = ' '.join(w)
-            p.write_text('\n'.join(L))
-    return seated
+        T = np.vstack(T); lo, hi = T.min(1) - SEAT_MAX_M, T.max(1) + SEAT_MAX_M
+        changed, gone, done = False, set(), {}
+        for i, w, di, glow in lamps:
+            at = tuple(w[2:5])
+            if at not in done:
+                try:
+                    q = np.array([float(x) for x in at]); d = np.array([float(x) for x in w[di:di + 3]])
+                except ValueError:
+                    continue
+                near = T[((q >= lo) & (q <= hi)).all(1)]
+                dist = np.zeros(0)
+                if len(near):
+                    C = _closest_on_tris(q, near); dist = np.linalg.norm(C - q, axis=1)
+                k = int(dist.argmin()) if len(dist) else -1
+                if k < 0 or dist[k] > SEAT_MAX_M:
+                    done[at] = None                       # no fixture here
+                elif dist[k] <= SEAT_MIN_M:
+                    done[at] = at
+                else:
+                    new = C[k] + SEAT_FRONT_M * d / (np.linalg.norm(d) + 1e-12)
+                    done[at] = tuple(f'{x:.5f}' for x in new)
+            to = done[at]
+            if to is None:
+                if glow and not _on_other_model(stem, at):
+                    gone.add(i); hidden += 1
+            elif to != at and (glow or float(at[1]) >= SEAT_MOUNT_M):
+                w[2:5] = to; L[i] = ' '.join(w); seated += 1; changed = True
+        if changed or gone:
+            p.write_text('\n'.join(l for i, l in enumerate(L) if i not in gone))
+    return seated, hidden
 
 
 BARE_LAMP_MIN_M = 3.0
 
 
 def _hide_bare_lamps(pack, obj_dir):
-    """A model that is one lamp and nothing else (no mesh of its own: Orbx ESSA's JSD_ESSA_lightwhite, 364 placed with the
+    """A model that is one lamp and nothing else (no mesh, or only an untextured helper square flat on the ground that the
+    merge leaves out: LSGG's 145 jsd_lsgg_light_yellow/white; no mesh of its own: Orbx ESSA's JSD_ESSA_lightwhite, 364 placed with the
     lamp 31.7 m up over car parks and roads, mast-less) is an invisible area light in MSFS. Its glow drew an orb hanging in
     the sky (owner 2026-12-18). Light from the pack's real fixtures is enough and truer, so it is dropped, spill and all
     (owner 2026-12-18; 434 of ESSA's 737 have a modelled light within 100 m). A lighting overlay of many lamps on another
     model's building (CYYC's TerminalNewLighting, 90 lamps) keeps its glows: those sit on a fixture."""
+    known = {}
+
+    def helper(stem):
+        if stem not in known:
+            try:
+                t = (obj_dir / f'{stem}.obj').read_text(errors='replace')
+            except OSError:
+                t = ''
+            known[stem] = ('ATTR_draped' in t and t.count('\nVT ') <= 4
+                           and re.search(r'^TEXTURE\s+\S*_flat\.png\s*$', t, re.M) is not None)
+        return known[stem]
+
     stems = set()
     try:
         with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
             for row in csv.DictReader(f):
                 parts = [x.split('@')[0] for x in (row.get('final_parts') or '').split()]
-                if parts and all(re.search(r'_lights(_L\d+)?$', x) for x in parts):
-                    stems.update(parts)
+                if parts and all(re.search(r'_lights(_L\d+)?$', x) or helper(x) for x in parts):
+                    stems.update(x for x in parts if re.search(r'_lights(_L\d+)?$', x))
     except OSError:
         return 0
     hidden = 0
@@ -1649,7 +1738,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
     merged = _merge_floods(obj_dir)
     aimed = _aim_at_stands(Path(pack), obj_dir)
     bare = _hide_bare_lamps(Path(pack), obj_dir)
-    seated = _seat_lights_in_fixtures(Path(pack), obj_dir)
+    seated, unhoused = _seat_lights_in_fixtures(Path(pack), obj_dir)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
@@ -1659,7 +1748,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         f'{GLOW_LUMINANCE} nits ({int(GLOW_FILL * 100)} % fill where the pack marks fixtures); {fixtures} interior fixture '
         f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses, {masts} at unlit lamp masts, {doubled} of these '
         f'dropped beside the pack\'s own lights, {merged} flood(s) merged into a neighbour within {FLOOD_MERGE_M:g} m, '
-        f'{aimed} aimed at the stand nearest them, {bare} mast-less lamp model(s) dropped, {seated} flood(s) moved onto their fixture; '
+        f'{aimed} aimed at the stand nearest them, {bare} mast-less lamp model(s) dropped, {seated} light(s) moved onto their fixture, {unhoused} glow(s) with no fixture within {SEAT_MAX_M:g} m hidden (spill kept); '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 

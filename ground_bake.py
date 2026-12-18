@@ -576,6 +576,27 @@ def wear_layer(rgba, tone, light):
     return out
 
 
+JOINT_RE = re.compile(r'(conc|cement).*(tile|joint|slab|seam)|(tile|joint|slab|seam).*(conc|cement)', re.I)
+JOINT_MAX_OPAQUE = .1             # LSGG's slab-joint cut-outs are 3 % lines, 97 % holes
+
+
+def drop_slab_joints(dsf_tiles, stems, obj_dir, log=print):
+    """Leave out a package's concrete slab-joint layer (a cut-out that is almost all holes) where X-Plane's concrete lies under
+    it: that texture has its own joints, and the two grids cross (owner, LSGG 2026-12-18)."""
+    drop = set()
+    for o in stems:
+        sc = mesh_ir.sidecar_path_for(Path(obj_dir) / f'{o}.obj')
+        if not sc.exists(): continue
+        ir = mesh_ir.load(sc); f = getattr(ir, 'texture_opaque_frac', None)
+        if ir.draped and ir.alpha_mode == 'MASK' and f is not None and f < JOINT_MAX_OPAQUE and JOINT_RE.search(Path(ir.texture or '').name):
+            drop.add(o)
+    n = 0
+    for k, entries in dsf_tiles.items():
+        keep = [e for e in entries if e.get('name') not in drop]; n += len(entries) - len(keep); dsf_tiles[k] = keep
+    if n: log(f'Pavement sheets: {n} concrete slab-joint layer(s) left out, X-Plane concrete draws its own joints.', 'info')
+    return n
+
+
 def _see_through(sheets, converted_stems_map, obj_dir, tex_dir, log):
     """Give the converted OBJs of the sheets their see-through texture, and sheets and washes the wear band."""
     import dataclasses
@@ -682,7 +703,10 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
         pl = [(st, p['lat'], p['lon'], p['hdg']) for p in all_placements if (st := resolve_stem(p)) in sheets]
         only = {st: [x for x in pr if x[0].get('sheet')] for st, pr in sheets.items()}
         classify = surface_classifier(only, pl, pkg_roots, scratch, log=log)
-        if hasattr(classify, 'pavement'): _see_through(sheets, converted_stems_map, obj_dir, tex_dir, log)
+        if hasattr(classify, 'pavement'):
+            _see_through(sheets, converted_stems_map, obj_dir, tex_dir, log)
+            drop_slab_joints(dsf_tiles, {o for st in {resolve_stem(p) for p in all_placements} for o in converted_stems_map.get(st, [])},
+                             obj_dir, log)
         split_cross_tile(dsf_tiles, obj_dir, log)
         return {}, classify if hasattr(classify, 'pavement') else None
     if ground:
