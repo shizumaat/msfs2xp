@@ -46,11 +46,14 @@ INNER_N_RGBA, INNER_N_F0, INNER_N_GLOSS = (22, 24, 27, 166), 0.5, 0.97
 # open, lit (owner 2026-12-18: "a generic hotel lit texture ... some windows with closed curtains and others open randomly").
 GLASS_W, GLASS_H, ROOM_TILE = 1024, 64, 64
 DAY_UV, INNER_UV = (16 / GLASS_W, 0.5), (48 / GLASS_W, 0.5)
-# room tiles: 0 dark, 1 dark + screen, 2/3 curtains drawn, 4 half open, 5 open lit, 6 curtains dim, 7 office floor (cool,
-# even), 8 stairwell (cool, bright), 9 work light (hangar, warehouse), 10 lobby (warm, bright)
-ROOM_TILES = 11
+# room tiles: 0 dark (sheers, a faint warm glow), 1 dark + screen, 2/3 curtains drawn and lit, 4 half open, 5 open lit,
+# 6 curtains dim, 7 office floor (cool, even), 8 stairwell (cool, bright), 9 work light (hangar, warehouse), 10 lobby (warm,
+# bright), 11 curtains drawn, cool LED light
+ROOM_TILES = 12
 DARK, OFFICE, STAIR, WORK, LOBBY = 0, 7, 8, 9, 10
-ROOM_PICK = {'hotel': [0, 0, 0, 1, 2, 2, 3, 3, 4, 4, 5, 6],     # dark rooms most common, then drawn curtains
+# hotel: owner 2026-12-18 reference photo of the CYYC Marriott at night: most rooms dark behind sheers (a faint warm glow, not
+# black), about a quarter lit, nearly all of those with the curtains drawn glowing pale yellow, the odd one cool white
+ROOM_PICK = {'hotel': [0] * 14 + [1, 2, 2, 3, 11, 4],
              'office': [0, 0, 0, 1, 7, 7, 7, 7, 7, 7],
              'work': [0, 0, 0, 0, 0, 9, 9]}
 # late night (sim local time 00:30-05:30) a share of the lit rooms go dark: hotels half, offices most
@@ -86,10 +89,12 @@ def _room_tile(k):
         a[f] *= level
         return a
     a = np.zeros((S, S, 3))
-    if k == 1:                                                          # dark room, a TV's blue flicker
+    if k == 0:                                                          # dark room behind sheers: faint warm
+        a = np.array([255, 160, 90]) * (0.03 * folds * (0.8 + 0.2 * pool(.5, .5, .7)))[..., None]
+    elif k == 1:                                                        # dark room, a TV's blue flicker
         a = np.array([60, 90, 170]) * (0.05 * pool(.45, .6, .35))[..., None]
-    elif k == 2: a = warm * (0.045 * folds * (0.7 + 0.3 * pool(.5, .4, .6)))[..., None]
-    elif k == 3: a = beige * (0.055 * folds * (0.6 + 0.4 * pool(.3, .5, .5)))[..., None]
+    elif k == 2: a = np.array([255, 205, 120]) * (0.15 * folds * (0.75 + 0.25 * pool(.5, .4, .6)))[..., None]
+    elif k == 3: a = beige * (0.13 * folds * (0.7 + 0.3 * pool(.3, .5, .5)))[..., None]
     elif k == 4:                                                        # curtains half open: room light in the gap
         a = warm * (0.04 * folds)[..., None]
         gap = (x > .38) & (x < .62)
@@ -109,6 +114,7 @@ def _room_tile(k):
     elif k == 10:                                                       # lobby: warm, brighter, downlights
         a = room * (0.08 + 0.05 * (np.cos(x * np.pi * 6) ** 8) * (1 - y))[..., None]
         a = furniture(a, 0.6)
+    elif k == 11: a = np.array([238, 240, 236]) * (0.12 * folds * (0.8 + 0.2 * pool(.5, .4, .6)))[..., None]
     a[:2] = a[-2:] = 0; a[:, :2] = a[:, -2:] = 0                         # a dark frame keeps rooms apart
     return np.clip(a, 0, 255).astype(np.uint8)
 
