@@ -15,11 +15,11 @@ class BareLampTest(unittest.TestCase):
         (d / 'msfs2xp_placements.csv').write_text('model,final_parts\n' + ''.join(f'{m},{fp}\n' for m, fp in rows))
         return d
 
-    def test_mastless_lamp_loses_glow_keeps_spill(self):
+    def test_mastless_lamp_dropped(self):
         d = self._pack({'lw_lights': SP.format(y=31.7) + '\n' + BB.format(y=31.7)}, [('lw', 'lw_lights@+0.00')])
         self.assertEqual(R._hide_bare_lamps(d, d / 'objects'), 1)
         t = (d / 'objects' / 'lw_lights.obj').read_text()
-        self.assertIn('spot_params_sp_pm', t); self.assertNotIn('spot_params_bb_pm', t)
+        self.assertNotIn('spot_params_', t)
 
     def test_lamp_with_mesh_or_many_lamps_keeps_glow(self):
         two = '\n'.join([SP.format(y=10), BB.format(y=10), SP.format(y=11), BB.format(y=11)])

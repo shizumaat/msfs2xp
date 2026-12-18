@@ -1234,7 +1234,8 @@ BARE_LAMP_MIN_M = 3.0
 def _hide_bare_lamps(pack, obj_dir):
     """A model that is one lamp and nothing else (no mesh of its own: Orbx ESSA's JSD_ESSA_lightwhite, 364 placed with the
     lamp 31.7 m up over car parks and roads, mast-less) is an invisible area light in MSFS. Its glow drew an orb hanging in
-    the sky (owner 2026-12-18), so it keeps its spill and loses the glow. A lighting overlay of many lamps on another
+    the sky (owner 2026-12-18). Light from the pack's real fixtures is enough and truer, so it is dropped, spill and all
+    (owner 2026-12-18; 434 of ESSA's 737 have a modelled light within 100 m). A lighting overlay of many lamps on another
     model's building (CYYC's TerminalNewLighting, 90 lamps) keeps its glows: those sit on a fixture."""
     stems = set()
     try:
@@ -1261,7 +1262,7 @@ def _hide_bare_lamps(pack, obj_dir):
                 continue
         except (ValueError, IndexError):
             continue
-        del L[bb[0]]
+        L = [l for l in L if not l.startswith('LIGHT_PARAM spot_params_')]
         p.write_text('\n'.join(L))
         hidden += 1
     return hidden
@@ -1540,7 +1541,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         f'{GLOW_LUMINANCE} nits ({int(GLOW_FILL * 100)} % fill where the pack marks fixtures); {fixtures} interior fixture '
         f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses, {masts} at unlit lamp masts, {doubled} of these '
         f'dropped beside the pack\'s own lights, {merged} flood(s) merged into a neighbour within {FLOOD_MERGE_M:g} m, '
-        f'{aimed} aimed at the stand nearest them, {bare} mast-less lamp model(s) left without a glow; '
+        f'{aimed} aimed at the stand nearest them, {bare} mast-less lamp model(s) dropped; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 
