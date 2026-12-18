@@ -79,11 +79,12 @@ class TestRoomLights(unittest.TestCase):
 
     def test_high_omni_light_is_an_apron_flood(self):
         # the helper mounts the lamp 8 m up: CYYC's 'TerminalNewLighting' ramp masts (6.5-19 m, mostly outdoors) are
-        # floods aimed down reaching max(25 m, 3 x height), not 13 m omni room lights
+        # floods aimed down, written like X-Plane's stock apron floods (candela spill), not 13 m omni room lights
         ext = {"ASOBO_macro_light": {"color": [1, .85, .59], "cone_angle": 360, "intensity": 15,
                                      "day_night_cycle": True}}
         w = _light_lines(ext, (0.0, 0.0, 0.0, 1.0))[0]
-        self.assertAlmostEqual(float(w[9]), 25.0, places=2)
+        self.assertEqual(w[1], "spot_params_sp_pm")
+        self.assertGreaterEqual(float(w[9].rstrip("cd")), 8000)
         self.assertAlmostEqual(float(w[11]), -1.0, places=3)
 
     def test_small_fixture_unchanged(self):

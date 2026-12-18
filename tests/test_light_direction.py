@@ -49,7 +49,9 @@ def _light_lines(extensions, rotation, khr_defs=None):
         xd.mkdir()
         result = mesh_convert.convert(glb, od, xd, xd, "0.0", "0.0", "0.0")
         lights = next(p for p in result if p.stem.endswith("_lights"))
-        return [l.split() for l in lights.read_text().splitlines() if l.startswith("LIGHT_PARAM ")]
+        # a mast flood is a stock-style spill plus a lamp billboard (convert.py): count the spill lights
+        return [l.split() for l in lights.read_text().splitlines()
+                if l.startswith("LIGHT_PARAM ") and l.split()[1] != "spot_params_bb_pm"]
 
 
 class TestLightDirection(unittest.TestCase):
@@ -64,7 +66,7 @@ class TestLightDirection(unittest.TestCase):
                                         "inner_cone_angle": 100, "outer_cone_angle": 140}}
         lines = _light_lines(ext, _about_x(90.0))
         self.assertEqual(len(lines), 1)
-        self.assertEqual(lines[0][1], "full_custom_halo_night")
+        self.assertIn(lines[0][1], ("full_custom_halo_night", "spot_params_sp_pm"))   # 8 m up, aimed down: a mast flood
         self.assertLess(float(lines[0][11]), -0.9)
         # cone from the outer angle: cos(70 deg), at most
         self.assertLessEqual(float(lines[0][13]), math.cos(math.radians(70.0)) + 1e-3)

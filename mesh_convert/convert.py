@@ -1644,6 +1644,9 @@ _NOT_DOWNLIGHT_KW = ("uplight", "up_light", "beacon", "facade", "wall", "spot_up
 # is another one and which the owner has already looked at.
 ROOM_LIGHT_MIN_INTENSITY, ROOM_LIGHT_MAX_INTENSITY = 10.0, 1000.0
 ROOM_LIGHT_FADE, ROOM_LIGHT_MIN_M, ROOM_LIGHT_MAX_M = 0.1, 6.0, 30.0
+# fork: mast floods as X-Plane's stock apron floods (candela ~ 75 x mount height^2, i.e. ~75 lux under the mast)
+MAST_FLOOD_CD_PER_M2, MAST_FLOOD_MIN_CD, MAST_FLOOD_MAX_CD = 75.0, 8000, 100000
+MAST_FLOOD_WIDTH, MAST_FLOOD_BB_CD = 0.26, 3000
 ROOM_LIGHT_MAX_MOUNT_M = 6.0      # fork: omni lights mounted this high or higher are apron floods (aimed down), not room lights
 ROOM_LIGHT_BRIGHT = 1.5           # HDR radiance factor (stock warm floods ~1.0; apron floods here 1.5-4.5)
 
@@ -4383,6 +4386,25 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 # An apron / ramp flood reads much brighter than that in
                 # reality, so over-drive it, scaled by the source
                 # macro_light intensity (user: "their light is low").
+                if not _room and dy < -0.3 and py >= ROOM_LIGHT_MAX_MOUNT_M:
+                    # fork: a mast flood is written the way X-Plane's own apron floods are (Common_Elements/Lighting
+                    # flood_*_{led,sodium}_*m: a spot_params_sp_pm spill in candela, 10000 cd at 9 m to 80000 cd at
+                    # 33 m, wide (WIDTH 0.26-0.5), plus a spot_params_bb_pm lamp glow), at the MSFS light's own spot
+                    # and colour. full_custom_halo's reach/brightness pair left CYYC's ramps "super dim" (owner
+                    # 2026-12-18: "look at how x-planes built-in ramp lights work, we should match them").
+                    m = max(r, g, b, 1e-6)
+                    cr, cg, cb = r / m, g / m, b / m
+                    cd = int(round(min(MAST_FLOOD_MAX_CD, max(MAST_FLOOD_MIN_CD, MAST_FLOOD_CD_PER_M2 * py * py)), -2))
+                    f.write(f"LIGHT_PARAM spot_params_sp_pm {px:.5f} {py:.5f} {pz:.5f} "
+                            f"{cr:.4f} {cg:.4f} {cb:.4f} 1 {cd}cd {dx:.5f} {dy:.5f} {dz:.5f} {MAST_FLOOD_WIDTH:.4f}\n")
+                    f.write(f"LIGHT_PARAM spot_params_bb_pm {px:.5f} {py:.5f} {pz:.5f} "
+                            f"{cr:.4f} {cg:.4f} {cb:.4f} {MAST_FLOOD_BB_CD}cd 0 0 0 1\n")
+                    light_ir_entries.append(mesh_ir_module.LightEntry(   # size carries the candela (mesh_ir.write_obj8)
+                        pos=(px, py, pz), dir=(dx, dy, dz), color=(cr, cg, cb),
+                        cone_angle=2.0 * math.degrees(math.acos(MAST_FLOOD_WIDTH)), size=float(cd),
+                        dataref="spot_params_sp_pm",
+                    ))
+                    continue
                 bright = min(1.5 + max(entry["intensity"], 0.0) / 10.0, 4.5)
                 if _room:
                     bright = ROOM_LIGHT_BRIGHT              # fork: a lit room, not an over-driven apron flood

@@ -40,38 +40,88 @@ MARK = '# xp_rules'
 # copy of every pane, shown only below DUSK, a dark mirror 65 % opaque (22, 24, 27), F0 .5, gloss .97 (kit.pbr INNER_N_*). Culled, so
 # from outside the night glass stays invisible and lit interiors show; from inside the windows read as dark glass, not holes.
 INNER_N_RGBA, INNER_N_F0, INNER_N_GLOSS = (22, 24, 27, 166), 0.5, 0.97
-# Glass texture, 32 x 8: [0, 8) day pane, [8, 16) inner night mirror, [16, 32) four 4-px bands of day pane whose LIT is a lit
-# room at LIT_LEVELS: panes with nothing modelled behind them (FSimStudios CYYC's Marriott is a shell: at night, with the day
-# glass hidden, it read as an empty cage) stay up at night and glow as lit or dark rooms instead.
-GLASS_W = 32
-DAY_UV, INNER_UV = (4 / GLASS_W, 0.5), (12 / GLASS_W, 0.5)
-LIT_UVS = [((18 + 4 * k) / GLASS_W, 0.5) for k in range(4)]
-LIT_LEVELS, LIT_RGB = (0.0, 0.10, 0.30, 0.55), (255, 214, 160)
+# Glass texture, GLASS_W x GLASS_H: [0, 32) day pane, [32, 64) inner night mirror, then ROOM_TILES 64-px room tiles. Panes with
+# nothing modelled behind them (FSimStudios CYYC's Marriott is a shell: see-through by day, an empty cage at night) are opaque
+# mirror glass by day and, at night, each pane shows one generic hotel/office room from the tiles: dark, curtains drawn, half
+# open, lit (owner 2026-12-18: "a generic hotel lit texture ... some windows with closed curtains and others open randomly").
+GLASS_W, GLASS_H, ROOM_TILE = 512, 64, 64
+DAY_UV, INNER_UV = (16 / GLASS_W, 0.5), (48 / GLASS_W, 0.5)
+ROOM_TILES = 7
+ROOM_PICK = [0, 0, 0, 1, 2, 2, 3, 3, 4, 4, 5, 6]       # dark rooms most common, then drawn curtains
 GLASS_LIT, GLASS_LUMINANCE = 'xpab_day_glass_lit.png', 1000
 # shell panes are opaque mirror glass by day too (owner 2026-12-18, CYYC Marriott: "there's no interior, so we can't have any
 # transparency"): blue-grey, fully opaque, the day pane's F0 and gloss
 SHELL_RGBA = (62, 72, 82, 255)
 SHELL_CELL_M, SHELL_MIN_PANES, SHELL_MAX_FURNISHED = 20.0, 12, 0.1
-ROOM_M = 3.0                                     # lit-room cells: panes in one 3 m cell of the facade share a level
+
+
+def _room_tile(k):
+    """LIT of room tile k (64 x 64, RGB 0-255 at GLASS_LUMINANCE): 0 dark, 1 dark with a faint screen, 2/3 curtains drawn (warm,
+    beige), 4 curtains half open, 5 open and lit, 6 curtains drawn, dim."""
+    S = ROOM_TILE; y, x = np.mgrid[0:S, 0:S] / (S - 1)
+    warm, beige, room = np.array([255, 190, 120]), np.array([255, 222, 180]), np.array([255, 214, 160])
+    folds = 0.8 + 0.2 * np.cos(x * np.pi * 14) ** 2                      # curtain folds
+    ceiling = 1.0 - 0.45 * y                                              # a room lit from its ceiling: brighter at the top
+    if k == 0: a = np.zeros((S, S, 3))
+    elif k == 1:
+        a = np.zeros((S, S, 3)); a[int(S * .55):int(S * .75), int(S * .3):int(S * .55)] = (40, 60, 110)
+    elif k == 2: a = warm * (0.11 * folds)[..., None]
+    elif k == 3: a = beige * (0.13 * folds)[..., None]
+    elif k == 4:
+        a = warm * (0.10 * folds)[..., None]
+        gap = (x > .35) & (x < .65); a[gap] = (room * (0.20 * ceiling)[..., None])[gap]
+    elif k == 5: a = room * (0.22 * ceiling)[..., None]
+    else: a = warm * (0.06 * folds)[..., None]
+    a[:2] = a[-2:] = 0; a[:, :2] = a[:, -2:] = 0                         # a dark frame keeps rooms apart
+    return np.clip(a, 0, 255).astype(np.uint8)
 
 
 def _write_glass_textures(tex_dir):
-    im = Image.new('RGBA', (GLASS_W, 8), DAY_RGBA); im.paste(INNER_N_RGBA, (8, 0, 16, 8))
-    im.paste(SHELL_RGBA, (16, 0, GLASS_W, 8)); im.save(tex_dir / GLASS_TEX)
-    nm = Image.new('RGBA', (GLASS_W, 8), (128, 128, int(DAY_F0 * 255), int(DAY_GLOSS * 255)))
-    nm.paste((128, 128, int(INNER_N_F0 * 255), int(INNER_N_GLOSS * 255)), (8, 0, 16, 8)); nm.save(tex_dir / GLASS_NML)
-    lit = Image.new('RGB', (GLASS_W, 8), (0, 0, 0))
-    for k, f in enumerate(LIT_LEVELS):
-        lit.paste(tuple(int(c * f) for c in LIT_RGB), (16 + 4 * k, 0, 20 + 4 * k, 8))
-    lit.save(tex_dir / GLASS_LIT)
+    im = Image.new('RGBA', (GLASS_W, GLASS_H), SHELL_RGBA)
+    im.paste(DAY_RGBA, (0, 0, 32, GLASS_H)); im.paste(INNER_N_RGBA, (32, 0, 64, GLASS_H)); im.save(tex_dir / GLASS_TEX)
+    nm = Image.new('RGBA', (GLASS_W, GLASS_H), (128, 128, int(DAY_F0 * 255), int(DAY_GLOSS * 255)))
+    nm.paste((128, 128, int(INNER_N_F0 * 255), int(INNER_N_GLOSS * 255)), (32, 0, 64, GLASS_H)); nm.save(tex_dir / GLASS_NML)
+    lit = np.zeros((GLASS_H, GLASS_W, 3), np.uint8)
+    for k in range(ROOM_TILES):
+        lit[:, 64 + ROOM_TILE * k:64 + ROOM_TILE * (k + 1)] = _room_tile(k)
+    Image.fromarray(lit, 'RGB').save(tex_dir / GLASS_LIT)
 
 
-def _room_level(c, n):
-    """A stable pseudo-random lit level for the 3 m facade cell around c (cells run along the pane's plane)."""
-    ux, uz = -n[2], n[0]
-    a = int(np.floor((c[0] * ux + c[2] * uz) / ROOM_M)); b = int(np.floor(c[1] / ROOM_M))
-    h = (a * 73856093) ^ (b * 19349663) ^ int(np.floor((c[0] * n[0] + c[2] * n[2]) / 10) * 83492791)
-    return [0, 1, 1, 2, 2, 2, 3, 3, 0, 2][h % 10]
+def _shell_panes(V, tris):
+    """Vertices and indices for shell panes: tris (vertex index triples) grouped into panes (triangles sharing a corner), each
+    pane flat-shaded with its mean normal (MSFS's twisted quads showed as light and dark triangles in one frame) and mapped
+    whole onto one room tile, chosen by a hash of its position. Appends to V; returns indices."""
+    parent = {}
+    def find(a):
+        while parent.setdefault(a, a) != a:
+            parent[a] = parent[parent[a]]; a = parent[a]
+        return a
+    keyv = lambda i: tuple(round(c, 2) for c in V[i][:3])
+    for t in tris:
+        r = find(keyv(t[0]))
+        for i in t[1:]:
+            parent[find(keyv(i))] = r
+    panes = {}
+    for t in tris:
+        panes.setdefault(find(keyv(t[0])), []).append(t)
+    out = []
+    for grp in panes.values():
+        idx = [i for t in grp for i in t]
+        P = np.array([V[i][:3] for i in idx]); N = np.array([V[i][3:6] for i in idx]).mean(0)
+        N = N / (np.linalg.norm(N) or 1)
+        h = np.array([-N[2], 0.0, N[0]]); h = h / (np.linalg.norm(h) or 1)
+        s, yv = P @ h, P[:, 1]
+        s0, s1, y0, y1 = s.min(), s.max(), yv.min(), yv.max()
+        c = P.mean(0)
+        hh = (int(np.floor(c[0] / 1.5)) * 73856093) ^ (int(np.floor(c[1] / 1.5)) * 19349663) ^ (int(np.floor(c[2] / 1.5)) * 83492791)
+        k = ROOM_PICK[hh % len(ROOM_PICK)]
+        for i in idx:
+            p = np.array(V[i][:3])
+            u = ((p @ h) - s0) / ((s1 - s0) or 1); w = (p[1] - y0) / ((y1 - y0) or 1)
+            U = (64 + ROOM_TILE * k + 2 + u * (ROOM_TILE - 4)) / GLASS_W
+            Vv = 1 - (2 + (1 - w) * (GLASS_H - 4)) / GLASS_H
+            out.append(len(V)); V.append(V[i][:3] + list(N) + [U, Vv])
+    return out
 
 
 def _inner_panes(lines, centre=None, cover=None, furnished=None):
@@ -79,7 +129,7 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None):
     centre (x, z); skylights face down), drawn culled at night only. cover(V, tri, (nx, nz)): True if the pane's normal side is
     the building's inside, False if the other side is, None if it can't tell (then the plan centre decides). MSFS glass is often modelled twice, back to back: such twins
     get a single inner pane. furnished(c, inward (nx, nz), y): False where nothing is modelled behind the pane; such panes are
-    kept at night as lit or dark rooms (LIT_UVS) and get no inner pane. Returns (lines, panes)."""
+    kept at night as lit or dark rooms (_shell_panes) and get no inner pane. Returns (lines, panes)."""
     V, I, head, body = [], [], [], []
     for l in lines:
         w = l.split()
@@ -128,7 +178,7 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None):
             NI += I[st:st + cnt]; out.append(f'TRIS {a} {cnt}'); continue
         # back-to-back twins (MSFS models a pane twice, facing both ways): both drawn double-sided, they z-fight and the
         # window flickers; keep one
-        keep, day_seen, solid, inner = [], set(), [], []
+        keep, day_seen, solid_t, inner = [], set(), [], []
         for k in range(st, st + cnt - 2, 3):
             t = I[k:k + 3]
             key = tuple(sorted(tuple(round(c, 2) for c in V[i][:3]) for i in t))
@@ -139,9 +189,7 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None):
             c = [sum(V[i][j] for i in t) / 3 for j in range(3)]
             if (int(np.floor(c[0] / SHELL_CELL_M)), int(np.floor(c[2] / SHELL_CELL_M))) in shell_cells and abs(ny) <= 0.5 and \
                     furnished(c, (nx, nz) if inward else (-nx, -nz), c[1]) is False:
-                uv = LIT_UVS[_room_level(c, (nx, ny, nz))]
-                for i in t:
-                    solid.append(len(V)); V.append(V[i][:6] + list(uv))
+                solid_t.append(t)
                 continue
             keep += t
             if key in seen: continue
@@ -152,7 +200,8 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None):
         NI += keep
         if keep: out.append(f'TRIS {a} {len(keep)}')
         out.append('ANIM_end')
-        if solid:
+        if solid_t:
+            solid = _shell_panes(V, solid_t)
             out.append(f'TRIS {len(NI)} {len(solid)}'); NI += solid
         b = len(NI); NI += inner; n += len(inner) // 3
         out += (['ATTR_cull'] if no_cull else []) + ['ANIM_begin', f'ANIM_hide {DUSK} 90 {DREF}', f'TRIS {b} {len(inner)}']

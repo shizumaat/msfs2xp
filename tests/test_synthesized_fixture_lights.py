@@ -81,7 +81,9 @@ class TestSynthesizedFixtureLights(unittest.TestCase):
             pl = next(l for l in
                       next(p for p in result if p.stem.endswith("_lights")).read_text().splitlines()
                       if l.startswith("LIGHT_PARAM ")).split()
-            self.assertGreaterEqual(float(pl[9]), 12.0, "reach scales to the ~14 m mount height")
+            # written like X-Plane's stock apron floods: a candela spill scaled to the ~14 m mount height
+            self.assertEqual(pl[1], "spot_params_sp_pm")
+            self.assertGreaterEqual(float(pl[9].rstrip("cd")), 12000, "candela scales to the ~14 m mount height")
 
     def test_wigwag_fixture_gets_a_flashing_light(self):
         text = _convert("SHS_WigWag_Test.glb", "WigWag_Emis")
