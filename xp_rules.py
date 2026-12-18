@@ -1182,6 +1182,149 @@ def _aim_at_stands(pack, obj_dir):
     return aimed
 
 
+# Lights the passes above add where the pack already has its own (owner 2026-12-18, Orbx ESSA: "tons of extra floating light
+# orbs ... an extra light source just offset maybe 1m", and night frame rates fell). Orbx keeps a lamp's macro lights in a
+# separate <model>_lights OBJ (or another model placed on top, e.g. JSD_ESSA_lightwhite), so the lens and mast passes, which
+# only look inside one piece's geometry files, put a second flood and glow 0.15-1.4 m from each of the pack's own (ESSA: 390
+# of 461 added). An added light is dropped where, in at least half of its OBJ's placements, a light the pack itself placed
+# lies within OWN_LIGHT_M of it in the world.
+OWN_LIGHT_M = 3.0
+
+
+def _light_lines(obj_dir):
+    """{obj path: set of its LIGHT_PARAM lines}, the lights before the passes above add any."""
+    out = {}
+    for q in obj_dir.glob('*.obj'):
+        try:
+            out[q] = {l.strip() for l in q.read_text(errors='replace').splitlines() if l.startswith('LIGHT_PARAM')}
+        except OSError:
+            pass
+    return out
+
+
+def _xyz(line):
+    w = line.split()
+    try:
+        return w[1], (float(w[2]), float(w[3]), float(w[4]))
+    except (IndexError, ValueError):
+        return w[1] if len(w) > 1 else '', None
+
+
+def _drop_doubled_lights(pack, obj_dir, before):
+    """Remove lights the passes above added within OWN_LIGHT_M of the pack's own placed lights. Returns the count."""
+    import csv
+    rows = []                                                         # (part stem, lat, lon, heading, lift)
+    try:
+        with open(pack / 'msfs2xp_placements.csv', newline='', errors='replace') as f:
+            for row in csv.DictReader(f):
+                try:
+                    lat, lon, hdg = float(row['lat']), float(row['lon']), float(row['heading'])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                for part in (row.get('final_parts') or '').split():
+                    stem, _, lift = part.partition('@')
+                    try:
+                        lift = float(lift or 0)
+                    except ValueError:
+                        lift = 0.0
+                    rows.append((stem, lat, lon, hdg, lift))
+    except OSError:
+        return 0
+    if not rows:
+        return 0
+    lat0, lon0 = rows[0][1], rows[0][2]
+    mlat, mlon = 111320.0, 111320.0 * np.cos(np.radians(lat0))
+    places = {}
+    for stem, lat, lon, hdg, lift in rows:
+        places.setdefault(stem, []).append(((lon - lon0) * mlon, (lat - lat0) * mlat, np.radians(hdg), lift))
+
+    def world(x, y, z, at):
+        e0, n0, h, lift = at
+        return e0 + x * np.cos(h) - z * np.sin(h), n0 - x * np.sin(h) - z * np.cos(h), y + lift
+
+    grid = {}
+    for q, lines in before.items():
+        for at in places.get(q.stem, ()):
+            for l in lines:
+                kind, p = _xyz(l)
+                if p is None or kind == 'spot_params_bb_pm':
+                    continue
+                e, n, y = world(*p, at)
+                grid.setdefault((int(e // OWN_LIGHT_M), int(n // OWN_LIGHT_M)), []).append((e, n, y))
+
+    def owned(e, n, y):
+        ci, cj = int(e // OWN_LIGHT_M), int(n // OWN_LIGHT_M)
+        return any((a - e) ** 2 + (b - n) ** 2 + (c - y) ** 2 < OWN_LIGHT_M ** 2
+                   for di in (-1, 0, 1) for dj in (-1, 0, 1) for a, b, c in grid.get((ci + di, cj + dj), ()))
+
+    dropped = 0
+    for q in sorted(obj_dir.glob('*.obj')):
+        at = places.get(q.stem)
+        if not at:
+            continue
+        L = q.read_text(errors='replace').split('\n')
+        old = before.get(q, set())
+        new = [i for i, l in enumerate(L) if l.startswith('LIGHT_PARAM') and l.strip() not in old]
+        if not new:
+            continue
+        gone = set()
+        for i in new:
+            kind, p = _xyz(L[i])
+            if p is None or kind == 'spot_params_bb_pm':
+                continue
+            if 2 * sum(owned(*world(*p, a)) for a in at) >= len(at):
+                gone.add(p); dropped += 1
+        if gone:
+            L = [l for i, l in enumerate(L) if not (i in new and _xyz(l)[1] in gone)]
+            q.write_text('\n'.join(L))
+    return dropped
+
+
+# Pack floods packed close together (owner 2026-12-18, ESSA night frame rate): Orbx lights canopies, soffits and pier
+# undersides with rows of downlights 2-4 m apart, each a stock-style apron flood (spot_params_sp_pm) whose spill is drawn
+# over tens of metres of screen; ESSA placed ~2900 of them, 1100 with another within 3 m. Floods of one OBJ within
+# FLOOD_MERGE_M of each other (plan), FLOOD_MERGE_DY_M in height and aimed alike become one spill carrying their summed
+# candela (the same light on the ground), at the member nearest the group's middle; every lamp keeps its glow (bb_pm).
+FLOOD_MERGE_M, FLOOD_MERGE_DY_M, FLOOD_MERGE_COS, FLOOD_MERGE_MAX_CD = 4.0, 2.0, 0.8, 150000
+
+
+def _merge_floods(obj_dir):
+    """Merge each OBJ's close spot_params_sp_pm floods into one. Returns the number of spills removed."""
+    removed = 0
+    for q in sorted(obj_dir.glob('*.obj')):
+        L = q.read_text(errors='replace').split('\n')
+        F = []                                                        # (line index, pos, cd, dir)
+        for i, l in enumerate(L):
+            if not l.startswith('LIGHT_PARAM spot_params_sp_pm'):
+                continue
+            w = l.split()
+            try:
+                F.append((i, np.array([float(w[2]), float(w[3]), float(w[4])]), float(w[9].rstrip('cd')),
+                          np.array([float(w[10]), float(w[11]), float(w[12])])))
+            except (IndexError, ValueError):
+                continue
+        if len(F) < 2:
+            continue
+        P = np.array([f[1] for f in F]); D = np.array([f[3] for f in F])
+        D /= np.linalg.norm(D, axis=1, keepdims=True) + 1e-12
+        left = np.ones(len(F), bool); drop = set()
+        for k in np.argsort([-f[2] for f in F], kind='stable'):
+            if not left[k]:
+                continue
+            g = np.nonzero(left & (np.hypot(P[:, 0] - P[k, 0], P[:, 2] - P[k, 2]) < FLOOD_MERGE_M)
+                           & (np.abs(P[:, 1] - P[k, 1]) < FLOOD_MERGE_DY_M) & (D @ D[k] > FLOOD_MERGE_COS))[0]
+            left[g] = False
+            if len(g) < 2:
+                continue
+            j = g[int(np.argmin(np.linalg.norm(P[g] - P[g].mean(0), axis=1)))]
+            cd = int(round(min(FLOOD_MERGE_MAX_CD, sum(F[m][2] for m in g)), -2))
+            w = L[F[j][0]].split(); w[9] = f'{cd}cd'; L[F[j][0]] = ' '.join(w)
+            drop |= {F[m][0] for m in g if m != j}
+        if drop:
+            q.write_text('\n'.join(l for i, l in enumerate(L) if i not in drop)); removed += len(drop)
+    return removed
+
+
 def apply(pack, log=lambda m, lvl='info': print(m)):
     pack = Path(pack); obj_dir, tex_dir = pack / 'objects', pack / 'textures'
     _write_glass_textures(tex_dir); _covers.clear(); _furnished.clear(); _centres.clear()
@@ -1230,9 +1373,12 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             _relit(refs, name, soft.name); dimmed += 1
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
             _relit(refs, name, None); dropped += 1
+    own_lights = _light_lines(obj_dir)
     fixtures, lit_pieces = _fixture_lights(obj_dir, tex_dir, glass_files)
     floods = _lens_floods(obj_dir, tex_dir)
     masts = _mast_heads(obj_dir)
+    doubled = _drop_doubled_lights(Path(pack), obj_dir, own_lights)
+    merged = _merge_floods(obj_dir)
     aimed = _aim_at_stands(Path(pack), obj_dir)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
@@ -1241,7 +1387,9 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
         f'{glow} interior surface object(s) given a {int(GLOW * 100)} % night glow ({int(GLOW_CEILING * 100)} % ceilings) at '
         f'{GLOW_LUMINANCE} nits ({int(GLOW_FILL * 100)} % fill where the pack marks fixtures); {fixtures} interior fixture '
-        f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses, {masts} at unlit lamp masts, {aimed} aimed at the stand nearest them; '
+        f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses, {masts} at unlit lamp masts, {doubled} of these '
+        f'dropped beside the pack\'s own lights, {merged} flood(s) merged into a neighbour within {FLOOD_MERGE_M:g} m, '
+        f'{aimed} aimed at the stand nearest them; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 
