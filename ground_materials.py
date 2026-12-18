@@ -206,9 +206,17 @@ def decal_polygons(aprons, mats, tex_dir, polygons_dir, log=print):
         c, s = math.cos(poly.rotation), math.sin(poly.rotation)
         ou, ov = getattr(poly, 'uv_offset', (0.0, 0.0)) if tex is not None else (0.0, 0.0)
 
-        def pt(v):
+        def uv(v):
             e, nn = (v[1] - lon0) * m_lon, (v[0] - lat0) * m_lat
-            return (v[1], v[0], (c * e + s * nn) / rep - ou, (-s * e + c * nn) / rep - ov)
+            return (c * e + s * nn) / rep - ou, (-s * e + c * nn) / rep - ov
+        # whole repeats moved so every coordinate is >= 0: the DSF writer clamps negative ones to 0, which
+        # flattened KMFR's atlas labels (Q400, CRJ...) to one texel row
+        _uvs = [uv(v) for v in poly.vertices]
+        su, sv = math.floor(min(a for a, _ in _uvs)), math.floor(min(b for _, b in _uvs))
+
+        def pt(v):
+            a, b = uv(v)
+            return (v[1], v[0], a - su, b - sv)
         for tri in poly.triangles:
             vs = [poly.vertices[i] for i in tri]
             tile = (math.floor(sum(v[0] for v in vs) / 3), math.floor(sum(v[1] for v in vs) / 3))
