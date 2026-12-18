@@ -175,6 +175,8 @@ class TestSigns(unittest.TestCase):
         self.assertEqual(apt_native.translate_sign("dB<"), "{@Y}B{^l}")
         self.assertIsNone(apt_native.translate_sign("l[A]#"))
         self.assertEqual(apt_native.translate_sign("A"), "{@Y}A")
+        # X-Plane's space glyph is a bare "_"; "{_}" is no glyph ("Could not find tile 0" in Log.txt)
+        self.assertEqual(apt_native.translate_sign("d121 30"), "{@Y}121_30")
 
 
 class TestRunwayEnds(unittest.TestCase):

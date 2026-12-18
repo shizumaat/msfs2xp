@@ -157,7 +157,7 @@ def _text(s):
 # --- signs -----------------------------------------------------------------------
 
 _SIGN_GLYPHS = {">": "{^r}", "<": "{^l}", "^": "{^u}", "v": "{^d}", "'": "{^ru}", "`": "{^lu}",
-                "/": "{^ld}", "\\": "{^rd}", "_": "{_}", " ": "{_}", "|": "|", "-": "-"}
+                "/": "{^ld}", "\\": "{^rd}", "_": "_", " ": "_", "|": "|", "-": "-"}
 _SIGN_COLOURS = {"l": "{@L}", "d": "{@Y}", "i": "{@Y}", "u": "{@Y}", "m": "{@R}", "r": "{@R}"}
 
 
@@ -1443,6 +1443,27 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
     node_rows = [r for r in node_rows if r.split()[4] in used_ids]
     if len(node_rows) < n_before:
         report["unused taxi nodes left out"] = n_before - len(node_rows)
+        # X-Plane finds a 1202/1206 row's nodes by their place in the 1201 list, so the kept nodes are numbered
+        # 0..n-1 again ("Road edge has bad dst node" in Log.txt otherwise, CYYC 2026-12-18)
+        renum = {}
+        for k, r in enumerate(node_rows):
+            f = r.split()
+            renum[f[4]] = str(k)
+            f[4] = str(k)
+            if len(f) > 5 and f[5].startswith("n") and f[5][1:].isdigit():
+                f[5] = f"n{k}"
+            node_rows[k] = " ".join(f)
+
+        def _remap(rs):
+            out = []
+            for r in rs:
+                f = r.split()
+                if f[0] in ("1202", "1206"):
+                    f[1], f[2] = renum[f[1]], renum[f[2]]
+                    r = " ".join(f)
+                out.append(r)
+            return out
+        edge_rows, truck_rows = _remap(edge_rows), _remap(truck_rows)
     rows.append(f"1200 {_text(airport_name)}".rstrip())
     rows += node_rows + edge_rows + truck_rows
     report["taxi network nodes"] = len(node_rows)
