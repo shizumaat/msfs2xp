@@ -269,6 +269,9 @@ def _runway_rows(layout, transparent, report, markings=True):
         if not transparent and getattr(rw, "material", ""):
             import ground_materials  # fork: MSFS 2024 runways take their look from a stock material (KMFR: asphalt)
             surface = ground_materials.STOCK_SURFACE.get(rw.material, surface)
+            if surface == 1 and len(getattr(rw, "tint", ())) == 4 and rw.tint[3]:
+                b_, g_, r_ = rw.tint[:3]
+                surface = ground_materials.asphalt_shade(0.2126 * r_ + 0.7152 * g_ + 0.0722 * b_)
         mark = 0 if (transparent or not markings) else _marking_code(rw.marking_flags)
         # fork: MSFS 2024 records (KMFR, Jetbeam KPHX) leave every marking flag clear, and the sim still paints
         # the runway's standard markings, which no package draws itself: precision where the end has a precision
@@ -400,8 +403,91 @@ def _path_centre_lines(layout, plane, report):
         report["taxi path centre lines"] = report.get("taxi path centre lines", 0) + 1
     return rows
 
-def _line_rows(layout, plane, painted_lines, report):
+
+# Yellow taxiway marking codes (plain and black-bordered): centre lines, edges, hold shorts, ILS areas, boundaries.
+_YELLOW_LINES = set(range(1, 15)) | set(range(51, 65))
+
+
+def _stock_line_features(stock_block):
+    """The stock block's 120 line features: [(rows, [(lat, lon)...], codes)]."""
+    feats, cur = [], None
+    for line in stock_block or []:
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "120":
+            cur = ([line], [], set())
+            feats.append(cur)
+            continue
+        if cur is None:
+            continue
+        if parts[0] in ("111", "112", "113", "114", "115", "116"):
+            cur[0].append(line)
+            cur[1].append((float(parts[1]), float(parts[2])))
+            k = 5 if parts[0] in ("112", "114", "116") else 3
+            cur[2].update(int(t) for t in parts[k:] if t.isdigit() and int(t) < 100)
+            if parts[0] in ("113", "114", "115", "116"):
+                cur = None
+        else:
+            cur = None
+    return feats
+
+
+def _stock_runways_match(layout, stock_block, tol_m=60.0):
+    """The stock block's runways are this layout's (same ends within tol_m), so its markings fit."""
+    ends = []
+    for line in _stock_rows(stock_block, {"100"}):
+        f = line.split()
+        ends.append({(_norm_rwy(f[8]), float(f[9]), float(f[10])), (_norm_rwy(f[17]), float(f[18]), float(f[19]))})
+    if not ends or len(ends) != len([rw for rw in layout.runways if rw.surface != _WATER]):
+        return False
+    plane = _Plane(layout.lat, layout.lon)
+    stock = {n: plane.xy(la, lo) for e in ends for n, la, lo in e}
+    for rw in layout.runways:
+        if rw.surface == _WATER:
+            continue
+        for end, pos in zip((rw.primary, rw.secondary), runway_ends(rw)):
+            xy = stock.get(_norm_rwy(end.name))
+            if xy is None or math.dist(xy, plane.xy(*pos)) > tol_m:
+                return False
+    return True
+
+
+def _gateway_markings(layout, plane, stock_block, report):
+    """fork (Noah, 2026-12-17: adopt X-Plane's markings where the MSFS package relies on the sim's defaults): when the
+    matched Global Airports block has the same runways, its yellow taxiway markings (hand-drawn to the real airport,
+    curves included) replace what MSFS paints procedurally from the taxi paths and the package's own yellow lines,
+    which at KMFR cover a fraction of the taxiways. Returns (rows, polylines in local metres) or (None, None)."""
+    if not stock_block or not _stock_runways_match(layout, stock_block):
+        return None, None
+    rows, polys = [], []
+    for feat_rows, pts, codes in _stock_line_features(stock_block):
+        if codes and codes <= _YELLOW_LINES:
+            # lights stay the package's own (its light strings), not the gateway's as well
+            rows += [r if r.split()[0] == "120" else
+                     " ".join(t for i, t in enumerate(r.split())
+                              if i < (5 if r.split()[0] in ("112", "114", "116") else 3) or int(t) < 100)
+                     for r in feat_rows]
+            polys.append([plane.xy(*p) for p in pts])
+            report["gateway taxiway markings"] = report.get("gateway taxiway markings", 0) + 1
+    return (rows, polys) if rows else (None, None)
+
+
+def _covered_by(pts_xy, polys, tol=2.5, share=0.6):
+    """Most of a polyline lies within tol metres of one of polys."""
+    if len(pts_xy) < 2:
+        return False
+    samples = []
+    for a, b in zip(pts_xy, pts_xy[1:]):
+        n = max(1, int(math.dist(a, b) / 2.0))
+        samples += [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(n)]
+    segs = [(p, q) for poly in polys for p, q in zip(poly, poly[1:])]
+    near = sum(1 for x, y in samples if any(_point_seg_dist(x, y, *p, *q) <= tol for p, q in segs))
+    return near >= share * len(samples)
+
+def _line_rows(layout, plane, painted_lines, report, stock_block=None):
     rows = []
+    gateway, gateway_xy = _gateway_markings(layout, plane, stock_block, report) if painted_lines else (None, None)
     for ls in layout.light_strings:
         pts, closed = _closed(ls.vertices)
         rows += _linear_feature(ls.name or "Taxiway lights", pts, 0, ls.light_type, closed)
@@ -412,13 +498,18 @@ def _line_rows(layout, plane, painted_lines, report):
             code = _PAINTED.get(pl.style)
             if code is None:
                 continue
+            if gateway and (code[0] in _YELLOW_LINES
+                            or _covered_by([plane.xy(*v) for v in pl.vertices], gateway_xy)):
+                continue  # the gateway's yellow markings stand in (white tie-down Ts under its yellow ones go too)
             pts, closed = _closed(list(pl.vertices))
             if pl.style in _PAINTED_REVERSED:
                 pts = pts[::-1]
             rows += _linear_feature("Painted line", pts, code[0], code[1] if pl.lit else 0, closed)
             report["painted lines"] = report.get("painted lines", 0) + 1
 
-    if painted_lines:
+    if gateway:
+        rows += gateway
+    elif painted_lines:
         rows += _path_centre_lines(layout, plane, report)
 
     # No light strings: light the taxiways from the taxi path flags, the way
@@ -1019,6 +1110,36 @@ def _width_class_from_span(span_m):
     return "F"
 
 
+
+def _drop_route_islands(edge_rows, report):
+    """Taxi route edges in a part of the network that reaches no runway edge go (with their 1204 rows): X-Plane 12 logs
+    "Taxiway ... connects to a non-existing runway. X-Plane cannot build the taxi net" for such an island (KMFR: one
+    two-node stub south of the GA apron) and then builds no taxi net at all. Kept when the airport has no runway edges."""
+    groups, cur = [], None
+    for row in edge_rows:
+        if row.startswith("1202 "):
+            cur = [row]
+            groups.append(cur)
+        elif cur is not None:
+            cur.append(row)
+    parent = {}
+
+    def find(n):
+        while parent.setdefault(n, n) != n:
+            parent[n] = parent[parent[n]]
+            n = parent[n]
+        return n
+    for g in groups:
+        f = g[0].split()
+        parent[find(f[1])] = find(f[2])
+    live = {find(g[0].split()[1]) for g in groups if g[0].split()[4:5] == ["runway"]}
+    if not live:
+        return edge_rows
+    kept = [g for g in groups if find(g[0].split()[1]) in live]
+    if len(kept) < len(groups):
+        report["taxi route island edges dropped"] = len(groups) - len(kept)
+    return [row for g in kept for row in g]
+
 def _network_rows(layout, plane, stock_block, airport_name, report):
     nodes = layout.taxi_nodes
     n_nodes = len(nodes)
@@ -1149,6 +1270,7 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
                 apt_dat._parse_stock_taxi_nodes(stock_block), apt_dat._parse_stock_truck_edges(stock_block),
                 native_positions):
             truck_rows.append(f"1206 {new_a} {new_b} {direction}")
+    edge_rows = _drop_route_islands(edge_rows, report)
     rows.append(f"1200 {_text(airport_name)}".rstrip())
     rows += node_rows + edge_rows + truck_rows
     report["taxi network nodes"] = len(node_rows)
@@ -1238,7 +1360,7 @@ def build_native_airport(layout, stock_block=None, runway_surface="transparent",
     rows += _pavement_rows(layout, report, apron_surface)
     if traced_pavement is not None:
         rows += _traced_rows(traced_pavement([_runway_quad(rw) for rw in layout.runways if rw.surface != _WATER]), report)
-    rows += _line_rows(layout, plane, painted_lines, report)
+    rows += _line_rows(layout, plane, painted_lines, report, stock_block)
     rows += boundary
     rows += _point_rows(layout, stock_block, kind, report)
     rows += light_objects

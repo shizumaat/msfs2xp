@@ -64,6 +64,20 @@ STOCK_SURFACE = {
 }
 
 
+def asphalt_shade(lum):
+    """X-Plane 12 asphalt (apt.dat 1200 codes, WED's names) for a tint luminance: MSFS darkens its stock asphalt with the
+    tint, and plain 'Asphalt' (1) reads far lighter than MSFS's (KMFR GA apron). None: no tint, Asphalt D."""
+    if lum is None:
+        return 27                     # Asphalt D
+    if lum <= 40:
+        return 35                     # Asphalt D3
+    if lum <= 65:
+        return 31                     # Asphalt D2
+    if lum <= 90:
+        return 27                     # Asphalt D
+    return 1
+
+
 def _bgra(tint):
     b, g, r, a = tint if len(tint) == 4 else (0, 0, 0, 0)
     return r, g, b, a
@@ -80,6 +94,8 @@ def classify(poly, mats, majority):
     r, g, b, a = _bgra(poly.tint)
     stock = STOCK_SURFACE.get(poly.material)
     if stock is not None and not (a and max(r, g, b) - min(r, g, b) > PAINT_SAT):
+        if stock == 1:
+            return 'pavement', asphalt_shade(0.2126 * r + 0.7152 * g + 0.0722 * b if a else None)
         return 'pavement', stock
     if a == 0:
         return 'pavement', majority.get(poly.material, 2)          # untinted, unknown: aprons are mostly concrete

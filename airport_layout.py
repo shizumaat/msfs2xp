@@ -178,6 +178,7 @@ class Runway:
     primary: RunwayEnd
     secondary: RunwayEnd
     material: str = ""  # MSFS 2024: the runway's ground material GUID (record offset 76)
+    tint: tuple = ()  # MSFS 2024: its tint, BGRA (offset 92)
 
     @property
     def edge_lights(self):
@@ -547,6 +548,7 @@ def _parse_runway(rec, msfs):
     if msfs and len(rec) >= 92 and any(rec[76:92]):
         import uuid
         rw.material = str(uuid.UUID(bytes_le=bytes(rec[76:92])))
+        rw.tint = tuple(rec[92:96])
     start = _find_subrecord_start(rec, _RUNWAY_HEAD_CANDIDATES, _KNOWN_RUNWAY_SUBRECORDS)
     if start is None:
         return rw
