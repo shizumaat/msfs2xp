@@ -73,6 +73,11 @@ class MeshIR:
     draped_layer_group: str = "markings"
     double_sided: bool = False
     alpha_mode: str = "OPAQUE"  # OPAQUE | BLEND | MASK
+    # the glTF alphaMode as the package authored it: BLEND layers with an opaque texture are drawn OPAQUE (alpha_mode) but
+    # MSFS still blends them over its opaque ground (draped_merge band routing)
+    authored_alpha_mode: str | None = None
+    # share of the texture's texels at least half opaque (draped OPAQUE/MASK layers only; None otherwise)
+    texture_opaque_frac: float | None = None
     alpha_cutoff: float = 0.5
     lights: list = field(default_factory=list)  # list[LightEntry] -- only for the "_lights" pseudo-sub-object
     # The night and normal-map textures the .obj was written with. Without

@@ -152,7 +152,20 @@ def _is_marking_model(names):
     return any(k in str(n).lower() for n in names or () for k in _MARKING_MODEL_KEYWORDS)
 
 
-def _draped_group_for_texture(texture, names=None):
+# An opaque draped layer (authored glTF alpha mode OPAQUE or MASK) covering at least _OPAQUE_BASE_MIN_M2 whose names say nothing of what it
+# is (no keyword above) is the backdrop under everything, not paint: MSFS draws opaque ground first and blends the BLEND
+# decals over it. It goes to the bottom (ground) band: in the base band it ranked above the pack's tiled concrete by size.
+# An authored BLEND layer whose texture has no real alpha (drawn OPAQUE here, mesh_convert) is a pavement surface blended
+# over the opaque pavement (LSGG's jsd_lsgg_gr1 baked pavement atlases over its MASK concrete tiles; ESSA's jsd_essa asphalt
+# over its apron), so it goes to the wear band: over base pavement, under paint, and under the smaller dirt decals there
+# (bigger ranks underneath). In the markings band it ranked above the pack's taxi lines and hid them. Jetstream LSGG's LSGG_GP_01_Base_30cm (a 30 cm orthophoto of the airport, MASK) and GP_02 5 cm road photos fell
+# to the markings default and covered every grime/marking decal (runways band) with blurred imagery (owner 2026-12-18).
+_OPAQUE_BASE_MIN_M2 = 2000.0
+# ...and whose texture is at least a quarter opaque: photo sheets run 38-86 % (LSGG), a MASK cut-out marking (ESSA runway.dds) 8 %
+_OPAQUE_BASE_MIN_FRAC = 0.25
+
+
+def _draped_group_for_texture(texture, names=None, alpha_mode=None, area=None, drawn_opaque=False, opaque_frac=None):
     """Which of the five ordered draped draw bands a same-texture layer
     belongs in, by keyword match on its texture file name -- see the
     _DRAPED_GROUP_* comment. Order of the checks matters: a solid
@@ -179,7 +192,23 @@ def _draped_group_for_texture(texture, names=None):
         return _DRAPED_GROUP_BASE
     if any(k in name for k in _WEAR_KEYWORDS):
         return _DRAPED_GROUP_WEAR
+    if (area or 0.0) >= _OPAQUE_BASE_MIN_M2 and not _is_marking_model(names):
+        if alpha_mode in ("OPAQUE", "MASK") and (opaque_frac is None or opaque_frac >= _OPAQUE_BASE_MIN_FRAC):
+            return _DRAPED_GROUP_GROUND
+        if alpha_mode == "BLEND" and drawn_opaque:
+            return _DRAPED_GROUP_WEAR
     return _DRAPED_GROUP_LINES
+
+
+def _draped_group(ir, names, area=None):
+    """_draped_group_for_texture for a MeshIR: its texture, alpha mode and area (footprint, else surface)."""
+    if area is None:
+        area = ir.footprint_area_m2
+        if area is None and len(ir.positions):
+            area = _mesh_surface_area(ir.positions, ir.indices)
+    authored = getattr(ir, "authored_alpha_mode", None)   # older IRs (cache) lack it: their routing is left as it was
+    return _draped_group_for_texture(ir.texture, names, authored, area, ir.alpha_mode != "BLEND",
+                                     getattr(ir, "texture_opaque_frac", None))
 
 
 # One MSFS ground-poly material is exported as dozens of near-identical
@@ -1262,7 +1291,14 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
             merged_alpha_mode = "MASK"
         else:
             merged_alpha_mode = "OPAQUE"
-        merged_group = _draped_group_for_texture(texture, [ir.name for _, ir in members] + [e.get("name", "") for e, _ in members])
+        _authored = {getattr(ir, "authored_alpha_mode", None) for _, ir in members}
+        merged_group = _draped_group_for_texture(
+            texture, [ir.name for _, ir in members] + [e.get("name", "") for e, _ in members],
+            "BLEND" if "BLEND" in _authored or None in _authored else ("MASK" if "MASK" in _authored else "OPAQUE"),
+            sum((ir.footprint_area_m2 if ir.footprint_area_m2 is not None
+                 else (_mesh_surface_area(ir.positions, ir.indices) if len(ir.positions) else 0.0)) for _, ir in members),
+            merged_alpha_mode != "BLEND",
+            min((f for f in (getattr(ir, "texture_opaque_frac", None) for _, ir in members) if f is not None), default=None))
 
         # No vertex-to-vertex position weld for painted markings (not
         # needed -- _component_size_split reads the source objects' own
@@ -1356,7 +1392,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
             area = _mesh_surface_area(ir.positions, ir.indices)
         single_texture[key] = ir.texture
         single_areas[key] = area or 0.0
-        single_groups[key] = _draped_group_for_texture(ir.texture, [ir.name, entry.get("name", "")])
+        single_groups[key] = _draped_group(ir, [ir.name, entry.get("name", "")], area or 0.0)
         single_families[key] = _family_key(ir.texture)
 
         # Seam-weld an unmerged base-pavement mesh's tiles too -- LHBP's
@@ -1569,7 +1605,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                                     "positions": _pp, "indices": s_ir.indices})
         for entry in passthrough:
             ir = _load_candidate(obj_dir, entry.get("name", ""))
-            _pg = _draped_group_for_texture(ir.texture, [ir.name, entry.get("name", "")]) if ir is not None else None
+            _pg = _draped_group(ir, [ir.name, entry.get("name", "")]) if ir is not None else None
             if (ir is None or not len(ir.positions) or _pg not in _PAVEMENT_FILL_BANDS):
                 continue
             pave_pieces.append({"texture": ir.texture, "alpha": ir.alpha_mode,
@@ -1602,7 +1638,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                 if ir is None or not len(ir.positions):
                     continue
                 allp.append({"kind": "passthrough", "stem": entry["name"], "texture": ir.texture,
-                             "group": _draped_group_for_texture(ir.texture, [ir.name, entry.get("name", "")]), "alpha": ir.alpha_mode,
+                             "group": _draped_group(ir, [ir.name, entry.get("name", "")]), "alpha": ir.alpha_mode,
                              "pos": _to_tile_frame(ir, entry["lat"], entry["lon"], entry.get("hdg", 0.0)),
                              "idx": np.asarray(ir.indices)})
             for bi, bm in enumerate(bridge_meshes):

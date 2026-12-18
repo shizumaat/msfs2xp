@@ -131,6 +131,7 @@ class MatBuilder:
         self.base_color_linear = None     # the glTF baseColorFactor rgb as authored (linear), for exact swatches
         self.stated_metallic = 0.0
         self.alpha_mode = "OPAQUE"
+        self.authored_alpha_mode = "OPAQUE"   # fork: the glTF alphaMode as authored, before opaque-texture downgrades
         self.alpha_cutoff = 0.5
         self.double_sided = False
         self.is_glass = False
@@ -1271,6 +1272,19 @@ def _texture_has_real_transparency(png_path):
         return alpha_min < _REAL_TRANSPARENCY_ALPHA_THRESHOLD
     except Exception:
         return False
+
+
+def _texture_opaque_fraction(png_path):
+    """Share of a texture's texels at least half opaque (a 256 px copy), or None when it can't be read. Tells an opaque
+    ground photo or pavement sheet (mostly opaque, cut-outs at most) from a cut-out marking (threshold bars: 8 %)."""
+    try:
+        with Image.open(png_path) as img:
+            a = img.convert("RGBA").getchannel("A")
+            a.thumbnail((256, 256))
+            h = a.histogram()
+        return sum(h[128:]) / max(1, sum(h))
+    except Exception:
+        return None
 
 
 def save_as_png(raw_bytes, out_png_path, fallback_color):
@@ -2813,6 +2827,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                         builder.stated_metallic = float(pbr.get("metallicFactor", 0.0) or 0.0)
 
                         builder.alpha_mode = mat.get("alphaMode", "OPAQUE")
+                        builder.authored_alpha_mode = builder.alpha_mode
                         builder.alpha_cutoff = mat.get("alphaCutoff", 0.5)
                         builder.double_sided = bool(mat.get("doubleSided", False))
 
@@ -4245,6 +4260,10 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 draped_layer_offset=(draped_layer_offsets.get(builder_key) if builder_is_draped else None),
                 double_sided=builder.double_sided,
                 alpha_mode=builder.alpha_mode,
+                authored_alpha_mode=builder.authored_alpha_mode,
+                texture_opaque_frac=(_texture_opaque_fraction(textures_dir / builder.texture_name)
+                                     if builder_is_draped and builder.texture_name
+                                     and builder.authored_alpha_mode in ("OPAQUE", "MASK") else None),
                 alpha_cutoff=builder.alpha_cutoff,
                 footprint_area_m2=builder_footprint_area,
                 proximity_dataref=builder.proximity_dataref,
