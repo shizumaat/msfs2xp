@@ -368,6 +368,22 @@ def _piece_files(obj_dir, piece):
             yield q
 
 
+def _raster(lo, hi, y, batch=4_000_000):
+    """[(cells (n, 2), values (n,))]: every grid cell from lo to hi (inclusive, per row) with that row's y, in batches"""
+    w = hi[:, 0] - lo[:, 0] + 1; h = hi[:, 1] - lo[:, 1] + 1; n = w * h
+    out, start = [], 0
+    ends = np.cumsum(n)
+    while start < len(n):
+        stop = int(np.searchsorted(ends, (ends[start - 1] if start else 0) + batch, 'right'))
+        stop = max(stop, start + 1)
+        nn = n[start:stop]; rows = np.repeat(np.arange(start, stop), nn)
+        off = np.arange(int(nn.sum())) - np.repeat(np.cumsum(nn) - nn, nn)
+        ww = w[rows]
+        out.append((np.stack([lo[rows, 0] + off % ww, lo[rows, 1] + off // ww], 1), y[rows]))
+        start = stop
+    return out
+
+
 def _model_cover(p, glass_files):
     """Which side of a wall pane is the building's inside: the side with the model's own (non-glass) geometry above the pane's
     middle a few metres out, i.e. under a roof or a floor above. The plan centre alone fails on long or L-shaped terminals
@@ -376,7 +392,7 @@ def _model_cover(p, glass_files):
     key = _piece(p)
     if not key: return None
     if key not in _covers:
-        top = {}
+        cells = []
         for q in _piece_files(p.parent, key):
             if q in glass_files:
                 continue
@@ -390,13 +406,15 @@ def _model_cover(p, glass_files):
             lo = np.floor(T[:, :, [0, 2]].min(1) / COVER_CELL).astype(int)
             hi = np.floor(T[:, :, [0, 2]].max(1) / COVER_CELL).astype(int)
             ym = T[:, :, 1].max(1)
-            for (x0, z0), (x1, z1), y in zip(lo, hi, ym):
-                if (x1 - x0 + 1) * (z1 - z0 + 1) > 2500:        # a huge sheet: its middle only
-                    x0 = x1 = (x0 + x1) // 2; z0 = z1 = (z0 + z1) // 2
-                for x in range(x0, x1 + 1):
-                    for z in range(z0, z1 + 1):
-                        if top.get((x, z), -1e9) < y:
-                            top[(x, z)] = y
+            huge = (hi[:, 0] - lo[:, 0] + 1) * (hi[:, 1] - lo[:, 1] + 1) > 2500     # a huge sheet: its middle only
+            mid = (lo[huge] + hi[huge]) // 2; lo[huge] = mid; hi[huge] = mid
+            cells += _raster(lo, hi, ym)
+        top = {}
+        if cells:                                                       # each cell's highest triangle (speed: no Python raster)
+            K = np.concatenate([k for k, _ in cells]); Y = np.concatenate([y for _, y in cells])
+            uk, inv = np.unique(K, axis=0, return_inverse=True)
+            best = np.full(len(uk), -np.inf); np.maximum.at(best, inv.ravel(), Y)
+            top = {(int(a), int(b)): y for (a, b), y in zip(uk, best)}
         _covers[key] = top
     top = _covers[key]
     if not top: return None
@@ -426,7 +444,7 @@ def _model_furnished(p, glass_files):
     key = _piece(p)
     if not key: return None
     if key not in _furnished:
-        grid, xs, zs = {}, [], []
+        grid, xs, zs, parts = {}, [], [], []
         for q in _piece_files(p.parent, key):
             if q in glass_files:
                 continue
@@ -437,9 +455,15 @@ def _model_furnished(p, glass_files):
             xs += [V[:, 0].min(), V[:, 0].max()]; zs += [V[:, 2].min(), V[:, 2].max()]
             if not INTERIOR_RE.search(q.name[len(key[0]):]):
                 continue
-            for c in V[np.array(I)].reshape(-1, 3, 3).mean(1):
-                k = (int(np.floor(c[0] / 2)), int(np.floor(c[2] / 2)))
-                lo, hi = grid.get(k, (1e9, -1e9)); grid[k] = (min(lo, c[1]), max(hi, c[1]))
+            C = V[np.array(I)].reshape(-1, 3, 3).mean(1)
+            parts.append((np.floor(C[:, [0, 2]] / 2).astype(np.int64), C[:, 1]))
+        if parts:                                                       # each 2 m cell's lowest and highest interior point
+            K = np.concatenate([k for k, _ in parts]); Y = np.concatenate([y for _, y in parts])
+            uk, inv = np.unique(K, axis=0, return_inverse=True); inv = inv.ravel()
+            lo = np.full(len(uk), 1e9); hi = np.full(len(uk), -1e9)
+            np.minimum.at(lo, inv, Y); np.maximum.at(hi, inv, Y)
+            for (a, b), l, h in zip(uk, lo, hi):
+                grid[(int(a), int(b))] = (l, h)
         big = xs and max(max(xs) - min(xs), max(zs) - min(zs)) >= SHELL_MIN_EXTENT
         _furnished[key] = grid if big else None
     grid = _furnished[key]
@@ -536,6 +560,11 @@ def _drop_giant_sheets(path):
     def edges(T):
         P = V[T]
         return np.max([np.linalg.norm(P[:, a] - P[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))], axis=0)
+    # speed: the limit is never under GIANT_EDGE_M, so a file with no longer edge drops nothing and needs no model size
+    # (the model-size walk re-reads every sibling OBJ: about a third of this pass at CYYC)
+    whole = np.array(I[:len(I) - len(I) % 3], dtype=int).reshape(-1, 3)
+    whole = whole[(whole < len(V)).all(1)] if len(whole) else whole
+    if not len(whole) or not (edges(whole) > GIANT_EDGE_M).any(): return 0
     size = _model_size(path)
     limit = max(GIANT_EDGE_M, 3.0 * size)          # a terminal's own long roof panels stay
     for l in body:
@@ -552,8 +581,39 @@ def _drop_giant_sheets(path):
     res += [l for l in L if l.startswith('VT ')] + ['']
     res += ['IDX10 ' + ' '.join(map(str, NI[k:k + 10])) for k in range(0, len(NI) - len(NI) % 10, 10)]
     res += [f'IDX {i}' for i in NI[len(NI) - len(NI) % 10:]] + [''] + out
-    path.write_text('\n'.join(res) + '\n')
+    tmp = path.with_name(path.name + '.xpab-tmp')                       # whole-file swap: a sibling's model size, read in another
+    tmp.write_text('\n'.join(res) + '\n'); tmp.replace(path)          # process meanwhile, never sees half a file
     return n
+
+
+def _giants_worker(paths):
+    return sum(_drop_giant_sheets(Path(p)) for p in paths)
+
+
+def _drop_giant_sheets_all(paths):
+    """_drop_giant_sheets on every file, spread over processes. Order does not matter: a file only loses triangles with an edge
+    over GIANT_EDGE_M, which _ordinary_extent (the model sizes) already leaves out, so no file's result depends on another's."""
+    def one_by_one():
+        _sizes.clear()
+        return sum(_drop_giant_sheets(p) for p in paths)
+    return _pooled(_giants_worker, [str(p) for p in paths], one_by_one, chunked=False)
+
+
+def _pooled(worker, jobs, serial, chunked=True):
+    """sum(worker(chunk)) over jobs split across processes (jobs interleaved, so big ones spread); serial() where there is no
+    pool or too little to share. Every job must touch only its own files."""
+    import os
+    workers = min(8, os.cpu_count() or 1)
+    if workers < 2 or len(jobs) < 16:
+        return serial()
+    n = workers * 4
+    chunks = [jobs[k::n] for k in range(n)]
+    try:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            return sum(ex.map(worker, chunks))
+    except Exception:                                                   # noqa: BLE001  no pool (frozen, sandboxed): one by one
+        return serial()
 
 
 BRIDGE_RE = re.compile(r'(?<!jet)bridge(?!beam)', re.I)
@@ -603,15 +663,30 @@ def _is_glass(p, L):
 
 def _tris(L):
     """(vertices (n, 3), [(line index, start, count)], indices) of an OBJ8's lines."""
-    V, I, spans = [], [], []
+    vt, ix, spans = [], [], []
     for k, l in enumerate(L):
         if l.startswith('VT '):
-            V.append([float(x) for x in l.split()[1:4]])
+            vt.append(l)
         elif l.startswith('IDX'):
-            I += [int(x) for x in l.split()[1:]]
+            ix.append(l)
         elif l.startswith('TRIS '):
             w = l.split(); spans.append((k, int(w[1]), int(w[2])))
-    return np.array(V, np.float64).reshape(-1, 3), spans, I
+    return _vt_xyz(vt), spans, _idx(ix)
+
+
+def _vt_xyz(lines):
+    """the x y z of VT lines, (n, 3): the same floats as float() on each, read in one pass (speed)"""
+    if not lines: return np.zeros((0, 3))
+    w = ' '.join(lines).split()
+    per = len(w) // len(lines)
+    if per * len(lines) == len(w) and all(x == 'VT' for x in w[0::per]):   # every VT line the same width (our OBJs)
+        return np.array(list(map(float, [x for k in range(1, 4) for x in w[k::per]])), np.float64).reshape(3, -1).T.copy()
+    return np.array([[float(x) for x in l.split()[1:4]] for l in lines], np.float64).reshape(-1, 3)
+
+
+def _idx(lines):
+    """the indices of IDX / IDX10 lines, in order, as a list of ints"""
+    return [int(x) for x in ' '.join(lines).split() if x[0] != 'I']
 
 
 def _drop_tris(L, drop):
@@ -733,10 +808,17 @@ def _separate_from_opaque(files, obj_dir):
             T = V[np.array(I)].reshape(-1, 3, 3)
             N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); A = np.linalg.norm(N, axis=1); ok = A > 1e-9
             T, N = T[ok], N[ok] / A[ok, None]
-            for t, n in zip(T, N):
-                grid.setdefault(tuple((t.mean(0) // 2).astype(int)), []).append((t, n))
+            if len(T):
+                grid.setdefault('T', []).append(T); grid.setdefault('N', []).append(N)
         if not grid:
             continue
+        # speed: each 2 m cell's triangles as arrays, so a pane's 27 neighbouring cells are screened at once; only those that
+        # pass a slightly looser screen go through the exact test below, whose answer (any hit) does not depend on the order
+        T, N = np.concatenate(grid['T']), np.concatenate(grid['N'])
+        K = (T.mean(1) // 2).astype(int)
+        uk, inv = np.unique(K, axis=0, return_inverse=True); inv = inv.ravel()
+        order = np.argsort(inv, kind='stable'); parts = np.split(order, np.flatnonzero(np.diff(inv[order])) + 1)
+        packed = {tuple(int(x) for x in uk[inv[g[0]]]): (T[g], N[g]) for g in parts}
         for p in ps:
             L = files[p]
             V, spans, I = _tris(L)
@@ -748,20 +830,19 @@ def _separate_from_opaque(files, obj_dir):
                     T = V[t]; n = np.cross(T[1] - T[0], T[2] - T[0]); a = np.linalg.norm(n)
                     if a < 1e-9: continue
                     n = n / a; c = T.mean(0); cell = tuple((c // 2).astype(int)); hit = False
-                    for dx in (-1, 0, 1):
-                        for dy in (-1, 0, 1):
-                            for dz in (-1, 0, 1):
-                                for U, un in grid.get((cell[0] + dx, cell[1] + dy, cell[2] + dz), ()):
-                                    if abs(un @ n) < 0.995 or abs(un @ (c - U[0])) > COPLANAR_M: continue
-                                    v0, v1, v2 = U[1] - U[0], U[2] - U[0], c - U[0]
-                                    d00, d01, d11 = v0 @ v0, v0 @ v1, v1 @ v1; den = d00 * d11 - d01 * d01
-                                    if abs(den) < 1e-12: continue
-                                    v = (d11 * (v2 @ v0) - d01 * (v2 @ v1)) / den
-                                    w = (d00 * (v2 @ v1) - d01 * (v2 @ v0)) / den
-                                    if v >= -0.01 and w >= -0.01 and v + w <= 1.01: hit = True; break
-                                if hit: break
-                            if hit: break
-                        if hit: break
+                    near = [packed[k] for k in ((cell[0] + dx, cell[1] + dy, cell[2] + dz)
+                                                for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)) if k in packed]
+                    if near:
+                        UU = np.concatenate([u for u, _ in near]); UN = np.concatenate([un for _, un in near])
+                        keep = (np.abs(UN @ n) >= 0.995 - 1e-6) & (np.abs(np.einsum('ij,ij->i', UN, c - UU[:, 0])) <= COPLANAR_M + 1e-6)
+                        for U, un in zip(UU[keep], UN[keep]):
+                            if abs(un @ n) < 0.995 or abs(un @ (c - U[0])) > COPLANAR_M: continue
+                            v0, v1, v2 = U[1] - U[0], U[2] - U[0], c - U[0]
+                            d00, d01, d11 = v0 @ v0, v0 @ v1, v1 @ v1; den = d00 * d11 - d01 * d01
+                            if abs(den) < 1e-12: continue
+                            v = (d11 * (v2 @ v0) - d01 * (v2 @ v1)) / den
+                            w = (d00 * (v2 @ v1) - d01 * (v2 @ v0)) / den
+                            if v >= -0.01 and w >= -0.01 and v + w <= 1.01: hit = True; break
                     if not hit: continue
                     cover = _model_cover(p, set(files))
                     side = cover(V, t, (n[0], n[2])) if cover and abs(n[1]) <= 0.5 else None
@@ -956,20 +1037,91 @@ def _components(V, I):
     if not len(V) or not len(I): return []
     key = np.round(V / 0.01).astype(np.int64)
     _, inv = np.unique(key, axis=0, return_inverse=True); inv = inv.ravel()
-    par = np.arange(inv.max() + 1)
-    def find(a):
-        while par[a] != a:
-            par[a] = par[par[a]]; a = par[a]
-        return a
-    for t in inv[I]:
-        a = find(t[0])
-        for b in t[1:]:
-            rb = find(b)
-            if rb != a: par[rb] = a
-    groups = {}
-    for t in I:
-        groups.setdefault(find(inv[t[0]]), []).append(t)
-    return [V[np.unique(np.array(ts).ravel())] for ts in groups.values()]
+    # speed: connected positions by min-label propagation with pointer jumping instead of a Python union-find
+    TI = inv[I]
+    lab = np.arange(inv.max() + 1)
+    a, b = np.concatenate([TI[:, 0], TI[:, 1], TI[:, 2]]), np.concatenate([TI[:, 1], TI[:, 2], TI[:, 0]])
+    while True:
+        m = np.minimum(lab[a], lab[b])
+        new = lab.copy(); np.minimum.at(new, a, m); np.minimum.at(new, b, m)
+        new = new[new]
+        while True:
+            nn = new[new]
+            if np.array_equal(nn, new): break
+            new = nn
+        if np.array_equal(new, lab): break
+        lab = new
+    tl = lab[TI[:, 0]]                                                  # each triangle's group
+    order = np.argsort(tl, kind='stable'); st = tl[order]
+    cut = np.flatnonzero(np.diff(st)) + 1
+    parts = np.split(order, cut)                                        # triangle indices per group, by group label
+    firsts = np.array([p[0] for p in parts])
+    I = np.asarray(I)
+    return [V[np.unique(I[parts[k]].ravel())] for k in np.argsort(firsts)]   # groups in order of their first triangle
+
+
+def _mast_piece(files):
+    """_mast_heads for one model piece's files (pieces are independent: each writes only its own files). Returns the count."""
+    files = [Path(q) for q in files]
+    total = 0
+    geo, lit = {}, []
+    for q in files:
+        L = q.read_text(errors='replace').splitlines()
+        rows = [l for l in L if l.startswith('VT ')]
+        for l in L:
+            if l.startswith('LIGHT_PARAM') and ('spot_params_sp' in l or 'full_custom_halo' in l):
+                w = l.split(); lit.append((float(w[2]), float(w[3]), float(w[4])))
+        if not rows: continue
+        V = _vt_xyz(rows)
+        I = _idx([l for l in L if l.startswith('IDX')])
+        I = np.array(I[:len(I) // 3 * 3], dtype=int).reshape(-1, 3)
+        geo[q] = (V, I[(I < len(V)).all(1)] if len(I) else I)
+    if not geo: return 0
+    allV = np.concatenate([V for V, _ in geo.values() if len(V)])
+    if np.ptp(allV[:, 1]) < MAST_MIN_H_M: return 0
+    ck = np.stack([np.floor(allV[:, 0] / 2), np.floor(allV[:, 2] / 2)], 1).astype(np.int64)
+    uk, inv = np.unique(ck, axis=0, return_inverse=True)
+    top_y = np.full(len(uk), -1e9); np.maximum.at(top_y, inv.ravel(), allV[:, 1])
+    cells = {(int(a), int(b)): float(y) for (a, b), y in zip(uk, top_y)}
+    ground = float(allV[:, 1].min())
+    comps = {q: _components(V, I) for q, (V, I) in geo.items()}
+    heads = [P for cs in comps.values() for P in cs
+             if np.ptp(P[:, 1]) < 3.0 and 0.0 < max(np.ptp(P[:, 0]), np.ptp(P[:, 2])) <= MAST_HEAD_EXT_M]
+    if not heads: return 0
+    hc = np.array([[P[:, 0].mean(), P[:, 1].min(), P[:, 2].mean(), max(np.ptp(P[:, 0]), np.ptp(P[:, 2]))] for P in heads])
+    add = {}
+    for q, cs in comps.items():
+        for P in cs:
+            ext = max(np.ptp(P[:, 0]), np.ptp(P[:, 2])); h = np.ptp(P[:, 1])
+            if h < MAST_MIN_H_M or ext > MAST_POLE_EXT_M or h < 6 * max(ext, 0.05): continue
+            cx, cz, top = P[:, 0].mean(), P[:, 2].mean(), P[:, 1].max()
+            near = (np.hypot(hc[:, 0] - cx, hc[:, 2] - cz) < 0.5) & (np.abs(hc[:, 1] - top) < 1.5) & (hc[:, 3] > ext * 1.1)
+            if not near.any(): continue
+            ring = [(dx, dz, cells[k]) for dx in range(-5, 6) for dz in range(-5, 6) if max(abs(dx), abs(dz)) >= 2
+                    and (k := (int(np.floor(cx / 2)) + dx, int(np.floor(cz / 2)) + dz)) in cells]
+            if not ring: continue
+            hs = np.array([r[2] for r in ring])
+            if top - np.median(hs) < MAST_ABOVE_M: continue
+            head_y = float(hc[near][:, 1].min())
+            if any(np.hypot(a - cx, c - cz) < MAST_LIT_M and abs(b - head_y) < MAST_LIT_M for a, b, c in lit): continue
+            w = np.clip(hs.max() - hs, 0, None)
+            vx, vz = float(sum(r[0] * wi for r, wi in zip(ring, w))), float(sum(r[1] * wi for r, wi in zip(ring, w)))
+            vl = np.hypot(vx, vz)
+            d = (0.5 * vx / vl, -0.86603, 0.5 * vz / vl) if np.ptp(hs) > 2.0 and vl > 1e-6 else (0.0, -1.0, 0.0)
+            cd = int(round(min(LENS_MAX_CD, max(LENS_MIN_CD, LENS_CD_PER_M2 * (head_y - ground) ** 2)), -2))
+            add.setdefault(q, []).append(
+                f'LIGHT_PARAM spot_params_sp_pm {cx:.4f} {head_y - 0.1:.4f} {cz:.4f} 1.0000 0.9300 0.8200 1 {cd}cd '
+                f'{d[0]:.5f} {d[1]:.5f} {d[2]:.5f} {LENS_WIDTH:.4f}')
+            add[q].append(f'LIGHT_PARAM spot_params_bb_pm {cx:.4f} {head_y - 0.1:.4f} {cz:.4f} 1.0000 0.9300 0.8200 '
+                          f'{LENS_BB_CD}cd 0 0 0 1')
+            lit.append((cx, head_y, cz))
+    for q, out in add.items():
+        q.write_text(q.read_text(errors='replace').rstrip('\n') + '\n' + '\n'.join(out) + '\n'); total += len(out) // 2
+    return total
+
+
+def _mast_chunk(chunk):
+    return sum(_mast_piece(fs) for fs in chunk)
 
 
 def _mast_heads(obj_dir):
@@ -979,63 +1131,8 @@ def _mast_heads(obj_dir):
         if '_lights' in q.name or '__t' in q.name or 'dlrank' in q.name: continue
         k = _piece(q)
         if k and not MAST_NOT_RE.search(k[0]): pieces.setdefault(k, []).append(q)
-    total = 0
-    for key, files in sorted(pieces.items()):
-        geo, lit = {}, []
-        for q in files:
-            L = q.read_text(errors='replace').splitlines()
-            rows = [l.split() for l in L if l.startswith('VT ')]
-            for l in L:
-                if l.startswith('LIGHT_PARAM') and ('spot_params_sp' in l or 'full_custom_halo' in l):
-                    w = l.split(); lit.append((float(w[2]), float(w[3]), float(w[4])))
-            if not rows: continue
-            V = np.array([[float(x) for x in r[1:4]] for r in rows])
-            I = []
-            for l in L:
-                if l.startswith('IDX'): I.extend(int(x) for x in l.split()[1:])
-            I = np.array(I[:len(I) // 3 * 3], dtype=int).reshape(-1, 3)
-            geo[q] = (V, I[(I < len(V)).all(1)] if len(I) else I)
-        if not geo: continue
-        allV = np.concatenate([V for V, _ in geo.values() if len(V)])
-        if np.ptp(allV[:, 1]) < MAST_MIN_H_M: continue
-        cells = {}
-        for x, y, z in allV:
-            k = (int(np.floor(x / 2)), int(np.floor(z / 2))); cells[k] = max(cells.get(k, -1e9), y)
-        ground = float(allV[:, 1].min())
-        comps = {q: _components(V, I) for q, (V, I) in geo.items()}
-        heads = [P for cs in comps.values() for P in cs
-                 if np.ptp(P[:, 1]) < 3.0 and 0.0 < max(np.ptp(P[:, 0]), np.ptp(P[:, 2])) <= MAST_HEAD_EXT_M]
-        if not heads: continue
-        hc = np.array([[P[:, 0].mean(), P[:, 1].min(), P[:, 2].mean(), max(np.ptp(P[:, 0]), np.ptp(P[:, 2]))] for P in heads])
-        add = {}
-        for q, cs in comps.items():
-            for P in cs:
-                ext = max(np.ptp(P[:, 0]), np.ptp(P[:, 2])); h = np.ptp(P[:, 1])
-                if h < MAST_MIN_H_M or ext > MAST_POLE_EXT_M or h < 6 * max(ext, 0.05): continue
-                cx, cz, top = P[:, 0].mean(), P[:, 2].mean(), P[:, 1].max()
-                near = (np.hypot(hc[:, 0] - cx, hc[:, 2] - cz) < 0.5) & (np.abs(hc[:, 1] - top) < 1.5) & (hc[:, 3] > ext * 1.1)
-                if not near.any(): continue
-                ring = [(dx, dz, cells[k]) for dx in range(-5, 6) for dz in range(-5, 6) if max(abs(dx), abs(dz)) >= 2
-                        and (k := (int(np.floor(cx / 2)) + dx, int(np.floor(cz / 2)) + dz)) in cells]
-                if not ring: continue
-                hs = np.array([r[2] for r in ring])
-                if top - np.median(hs) < MAST_ABOVE_M: continue
-                head_y = float(hc[near][:, 1].min())
-                if any(np.hypot(a - cx, c - cz) < MAST_LIT_M and abs(b - head_y) < MAST_LIT_M for a, b, c in lit): continue
-                w = np.clip(hs.max() - hs, 0, None)
-                vx, vz = float(sum(r[0] * wi for r, wi in zip(ring, w))), float(sum(r[1] * wi for r, wi in zip(ring, w)))
-                vl = np.hypot(vx, vz)
-                d = (0.5 * vx / vl, -0.86603, 0.5 * vz / vl) if np.ptp(hs) > 2.0 and vl > 1e-6 else (0.0, -1.0, 0.0)
-                cd = int(round(min(LENS_MAX_CD, max(LENS_MIN_CD, LENS_CD_PER_M2 * (head_y - ground) ** 2)), -2))
-                add.setdefault(q, []).append(
-                    f'LIGHT_PARAM spot_params_sp_pm {cx:.4f} {head_y - 0.1:.4f} {cz:.4f} 1.0000 0.9300 0.8200 1 {cd}cd '
-                    f'{d[0]:.5f} {d[1]:.5f} {d[2]:.5f} {LENS_WIDTH:.4f}')
-                add[q].append(f'LIGHT_PARAM spot_params_bb_pm {cx:.4f} {head_y - 0.1:.4f} {cz:.4f} 1.0000 0.9300 0.8200 '
-                              f'{LENS_BB_CD}cd 0 0 0 1')
-                lit.append((cx, head_y, cz))
-        for q, out in add.items():
-            q.write_text(q.read_text(errors='replace').rstrip('\n') + '\n' + '\n'.join(out) + '\n'); total += len(out) // 2
-    return total
+    jobs = [[str(q) for q in files] for _, files in sorted(pieces.items())]
+    return _pooled(_mast_chunk, jobs, lambda: sum(_mast_piece(fs) for fs in jobs))
 
 
 def _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces=()):
@@ -1356,7 +1453,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules')
         p.write_text('\n'.join(L) + '\n')
     decks = sum(_hard_decks(p) for p in sorted(obj_dir.glob('*.obj')) if BRIDGE_RE.search(p.name))
-    giants = sum(_drop_giant_sheets(p) for p in sorted(obj_dir.glob('*.obj')))
+    giants = _drop_giant_sheets_all(sorted(obj_dir.glob('*.obj')))
     kept = dimmed = dropped = 0
     for name, refs in lit_used.items():
         if LAMP_RE.search(name) or name.endswith(SOFT_SUFFIX) or name.startswith('xpab_') or name.endswith(GLOW_SUFFIX):
