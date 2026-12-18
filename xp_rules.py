@@ -647,8 +647,6 @@ def _drop_glass_overlaps(files, log):
             groups.setdefault((m.group(1), (SPLIT_RE.search(p.name).group(1) or '')), []).append(p)
     dropped = 0
     for key, ps in groups.items():
-        if len(ps) < 2:
-            continue
         ps.sort(key=lambda q: ('interior' in q.name.lower(), -len(files[q])))
         kept_T = []                           # (tri vertices, normal, centroid) of panes kept so far, gridded
         grid = {}
@@ -667,10 +665,10 @@ def _drop_glass_overlaps(files, log):
                     n = n / a; c = T.mean(0)
                     cell = tuple((c // 2).astype(int))
                     hit = False
-                    for dx in (-1, 0, 1):
-                        for dy in (-1, 0, 1):
-                            for dz in (-1, 0, 1):
-                                for (U, un) in grid.get((cell[0] + dx, cell[1] + dy, cell[2] + dz), ()):
+                    for dx in (0,):
+                        for dy in (0,):
+                            for dz in (0,):
+                                for (U, un) in grid.get(cell, ()):
                                     if abs(un @ n) < 0.995 or abs(un @ (c - U[0])) > OVERLAP_M:
                                         continue
                                     v0, v1, v2 = U[1] - U[0], U[2] - U[0], c - U[0]
@@ -688,9 +686,18 @@ def _drop_glass_overlaps(files, log):
                     if hit:
                         drop.add(t)
                     else:
-                        mine.append((cell, (T, n)))
-            for cell, item in mine:
-                grid.setdefault(cell, []).append(item)
+                        mine = [(cell, (T, n))]             # registered at once: one object's own twins count too
+                    for cell, (T, n) in (mine if not hit else ()):
+                        # register a kept pane in every 2 m cell its box touches (with a margin): CYYC's clerestory strips are
+                        # 1.4 m x 56 m slivers whose centroid sits cells away from an overlapping pane's (owner 2026-12-18: the
+                        # top row of windows still flickered)
+                        lo = np.floor((T.min(0) - OVERLAP_M) / 2).astype(int); hi = np.floor((T.max(0) + OVERLAP_M) / 2).astype(int)
+                        if np.prod(hi - lo + 1) > 4000:
+                            lo, hi = np.array(cell) - 1, np.array(cell) + 1
+                        for cx in range(lo[0], hi[0] + 1):
+                            for cy in range(lo[1], hi[1] + 1):
+                                for cz in range(lo[2], hi[2] + 1):
+                                    grid.setdefault((cx, cy, cz), []).append((T, n))
             if drop:
                 files[q] = _drop_tris(files[q], drop); dropped += len(drop)
     return dropped
@@ -927,6 +934,104 @@ def _lens_floods(obj_dir, tex_dir):
     return total
 
 
+# Lamp-headed masts with no light at all (owner 2026-12-18, CYYC old concourses: "dark masts that stand well above their
+# roofs, with a larger rectangular housing at the top"): a slim vertical pole (plan extent <= MAST_POLE_EXT_M, MAST_MIN_H_M
+# tall) carrying a separate housing on its axis (wider than the pole, at most MAST_HEAD_EXT_M) at its top, standing
+# MAST_ABOVE_M above the roof or ground around it, gets a stock-style apron flood under the housing, aimed 60 deg below the
+# horizon toward the lower side (the apron; straight down when the ground around is level). Heads already carrying a flood
+# (macro lights, lamp-map lenses) within MAST_LIT_M are left alone.
+MAST_POLE_EXT_M, MAST_MIN_H_M, MAST_HEAD_EXT_M, MAST_ABOVE_M, MAST_LIT_M = 1.2, 6.0, 3.0, 5.0, 4.0
+# navaid masts, antennas, flags and interiors carry boxes on poles too
+MAST_NOT_RE = re.compile(r'(^|_)(ils|vor|dme)|glide|locali[sz]er|antenna|radar|windsock|flag|interior', re.I)
+
+
+def _components(V, I):
+    """Connected triangle groups (by shared positions, 1 cm) of an OBJ's vertices: list of point arrays."""
+    if not len(V) or not len(I): return []
+    key = np.round(V / 0.01).astype(np.int64)
+    _, inv = np.unique(key, axis=0, return_inverse=True); inv = inv.ravel()
+    par = np.arange(inv.max() + 1)
+    def find(a):
+        while par[a] != a:
+            par[a] = par[par[a]]; a = par[a]
+        return a
+    for t in inv[I]:
+        a = find(t[0])
+        for b in t[1:]:
+            rb = find(b)
+            if rb != a: par[rb] = a
+    groups = {}
+    for t in I:
+        groups.setdefault(find(inv[t[0]]), []).append(t)
+    return [V[np.unique(np.array(ts).ravel())] for ts in groups.values()]
+
+
+def _mast_heads(obj_dir):
+    """Apron floods under the housings of unlit lamp masts. Returns the count."""
+    pieces = {}
+    for q in obj_dir.glob('*.obj'):
+        if '_lights' in q.name or '__t' in q.name or 'dlrank' in q.name: continue
+        k = _piece(q)
+        if k and not MAST_NOT_RE.search(k[0]): pieces.setdefault(k, []).append(q)
+    total = 0
+    for key, files in sorted(pieces.items()):
+        geo, lit = {}, []
+        for q in files:
+            L = q.read_text(errors='replace').splitlines()
+            rows = [l.split() for l in L if l.startswith('VT ')]
+            for l in L:
+                if l.startswith('LIGHT_PARAM') and ('spot_params_sp' in l or 'full_custom_halo' in l):
+                    w = l.split(); lit.append((float(w[2]), float(w[3]), float(w[4])))
+            if not rows: continue
+            V = np.array([[float(x) for x in r[1:4]] for r in rows])
+            I = []
+            for l in L:
+                if l.startswith('IDX'): I.extend(int(x) for x in l.split()[1:])
+            I = np.array(I[:len(I) // 3 * 3], dtype=int).reshape(-1, 3)
+            geo[q] = (V, I[(I < len(V)).all(1)] if len(I) else I)
+        if not geo: continue
+        allV = np.concatenate([V for V, _ in geo.values() if len(V)])
+        if np.ptp(allV[:, 1]) < MAST_MIN_H_M: continue
+        cells = {}
+        for x, y, z in allV:
+            k = (int(np.floor(x / 2)), int(np.floor(z / 2))); cells[k] = max(cells.get(k, -1e9), y)
+        ground = float(allV[:, 1].min())
+        comps = {q: _components(V, I) for q, (V, I) in geo.items()}
+        heads = [P for cs in comps.values() for P in cs
+                 if np.ptp(P[:, 1]) < 3.0 and 0.0 < max(np.ptp(P[:, 0]), np.ptp(P[:, 2])) <= MAST_HEAD_EXT_M]
+        if not heads: continue
+        hc = np.array([[P[:, 0].mean(), P[:, 1].min(), P[:, 2].mean(), max(np.ptp(P[:, 0]), np.ptp(P[:, 2]))] for P in heads])
+        add = {}
+        for q, cs in comps.items():
+            for P in cs:
+                ext = max(np.ptp(P[:, 0]), np.ptp(P[:, 2])); h = np.ptp(P[:, 1])
+                if h < MAST_MIN_H_M or ext > MAST_POLE_EXT_M or h < 6 * max(ext, 0.05): continue
+                cx, cz, top = P[:, 0].mean(), P[:, 2].mean(), P[:, 1].max()
+                near = (np.hypot(hc[:, 0] - cx, hc[:, 2] - cz) < 0.5) & (np.abs(hc[:, 1] - top) < 1.5) & (hc[:, 3] > ext * 1.1)
+                if not near.any(): continue
+                ring = [(dx, dz, cells[k]) for dx in range(-5, 6) for dz in range(-5, 6) if max(abs(dx), abs(dz)) >= 2
+                        and (k := (int(np.floor(cx / 2)) + dx, int(np.floor(cz / 2)) + dz)) in cells]
+                if not ring: continue
+                hs = np.array([r[2] for r in ring])
+                if top - np.median(hs) < MAST_ABOVE_M: continue
+                head_y = float(hc[near][:, 1].min())
+                if any(np.hypot(a - cx, c - cz) < MAST_LIT_M and abs(b - head_y) < MAST_LIT_M for a, b, c in lit): continue
+                w = np.clip(hs.max() - hs, 0, None)
+                vx, vz = float(sum(r[0] * wi for r, wi in zip(ring, w))), float(sum(r[1] * wi for r, wi in zip(ring, w)))
+                vl = np.hypot(vx, vz)
+                d = (0.5 * vx / vl, -0.86603, 0.5 * vz / vl) if np.ptp(hs) > 2.0 and vl > 1e-6 else (0.0, -1.0, 0.0)
+                cd = int(round(min(LENS_MAX_CD, max(LENS_MIN_CD, LENS_CD_PER_M2 * (head_y - ground) ** 2)), -2))
+                add.setdefault(q, []).append(
+                    f'LIGHT_PARAM spot_params_sp_pm {cx:.4f} {head_y - 0.1:.4f} {cz:.4f} 1.0000 0.9300 0.8200 1 {cd}cd '
+                    f'{d[0]:.5f} {d[1]:.5f} {d[2]:.5f} {LENS_WIDTH:.4f}')
+                add[q].append(f'LIGHT_PARAM spot_params_bb_pm {cx:.4f} {head_y - 0.1:.4f} {cz:.4f} 1.0000 0.9300 0.8200 '
+                              f'{LENS_BB_CD}cd 0 0 0 1')
+                lit.append((cx, head_y, cz))
+        for q, out in add.items():
+            q.write_text(q.read_text(errors='replace').rstrip('\n') + '\n' + '\n'.join(out) + '\n'); total += len(out) // 2
+    return total
+
+
 def _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces=()):
     """Lit interiors (KMSO kit.interior_glow, owner 'Interiors only'): MSFS lights a terminal's inside with its glass and a few
     lamp maps, so at night an X-Plane conversion is dark behind the windows. A model's interior surfaces (floors, ceilings,
@@ -1027,6 +1132,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             _relit(refs, name, None); dropped += 1
     fixtures, lit_pieces = _fixture_lights(obj_dir, tex_dir, glass_files)
     floods = _lens_floods(obj_dir, tex_dir)
+    masts = _mast_heads(obj_dir)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
@@ -1034,7 +1140,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
         f'{glow} interior surface object(s) given a {int(GLOW * 100)} % night glow ({int(GLOW_CEILING * 100)} % ceilings) at '
         f'{GLOW_LUMINANCE} nits ({int(GLOW_FILL * 100)} % fill where the pack marks fixtures); {fixtures} interior fixture '
-        f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses; '
+        f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses, {masts} at unlit lamp masts; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 
