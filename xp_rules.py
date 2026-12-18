@@ -67,27 +67,48 @@ ROOM_MIN_STOREYS, ROOM_ROW_GAP_M, ROOM_GRID_CV = 3, 1.5, 0.35
 
 
 def _room_tile(k):
-    """LIT of room tile k (64 x 64, RGB 0-255 at GLASS_LUMINANCE); see ROOM_TILES."""
-    S = ROOM_TILE; y, x = np.mgrid[0:S, 0:S] / (S - 1)
-    warm, beige, room = np.array([255, 190, 120]), np.array([255, 222, 180]), np.array([255, 214, 160])
-    cool = np.array([225, 238, 255])
-    folds = 0.8 + 0.2 * np.cos(x * np.pi * 14) ** 2                      # curtain folds
-    ceiling = 1.0 - 0.45 * y                                              # a room lit from its ceiling: brighter at the top
+    """LIT of room tile k (64 x 64, RGB 0-255 at GLASS_LUMINANCE); see ROOM_TILES. Owner 2026-12-18 on the first set: flat
+    bright rectangles "don't look very realistic". A room seen at night from outside is dim, lit by one or two lamps (warm
+    pools, a hot spot), with a darker floor band and furniture against the light; curtains glow softly with folds. Levels
+    here are about half the first set."""
+    S = ROOM_TILE; y, x = np.mgrid[0:S, 0:S] / (S - 1)                # y 0 at the top of the window
+    warm, beige, room = np.array([255, 176, 104]), np.array([255, 214, 168]), np.array([255, 200, 140])
+    cool = np.array([215, 232, 255])
+    rng = np.random.default_rng(k)
+    folds = 0.75 + 0.25 * np.cos(x * np.pi * (10 + k)) ** 2           # curtain folds
+    def pool(cx, cy, r):                                                # a lamp's light pool
+        return np.exp(-(((x - cx) / r) ** 2 + ((y - cy) / (r * 1.3)) ** 2))
+    def furniture(a, level):                                            # a bed head / chair / desk against the light
+        f = np.zeros_like(x, bool)
+        for _ in range(2):
+            x0 = rng.uniform(.05, .6); w = rng.uniform(.15, .35); top = rng.uniform(.62, .8)
+            f |= (x > x0) & (x < x0 + w) & (y > top)
+        a[f] *= level
+        return a
     a = np.zeros((S, S, 3))
-    if k == 1: a[int(S * .55):int(S * .75), int(S * .3):int(S * .55)] = (40, 60, 110)
-    elif k == 2: a = warm * (0.11 * folds)[..., None]
-    elif k == 3: a = beige * (0.13 * folds)[..., None]
-    elif k == 4:
-        a = warm * (0.10 * folds)[..., None]
-        gap = (x > .35) & (x < .65); a[gap] = (room * (0.20 * ceiling)[..., None])[gap]
-    elif k == 5: a = room * (0.22 * ceiling)[..., None]
-    elif k == 6: a = warm * (0.06 * folds)[..., None]
-    elif k == 7:                                                          # office: even cool light, ceiling panels
-        a = cool * (0.16 * (1.0 - 0.25 * y))[..., None]
-        a[(y < .08) & ((x * 4) % 1 < .6)] = cool * 0.30
-    elif k == 8: a = cool * (0.24 * (1.0 - 0.2 * y))[..., None]           # stairwell
-    elif k == 9: a = np.array([255, 205, 150]) * (0.12 * (1.0 - 0.5 * y))[..., None]   # work light
-    elif k == 10: a = room * (0.30 * (1.0 - 0.3 * y))[..., None]          # lobby
+    if k == 1:                                                          # dark room, a TV's blue flicker
+        a = np.array([60, 90, 170]) * (0.05 * pool(.45, .6, .35))[..., None]
+    elif k == 2: a = warm * (0.045 * folds * (0.7 + 0.3 * pool(.5, .4, .6)))[..., None]
+    elif k == 3: a = beige * (0.055 * folds * (0.6 + 0.4 * pool(.3, .5, .5)))[..., None]
+    elif k == 4:                                                        # curtains half open: room light in the gap
+        a = warm * (0.04 * folds)[..., None]
+        gap = (x > .38) & (x < .62)
+        inner = room * (0.10 * (0.4 + 0.6 * pool(.5, .35, .4)))[..., None]
+        a[gap] = furniture(inner, 0.35)[gap]
+    elif k == 5:                                                        # open room: a bedside lamp and a ceiling wash
+        a = room * (0.035 + 0.11 * pool(rng.uniform(.2, .8), .45, .3) + 0.03 * (1 - y))[..., None]
+        a = furniture(a, 0.3)
+        a[y > .85] *= 0.5                                               # floor / sill
+    elif k == 6: a = warm * (0.025 * folds)[..., None]
+    elif k == 7:                                                        # office: cool panels, desks, a few dark bays
+        a = cool * (0.07 * (1.0 - 0.3 * y))[..., None]
+        a[(y < .1) & ((x * 4) % 1 < .55)] = cool * 0.16
+        a = furniture(a, 0.5)
+    elif k == 8: a = cool * (0.09 * (1.0 - 0.25 * y))[..., None]          # stairwell
+    elif k == 9: a = np.array([255, 196, 130]) * (0.06 * pool(.5, .2, .5))[..., None]   # work light
+    elif k == 10:                                                       # lobby: warm, brighter, downlights
+        a = room * (0.08 + 0.05 * (np.cos(x * np.pi * 6) ** 8) * (1 - y))[..., None]
+        a = furniture(a, 0.6)
     a[:2] = a[-2:] = 0; a[:, :2] = a[:, -2:] = 0                         # a dark frame keeps rooms apart
     return np.clip(a, 0, 255).astype(np.uint8)
 
@@ -186,6 +207,7 @@ def _shell_panes(V, tris, kind='hotel'):
         s0, s1, y0, y1 = s.min(), s.max(), yv.min(), yv.max()
         for j, i in enumerate(idx):
             u = (s[j] - s0) / ((s1 - s0) or 1); w = (yv[j] - y0) / ((y1 - y0) or 1)
+            if (r['hash'] >> 4) & 1: u = 1 - u                          # mirror half the rooms: lamps not all on one side
             U = (64 + ROOM_TILE * k + 2 + u * (ROOM_TILE - 4)) / GLASS_W
             Vv = 1 - (2 + (1 - w) * (GLASS_H - 4)) / GLASS_H
             dest.append(len(V)); V.append(V[i][:3] + list(N) + [U, Vv])

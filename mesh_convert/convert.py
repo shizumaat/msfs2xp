@@ -1645,7 +1645,9 @@ _NOT_DOWNLIGHT_KW = ("uplight", "up_light", "beacon", "facade", "wall", "spot_up
 ROOM_LIGHT_MIN_INTENSITY, ROOM_LIGHT_MAX_INTENSITY = 10.0, 1000.0
 ROOM_LIGHT_FADE, ROOM_LIGHT_MIN_M, ROOM_LIGHT_MAX_M = 0.1, 6.0, 30.0
 # fork: mast floods as X-Plane's stock apron floods (candela ~ 75 x mount height^2, i.e. ~75 lux under the mast)
-MAST_FLOOD_CD_PER_M2, MAST_FLOOD_MIN_CD, MAST_FLOOD_MAX_CD = 75.0, 8000, 100000
+# owner 2026-12-18: at 75 x h^2 (8000 cd at 9 m) CYYC's ramps showed "no change at all"; a concourse mast lights stands
+# 20-40 m out, so size it for ~30 lux there: 400 x h^2, 20000-100000 cd
+MAST_FLOOD_CD_PER_M2, MAST_FLOOD_MIN_CD, MAST_FLOOD_MAX_CD = 400.0, 20000, 100000
 MAST_FLOOD_WIDTH, MAST_FLOOD_BB_CD = 0.26, 3000
 ROOM_LIGHT_MAX_MOUNT_M = 6.0      # fork: omni lights mounted this high or higher are apron floods (aimed down), not room lights
 ROOM_LIGHT_BRIGHT = 1.5           # HDR radiance factor (stock warm floods ~1.0; apron floods here 1.5-4.5)
@@ -4223,6 +4225,10 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
             light_ir_entries = []
             _is_wigwag_fixture = _looks_like_wigwag(model_name)
             _wigwag_head = 0
+            # fork: plan centre of the high lights, to aim omni mast lights out over the apron (convert below)
+            _high = [e["pos"] for e in light_entries if e["pos"][1] >= ROOM_LIGHT_MAX_MOUNT_M]
+            _hx = sum(p[0] for p in _high) / len(_high) if _high else 0.0
+            _hz = sum(p[2] for p in _high) / len(_high) if _high else 0.0
             for entry in light_entries:
                 # Clamped the same way every other color source in this file
                 # already is (base_color_factor, etc) -- MSFS routinely
@@ -4392,6 +4398,13 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                     # 33 m, wide (WIDTH 0.26-0.5), plus a spot_params_bb_pm lamp glow), at the MSFS light's own spot
                     # and colour. full_custom_halo's reach/brightness pair left CYYC's ramps "super dim" (owner
                     # 2026-12-18: "look at how x-planes built-in ramp lights work, we should match them").
+                    _ox, _oz = px - _hx, pz - _hz
+                    _ol = math.hypot(_ox, _oz)
+                    if cone >= 359.0 and _ol > 5.0:
+                        # an omni lamp on a concourse mast or roof edge: aim it out over the apron, 60 deg below the
+                        # horizon like the stock floods, away from the middle of the lights (the building it sits on);
+                        # straight down it lit the roof under it and only a ring of apron
+                        dx, dy, dz = 0.5 * _ox / _ol, -0.86603, 0.5 * _oz / _ol
                     m = max(r, g, b, 1e-6)
                     cr, cg, cb = r / m, g / m, b / m
                     cd = int(round(min(MAST_FLOOD_MAX_CD, max(MAST_FLOOD_MIN_CD, MAST_FLOOD_CD_PER_M2 * py * py)), -2))
