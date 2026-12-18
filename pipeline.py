@@ -148,19 +148,20 @@ SKIP_SUBSTITUTION = "__SKIP__"  # sentinel: user explicitly chose to place nothi
 
 
 REPLACEMENT_MIN_HEIGHT = {}
-REPLACEMENT_UNLESS_POLE = {}   # fork: key -> metres; not placed where converted geometry already stands 6 m+ that close
+REPLACEMENT_UNLESS_POLE = {}   # fork: key -> (radius m, height m); not placed where converted geometry rises that high that close
 
 
 def _drop_lib_on_own_poles(dsf_tiles, obj_dir, log=print):
     """A stock MSFS mast the package places on one of its own poles (FSimStudios CYYC: Asobo's apron light mast, on the old
     concourses' dark masts) would stand twice once its X-Plane stand-in goes in. Library entries marked "_unless_pole_m"
-    are dropped where a converted object's geometry rises 6 m+ within that radius. Returns entries dropped."""
+    (radius, height) are dropped where a converted object's geometry rises that high within that radius; the height keeps a
+    concourse roof beside the mast from counting (CYYC: roofs ~14 m, the pack's poles 21 m). Returns entries dropped."""
     import numpy as _np
     conv = [e for v in dsf_tiles.values() for e in v if e.get("name")]
     cache, dropped = {}, 0
 
-    def verts(name):
-        if name not in cache:
+    def verts(name, top):
+        if (name, top) not in cache:
             V = []
             try:
                 for l in (Path(obj_dir) / f"{name}.obj").read_text(errors="replace").splitlines():
@@ -169,22 +170,23 @@ def _drop_lib_on_own_poles(dsf_tiles, obj_dir, log=print):
             except (OSError, ValueError, IndexError):
                 pass
             A = _np.array(V) if V else _np.zeros((0, 3))
-            cache[name] = A[A[:, 1] >= 6.0] if len(A) else A
-        return cache[name]
+            cache[(name, top)] = A[A[:, 1] >= top] if len(A) else A
+        return cache[(name, top)]
 
     for k, v in dsf_tiles.items():
         keep = []
         for e in v:
-            r = e.pop("_unless_pole_m", None)
-            if r is None:
+            rt = e.pop("_unless_pole_m", None)
+            if rt is None:
                 keep.append(e); continue
+            r, top = rt
             hit = False
             for c in conv:
                 dn = (e["lat"] - c["lat"]) * 111320.0
                 de = (e["lon"] - c["lon"]) * 111320.0 * math.cos(math.radians(c["lat"]))
                 if abs(dn) > 600 or abs(de) > 600:
                     continue
-                V = verts(c["name"])
+                V = verts(c["name"], top)
                 if not len(V):
                     continue
                 h = math.radians(c["hdg"]); ch, sh = math.cos(h), math.sin(h)
@@ -227,7 +229,7 @@ def load_object_replacements(*dirs):
                 if key and v.get("min_height_m") is not None:   # fork: only placed this high (rooftop items)
                     REPLACEMENT_MIN_HEIGHT[key] = float(v["min_height_m"])
                 if key and v.get("unless_pole_m") is not None:  # fork: not on the package's own pole
-                    REPLACEMENT_UNLESS_POLE[key] = float(v["unless_pole_m"])
+                    REPLACEMENT_UNLESS_POLE[key] = (float(v["unless_pole_m"]), float(v.get("pole_min_height_m", 6.0)))
                 v = v.get("library_path") or v.get("lib") or ""
             if not isinstance(v, str):
                 continue

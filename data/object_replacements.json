@@ -348,7 +348,8 @@
    "guess": "apron light mast, about 34 m before scaling (FSimStudios CYYC places it at 0.62-0.9 beside concourses)",
    "confidence": "medium",
    "unless_pole_m": 3.0,
-   "source": "layout at CYYC (heights of the package's own poles it stands on), accepted by the owner 2026-12-18"
+   "source": "layout at CYYC (heights of the package's own poles it stands on), accepted by the owner 2026-12-18",
+   "pole_min_height_m": 18.0
   }
  }
 }
