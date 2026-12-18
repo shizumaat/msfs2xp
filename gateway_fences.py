@@ -23,6 +23,9 @@ import tempfile
 from pathlib import Path
 
 FENCE_PREFIX = "lib/airport/Common_Elements/Fence_Facades/"
+# Painted ground markings the gateway drapes on the pavement: its painted stand numbers and location signs
+# (DrapedLocSigns.pol, KMFR: at the head of each stand's lead-in), which MSFS paints from the parking records.
+MARKING_PREFIXES = ("lib/airport/signs/Draped",)
 GATE_WALL = {"lib/airport/Common_Elements/Fence_Facades/Fence.fac": 4}   # facade -> its gate wall index
 GATE_SNAP_M = 8.0
 GATE_W_M = 6.0
@@ -192,9 +195,9 @@ def _to_text(tool, dsf, txt):
     return r.returncode == 0 and Path(txt).is_file()
 
 
-def fence_polygons(text, box):
-    """[(def path, [lines of one BEGIN_POLYGON..END_POLYGON block])] for fence facades with a point inside box
-    (lat0, lat1, lon0, lon1)."""
+def fence_polygons(text, box, prefixes=(FENCE_PREFIX,)):
+    """[(def path, [lines of one BEGIN_POLYGON..END_POLYGON block])] for fence facades (or polygons under prefixes)
+    with a point inside box (lat0, lat1, lon0, lon1)."""
     defs, out, cur = [], [], None
     for line in text.splitlines():
         f = line.split()
@@ -204,7 +207,7 @@ def fence_polygons(text, box):
             defs.append(f[1])
         elif f[0] == "BEGIN_POLYGON":
             d = defs[int(f[1])]
-            cur = [d, [line], False] if d.startswith(FENCE_PREFIX) else None
+            cur = [d, [line], False] if d.startswith(tuple(prefixes)) else None
         elif cur is not None:
             cur[1].append(line)
             if f[0] == "POLYGON_POINT":
@@ -337,3 +340,46 @@ def append_polygons(dsf_path, polys, log=print):
             return 0
         shutil.copyfile(out, dsf_path)
     return len(polys)
+
+
+def add_markings(dsf_path, xplane_root, box, log=print):
+    """Copy the gateway's draped ground markings (MARKING_PREFIXES) inside box into dsf_path as they are.
+    Returns the count added."""
+    tool = dsftool()
+    if tool is None or not xplane_root:
+        return 0
+    dsf_path = Path(dsf_path)
+    gw = Path(xplane_root) / "Global Scenery" / "Global Airports" / "Earth nav data" / dsf_path.parent.name / dsf_path.name
+    if not gw.is_file() or not dsf_path.is_file():
+        return 0
+    with tempfile.TemporaryDirectory() as td:
+        gtxt, mtxt, out = Path(td) / "gw.txt", Path(td) / "mine.txt", Path(td) / "new.dsf"
+        if not (_to_text(tool, gw, gtxt) and _to_text(tool, dsf_path, mtxt)):
+            return 0
+        marks = fence_polygons(gtxt.read_text(errors="replace"), box, MARKING_PREFIXES)
+        if not marks:
+            return 0
+        lines = mtxt.read_text(errors="replace").splitlines()
+        defs = [l.split()[1] for l in lines if l.startswith("POLYGON_DEF ")]
+        new_defs = [d for d in dict.fromkeys(d for d, _b in marks) if d not in defs]
+        index = {d: i for i, d in enumerate(defs + new_defs)}
+        last_def = max((i for i, l in enumerate(lines) if l.startswith(("POLYGON_DEF ", "OBJECT_DEF ", "TERRAIN_DEF ",
+                                                                         "NETWORK_DEF ", "RASTER_DEF "))), default=None)
+        if last_def is None:
+            return 0
+        lines[last_def + 1:last_def + 1] = [f"POLYGON_DEF {d}" for d in new_defs]
+        for d, block in marks:
+            head = block[0].split()
+            head[1] = str(index[d])
+            lines.append(" ".join(head))
+            lines += block[1:]
+        mtxt.write_text("\n".join(lines) + "\n")
+        r = subprocess.run([tool, "--text2dsf", str(mtxt), str(out)], capture_output=True, text=True)
+        if r.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
+            log(f"Gateway markings not added to {dsf_path.name} (DSFTool: {(r.stderr or r.stdout).strip()[-300:]}).",
+                "warning")
+            return 0
+        shutil.copyfile(out, dsf_path)
+    log(f"{len(marks)} painted ground marking(s) (stand numbers, location signs) from the X-Plane gateway airport "
+        f"added to {dsf_path.name}.", "info")
+    return len(marks)

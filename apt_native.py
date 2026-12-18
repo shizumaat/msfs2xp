@@ -433,6 +433,61 @@ def _stock_line_features(stock_block):
     return feats
 
 
+def _stock_pavement_edges(stock_block):
+    """The stock block's painted pavement edges (line codes on 110 boundary nodes: KMFR's Gateway draws its taxiway
+    edge lines that way) as standalone line features: [(rows, [(lat, lon)...], codes)], one per run of nodes with the
+    same yellow codes. A node's codes paint the side that starts at it."""
+    rings, cur, in_pave = [], None, False
+    for line in stock_block or []:
+        f = line.split()
+        if not f:
+            continue
+        if f[0] in ("110", "120", "130"):
+            in_pave, cur = f[0] == "110", None
+            continue
+        if not in_pave or f[0] not in ("111", "112", "113", "114", "115", "116"):
+            in_pave = in_pave and f[0] in ("111", "112", "113", "114", "115", "116")
+            continue
+        bez = f[0] in ("112", "114", "116")
+        k = 5 if bez else 3
+        node = (float(f[1]), float(f[2]), (float(f[3]), float(f[4])) if bez else None,
+                frozenset(int(t) for t in f[k:] if t.isdigit() and int(t) in _YELLOW_LINES))
+        if cur is None:
+            cur = []
+            rings.append(cur)
+        cur.append(node)
+        if f[0] in ("113", "114", "115", "116"):
+            cur = None
+    feats = []
+    for ring in rings:
+        n = len(ring)
+        if n < 2:
+            continue
+        start = next((i for i in range(n) if ring[i][3] != ring[i - 1][3]), 0 if ring[0][3] else None)
+        if start is None:
+            continue
+        i = 0
+        while i < n:
+            codes = ring[(start + i) % n][3]
+            j = i
+            while j + 1 < n and ring[(start + j + 1) % n][3] == codes:
+                j += 1
+            if codes:
+                run = [ring[(start + t) % n] for t in range(i, j + 2)]   # through the node that ends the last side
+                rows, pts = ["120 Taxiway edge"], []
+                for t, (la, lo, h, _c) in enumerate(run):
+                    last = t == len(run) - 1
+                    tail = "" if last else " " + " ".join(str(c) for c in sorted(codes))
+                    if h:
+                        rows.append(f"{116 if last else 112} {la:.9f} {lo:.9f} {h[0]:.9f} {h[1]:.9f}{tail}")
+                    else:
+                        rows.append(f"{115 if last else 111} {la:.9f} {lo:.9f}{tail}")
+                    pts.append((la, lo))
+                feats.append((rows, pts, set(codes)))
+            i = j + 1
+    return feats
+
+
 def _stock_runways_match(layout, stock_block, tol_m=60.0):
     """The stock block's runways are this layout's (same ends within tol_m), so its markings fit."""
     ends = []
@@ -461,7 +516,7 @@ def _gateway_markings(layout, plane, stock_block, report):
     if not stock_block or not _stock_runways_match(layout, stock_block):
         return None, None
     rows, polys = [], []
-    for feat_rows, pts, codes in _stock_line_features(stock_block):
+    for feat_rows, pts, codes in _stock_line_features(stock_block) + _stock_pavement_edges(stock_block):
         if codes and codes <= _YELLOW_LINES:
             # lights stay the package's own (its light strings), not the gateway's as well
             rows += [r if r.split()[0] == "120" else
@@ -485,6 +540,11 @@ def _covered_by(pts_xy, polys, tol=2.5, share=0.6):
     near = sum(1 for x, y in samples if any(_point_seg_dist(x, y, *p, *q) <= tol for p, q in segs))
     return near >= share * len(samples)
 
+# A package yellow line this close to a gateway yellow one is the same marking drawn a little apart (KMFR: 31 centre
+# lines 3-8 m off the gateway's); farther ones are markings the gateway lacks (stand lead-ins, stop bars) and stay.
+GATEWAY_YELLOW_TOL_M = 6.0
+
+
 def _line_rows(layout, plane, painted_lines, report, stock_block=None):
     rows = []
     gateway, gateway_xy = _gateway_markings(layout, plane, stock_block, report) if painted_lines else (None, None)
@@ -498,9 +558,13 @@ def _line_rows(layout, plane, painted_lines, report, stock_block=None):
             code = _PAINTED.get(pl.style)
             if code is None:
                 continue
-            if gateway and (code[0] in _YELLOW_LINES
-                            or _covered_by([plane.xy(*v) for v in pl.vertices], gateway_xy)):
-                continue  # the gateway's yellow markings stand in (white tie-down Ts under its yellow ones go too)
+            if gateway and _covered_by([plane.xy(*v) for v in pl.vertices], gateway_xy,
+                                       tol=GATEWAY_YELLOW_TOL_M if code[0] in _YELLOW_LINES else 2.5):
+                # the gateway's yellow markings stand in where they run (white tie-down Ts under its yellow ones go
+                # too); the package's own lines where the gateway has none stay: KMFR's stand lead-ins with their
+                # stop bars and its taxiway edges (Noah, 2026-12-18)
+                report["package lines under gateway markings"] = report.get("package lines under gateway markings", 0) + 1
+                continue
             pts, closed = _closed(list(pl.vertices))
             if pl.style in _PAINTED_REVERSED:
                 pts = pts[::-1]

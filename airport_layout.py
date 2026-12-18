@@ -235,6 +235,8 @@ class TaxiPath:
     centre_lit: bool = False
     left_edge_lit: bool = False
     right_edge_lit: bool = False
+    left_edge: int = 0   # painted edge (BGL taxi path byte 6, bits 2-3 / 5-6): 0 none, 1 solid, 2 dashed, 3 solid+dashed
+    right_edge: int = 0
 
     @property
     def is_aircraft_route(self):
@@ -655,6 +657,7 @@ def _parse_taxi_paths(rec):
             runway_designator=(flags >> 12) & 0x0F, name_index=rec[at + 5],
             centre_line=bool(edge_byte & 1), centre_lit=bool(edge_byte & 2),
             left_edge_lit=bool(edge_byte & 0x10), right_edge_lit=bool(edge_byte & 0x80),
+            left_edge=(edge_byte >> 2) & 3, right_edge=(edge_byte >> 5) & 3,
             width_m=_f32(rec, at + 8),
         ))
     return out
@@ -957,5 +960,6 @@ def decode_airport_layout(blob: bytes) -> AirportLayout:
         layout.taxi_paths.append(TaxiPath(
             start=p["start"], end=p["end"], kind=p["kind"], name=name, width_m=p["width_m"],
             centre_line=p["centre_line"], centre_lit=p["centre_lit"],
-            left_edge_lit=p["left_edge_lit"], right_edge_lit=p["right_edge_lit"]))
+            left_edge_lit=p["left_edge_lit"], right_edge_lit=p["right_edge_lit"],
+            left_edge=p.get("left_edge", 0), right_edge=p.get("right_edge", 0)))
     return layout

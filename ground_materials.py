@@ -20,6 +20,8 @@ import pol_writer
 TRANSPARENT = 15
 CONCRETE_LUM = 97          # tint luminance (0-255) above which a stock pavement material is read as concrete
 PAINT_SAT = 80             # tint saturation (max - min) above which the polygon is a painted zone, not pavement
+PAINT_REL_SAT = 0.25       # ... or (max - min) / max above this with max - min >= PAINT_MIN_SAT: a dark but clearly coloured
+PAINT_MIN_SAT = 20         # tint (KMFR's green-painted islands: 79, 110, 112 on stock asphalt), where greys stay under 0.2
 _SURFACE_TYPE = {'CEMENT': 2, 'CONCRETE': 2, 'ASPHALT': 1, 'TARMAC': 1, 'BITUMINUS': 1, 'GRASS': 3,
                  'DIRT': 4, 'SAND': 4, 'GRAVEL': 5}
 
@@ -83,6 +85,11 @@ def _bgra(tint):
     return r, g, b, a
 
 
+def _painted(r, g, b, a):
+    hi, lo = max(r, g, b), min(r, g, b)
+    return bool(a) and (hi - lo > PAINT_SAT or (hi - lo >= PAINT_MIN_SAT and (hi - lo) / hi > PAINT_REL_SAT))
+
+
 def classify(poly, mats, majority):
     """('pavement', surface) | ('decal', None) | (None, None) for one apron polygon."""
     m = mats.get(poly.material)
@@ -93,13 +100,13 @@ def classify(poly, mats, majority):
         return ('decal', None) if m['texture'] else (None, None)
     r, g, b, a = _bgra(poly.tint)
     stock = STOCK_SURFACE.get(poly.material)
-    if stock is not None and not (a and max(r, g, b) - min(r, g, b) > PAINT_SAT):
+    if stock is not None and not _painted(r, g, b, a):
         if stock == 1:
             return 'pavement', asphalt_shade(0.2126 * r + 0.7152 * g + 0.0722 * b if a else None)
         return 'pavement', stock
     if a == 0:
         return 'pavement', majority.get(poly.material, 2)          # untinted, unknown: aprons are mostly concrete
-    if max(r, g, b) - min(r, g, b) > PAINT_SAT:
+    if _painted(r, g, b, a):
         return 'decal', None
     return 'pavement', 2 if 0.2126 * r + 0.7152 * g + 0.0722 * b > CONCRETE_LUM else 1
 
