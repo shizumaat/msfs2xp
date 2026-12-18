@@ -17,7 +17,7 @@ X-Plane shows as glowing walls. This pass:
 
 Run on a pack: python xp_rules.py "<pack folder>"   (the pipeline also calls apply() at the end of a build).
 """
-import re, sys
+import csv, re, sys
 from pathlib import Path
 
 import numpy as np
@@ -969,6 +969,7 @@ def _fixture_lights(obj_dir, tex_dir, glass_files):
 # the lens's facing, plus a lamp glow), one per LENS_CELL_M cell.
 LENS_MIN_Y, LENS_CELL_M, LENS_NY, LENS_MAX_AREA_M2 = 6.0, 3.0, (-0.95, -0.1), 1.5
 LENS_CD_PER_M2, LENS_MIN_CD, LENS_MAX_CD, LENS_WIDTH, LENS_BB_CD = 400.0, 20000, 100000, 0.26, 3000
+LENS_BB_WIDTH = 0.5            # the glow faces along the flood, as X-Plane's stock floods (mesh_convert MAST_FLOOD_BB_WIDTH)
 
 
 def _lens_floods(obj_dir, tex_dir):
@@ -1016,7 +1017,8 @@ def _lens_floods(obj_dir, tex_dir):
             cd = int(round(min(LENS_MAX_CD, max(LENS_MIN_CD, LENS_CD_PER_M2 * P[1] ** 2)), -2))
             out.append(f'LIGHT_PARAM spot_params_sp_pm {P[0]:.4f} {P[1]:.4f} {P[2]:.4f} 1.0000 0.9300 0.8200 1 {cd}cd '
                        f'{d[0]:.5f} {d[1]:.5f} {d[2]:.5f} {LENS_WIDTH:.4f}')
-            out.append(f'LIGHT_PARAM spot_params_bb_pm {P[0]:.4f} {P[1]:.4f} {P[2]:.4f} 1.0000 0.9300 0.8200 {LENS_BB_CD}cd 0 0 0 1')
+            out.append(f'LIGHT_PARAM spot_params_bb_pm {P[0]:.4f} {P[1]:.4f} {P[2]:.4f} 1.0000 0.9300 0.8200 {LENS_BB_CD}cd '
+                       f'{d[0]:.5f} {d[1]:.5f} {d[2]:.5f} {LENS_BB_WIDTH:.4f}')
         q.write_text('\n'.join(L + out) + '\n'); total += len(out) // 2
     return total
 
@@ -1113,7 +1115,7 @@ def _mast_piece(files):
                 f'LIGHT_PARAM spot_params_sp_pm {cx:.4f} {head_y - 0.1:.4f} {cz:.4f} 1.0000 0.9300 0.8200 1 {cd}cd '
                 f'{d[0]:.5f} {d[1]:.5f} {d[2]:.5f} {LENS_WIDTH:.4f}')
             add[q].append(f'LIGHT_PARAM spot_params_bb_pm {cx:.4f} {head_y - 0.1:.4f} {cz:.4f} 1.0000 0.9300 0.8200 '
-                          f'{LENS_BB_CD}cd 0 0 0 1')
+                          f'{LENS_BB_CD}cd {d[0]:.5f} {d[1]:.5f} {d[2]:.5f} {LENS_BB_WIDTH:.4f}')
             lit.append((cx, head_y, cz))
     for q, out in add.items():
         q.write_text(q.read_text(errors='replace').rstrip('\n') + '\n' + '\n'.join(out) + '\n'); total += len(out) // 2
@@ -1226,6 +1228,45 @@ def _piece_placements(pack):
     return out
 
 
+BARE_LAMP_MIN_M = 3.0
+
+
+def _hide_bare_lamps(pack, obj_dir):
+    """A model that is one lamp and nothing else (no mesh of its own: Orbx ESSA's JSD_ESSA_lightwhite, 364 placed with the
+    lamp 31.7 m up over car parks and roads, mast-less) is an invisible area light in MSFS. Its glow drew an orb hanging in
+    the sky (owner 2026-12-18), so it keeps its spill and loses the glow. A lighting overlay of many lamps on another
+    model's building (CYYC's TerminalNewLighting, 90 lamps) keeps its glows: those sit on a fixture."""
+    stems = set()
+    try:
+        with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
+            for row in csv.DictReader(f):
+                parts = [x.split('@')[0] for x in (row.get('final_parts') or '').split()]
+                if parts and all(re.search(r'_lights(_L\d+)?$', x) for x in parts):
+                    stems.update(parts)
+    except OSError:
+        return 0
+    hidden = 0
+    for stem in sorted(stems):
+        p = obj_dir / f'{stem}.obj'
+        try:
+            L = p.read_text(errors='replace').split('\n')
+        except OSError:
+            continue
+        sp = [l for l in L if l.startswith('LIGHT_PARAM spot_params_sp_pm')]
+        bb = [i for i, l in enumerate(L) if l.startswith('LIGHT_PARAM spot_params_bb_pm')]
+        if len(sp) != 1 or len(bb) != 1 or any(l.startswith('LIGHT_') and 'spot_params' not in l for l in L):
+            continue
+        try:
+            if float(L[bb[0]].split()[3]) < BARE_LAMP_MIN_M:
+                continue
+        except (ValueError, IndexError):
+            continue
+        del L[bb[0]]
+        p.write_text('\n'.join(L))
+        hidden += 1
+    return hidden
+
+
 def _aim_at_stands(pack, obj_dir):
     stands = _stands(pack)
     if stands is None:
@@ -1247,7 +1288,7 @@ def _aim_at_stands(pack, obj_dir):
         h = np.radians(hdg); ch, sh = np.cos(h), np.sin(h)
         mlat = 111320.0; mlon = 111320.0 * np.cos(np.radians(lat0))
         S = np.column_stack(((stands[:, 1] - lon0) * mlon, (stands[:, 0] - lat0) * mlat))   # stands, metres east/north
-        changed = False
+        changed = False; turned = {}
         for i, l in enumerate(L):
             if not l.startswith('LIGHT_PARAM spot_params_sp_pm'):
                 continue
@@ -1279,6 +1320,13 @@ def _aim_at_stands(pack, obj_dir):
             cd = int(round(min(max(STAND_LUX * (y * y + dist * dist), STAND_MIN_CD), STAND_MAX_CD), -2))
             w[9] = f'{cd}cd'; w[10], w[11], w[12] = f'{dx:.5f}', f'{dy:.5f}', f'{dz:.5f}'; w[13] = f'{STAND_WIDTH:.4f}'
             L[i] = ' '.join(w); changed = True; aimed += 1
+            turned[(w[2], w[3], w[4])] = (w[10], w[11], w[12])
+        for i, l in enumerate(L):                 # each lamp's glow faces the way its flood now points
+            if l.startswith('LIGHT_PARAM spot_params_bb_pm'):
+                w = l.split()
+                k = turned.get(tuple(w[2:5]))
+                if k and len(w) >= 13 and w[9:12] != ['0', '0', '0']:
+                    w[9], w[10], w[11] = k; L[i] = ' '.join(w)
         if changed:
             p.write_text('\n'.join(L))
     return aimed
@@ -1482,6 +1530,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
     doubled = _drop_doubled_lights(Path(pack), obj_dir, own_lights)
     merged = _merge_floods(obj_dir)
     aimed = _aim_at_stands(Path(pack), obj_dir)
+    bare = _hide_bare_lamps(Path(pack), obj_dir)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
@@ -1491,7 +1540,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         f'{GLOW_LUMINANCE} nits ({int(GLOW_FILL * 100)} % fill where the pack marks fixtures); {fixtures} interior fixture '
         f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses, {masts} at unlit lamp masts, {doubled} of these '
         f'dropped beside the pack\'s own lights, {merged} flood(s) merged into a neighbour within {FLOOD_MERGE_M:g} m, '
-        f'{aimed} aimed at the stand nearest them; '
+        f'{aimed} aimed at the stand nearest them, {bare} mast-less lamp model(s) left without a glow; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 

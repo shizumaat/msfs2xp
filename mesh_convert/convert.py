@@ -1663,6 +1663,11 @@ ROOM_LIGHT_FADE, ROOM_LIGHT_MIN_M, ROOM_LIGHT_MAX_M = 0.1, 6.0, 30.0
 # 20-40 m out, so size it for ~30 lux there: 400 x h^2, 20000-100000 cd
 MAST_FLOOD_CD_PER_M2, MAST_FLOOD_MIN_CD, MAST_FLOOD_MAX_CD = 400.0, 20000, 100000
 MAST_FLOOD_WIDTH, MAST_FLOOD_BB_CD = 0.26, 3000
+# fork: the lamp glow faces along the flood like X-Plane's stock floods (flood_*_dir.obj: spot_params_bb_pm aimed with the
+# spill, WIDTH 0.5, seen within 60 deg of the beam). Written omni ("0 0 0 1") every flood glowed as an orb from every side;
+# Orbx ESSA's mesh-less JSD_ESSA_lightwhite (360 placed, a downlight hung 31.7 m up with no mast, invisible in MSFS)
+# filled the sky with them (owner 2026-12-18).
+MAST_FLOOD_BB_WIDTH = 0.5
 ROOM_LIGHT_MAX_MOUNT_M = 6.0      # fork: omni lights mounted this high or higher are apron floods (aimed down), not room lights
 ROOM_LIGHT_BRIGHT = 1.5           # HDR radiance factor (stock warm floods ~1.0; apron floods here 1.5-4.5)
 
@@ -4505,7 +4510,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                     f.write(f"LIGHT_PARAM spot_params_sp_pm {px:.5f} {py:.5f} {pz:.5f} "
                             f"{cr:.4f} {cg:.4f} {cb:.4f} 1 {cd}cd {dx:.5f} {dy:.5f} {dz:.5f} {MAST_FLOOD_WIDTH:.4f}\n")
                     f.write(f"LIGHT_PARAM spot_params_bb_pm {px:.5f} {py:.5f} {pz:.5f} "
-                            f"{cr:.4f} {cg:.4f} {cb:.4f} {bb_cd}cd 0 0 0 1\n")
+                            f"{cr:.4f} {cg:.4f} {cb:.4f} {bb_cd}cd {dx:.5f} {dy:.5f} {dz:.5f} {MAST_FLOOD_BB_WIDTH:.4f}\n")
                     light_ir_entries.append(mesh_ir_module.LightEntry(   # size carries the candela (mesh_ir.write_obj8)
                         pos=(px, py, pz), dir=(dx, dy, dz), color=(cr, cg, cb),
                         cone_angle=2.0 * math.degrees(math.acos(MAST_FLOOD_WIDTH)), size=float(cd),
