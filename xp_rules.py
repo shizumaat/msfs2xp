@@ -1082,6 +1082,100 @@ def _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces=()):
     return n
 
 
+# Apron floods aimed at the stands they serve (owner 2026-12-18, CYYC: "ramp lights on buildings should be directed onto the
+# ramp, not toward the building, and illuminate the area around the parking position for each gate"). Every spot_params_sp_pm
+# flood of a piece placed once is turned toward the nearest apt.dat startup location (1300) within STAND_REACH_M of it, tilted
+# down to meet the ground there (STAND_TILT_DEG clamp), with enough candela for STAND_LUX at that distance.
+STAND_REACH_M, STAND_MIN_M, STAND_MIN_MOUNT_M = 90.0, 8.0, 6.0
+STAND_TILT_DEG = (20.0, 70.0)
+STAND_LUX, STAND_MIN_CD, STAND_MAX_CD = 30.0, 20000, 150000
+STAND_WIDTH = 0.35
+
+
+def _stands(pack):
+    apt = pack / 'Earth nav data' / 'apt.dat'
+    out = []
+    try:
+        for l in apt.read_text(errors='replace').splitlines():
+            if l.startswith('1300 '):
+                w = l.split()
+                out.append((float(w[1]), float(w[2])))
+    except (OSError, ValueError, IndexError):
+        pass
+    return np.array(out) if out else None
+
+
+def _piece_placements(pack):
+    """{piece obj stem: [(lat, lon, heading), ...]} from msfs2xp_placements.csv's final_parts column."""
+    import csv
+    out = {}
+    try:
+        with open(pack / 'msfs2xp_placements.csv', newline='', errors='replace') as f:
+            for row in csv.DictReader(f):
+                try:
+                    at = (float(row['lat']), float(row['lon']), float(row['heading']))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                for part in (row.get('final_parts') or '').split():
+                    out.setdefault(part.split('@')[0], []).append(at)
+    except OSError:
+        pass
+    return out
+
+
+def _aim_at_stands(pack, obj_dir):
+    stands = _stands(pack)
+    if stands is None:
+        return 0
+    places = _piece_placements(pack)
+    lo_t, hi_t = (np.radians(a) for a in STAND_TILT_DEG)
+    aimed = 0
+    for p in sorted(obj_dir.glob('*.obj')):
+        at = places.get(p.stem)
+        if not at or len({(round(a, 6), round(b, 6), round(h, 1)) for a, b, h in at}) != 1:
+            continue                              # not placed, or placed more than once: one aim can't suit every copy
+        lat0, lon0, hdg = at[0]
+        try:
+            L = p.read_text(errors='replace').split('\n')
+        except OSError:
+            continue
+        if not any(l.startswith('LIGHT_PARAM spot_params_sp_pm') for l in L):
+            continue
+        h = np.radians(hdg); ch, sh = np.cos(h), np.sin(h)
+        mlat = 111320.0; mlon = 111320.0 * np.cos(np.radians(lat0))
+        S = np.column_stack(((stands[:, 1] - lon0) * mlon, (stands[:, 0] - lat0) * mlat))   # stands, metres east/north
+        changed = False
+        for i, l in enumerate(L):
+            if not l.startswith('LIGHT_PARAM spot_params_sp_pm'):
+                continue
+            w = l.split()
+            try:
+                x, y, z = float(w[2]), float(w[3]), float(w[4])
+            except (ValueError, IndexError):
+                continue
+            if y < STAND_MIN_MOUNT_M or len(w) < 14:
+                continue
+            e, n = x * ch + (-z) * sh, -x * sh + (-z) * ch
+            d = np.hypot(S[:, 0] - e, S[:, 1] - n); k = int(np.argmin(d))
+            if d[k] > STAND_REACH_M:
+                continue
+            de, dn = S[k, 0] - e, S[k, 1] - n; dist = max(float(d[k]), STAND_MIN_M)
+            hl = np.hypot(de, dn)
+            if hl < 1e-6:
+                continue
+            tilt = float(np.clip(np.arctan2(y, dist), lo_t, hi_t))
+            # world (east, north) back into the object's frame, then the down tilt
+            lx = de * ch - dn * sh; lnz = de * sh + dn * ch          # local east, local north
+            ux, uz = lx / hl, -lnz / hl
+            dx, dy, dz = ux * np.cos(tilt), -np.sin(tilt), uz * np.cos(tilt)
+            cd = int(round(min(max(STAND_LUX * (y * y + dist * dist), STAND_MIN_CD), STAND_MAX_CD), -2))
+            w[9] = f'{cd}cd'; w[10], w[11], w[12] = f'{dx:.5f}', f'{dy:.5f}', f'{dz:.5f}'; w[13] = f'{STAND_WIDTH:.4f}'
+            L[i] = ' '.join(w); changed = True; aimed += 1
+        if changed:
+            p.write_text('\n'.join(L))
+    return aimed
+
+
 def apply(pack, log=lambda m, lvl='info': print(m)):
     pack = Path(pack); obj_dir, tex_dir = pack / 'objects', pack / 'textures'
     _write_glass_textures(tex_dir); _covers.clear(); _furnished.clear(); _centres.clear()
@@ -1133,6 +1227,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
     fixtures, lit_pieces = _fixture_lights(obj_dir, tex_dir, glass_files)
     floods = _lens_floods(obj_dir, tex_dir)
     masts = _mast_heads(obj_dir)
+    aimed = _aim_at_stands(Path(pack), obj_dir)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
@@ -1140,7 +1235,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
         f'{glow} interior surface object(s) given a {int(GLOW * 100)} % night glow ({int(GLOW_CEILING * 100)} % ceilings) at '
         f'{GLOW_LUMINANCE} nits ({int(GLOW_FILL * 100)} % fill where the pack marks fixtures); {fixtures} interior fixture '
-        f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses, {masts} at unlit lamp masts; '
+        f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses, {masts} at unlit lamp masts, {aimed} aimed at the stand nearest them; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 
