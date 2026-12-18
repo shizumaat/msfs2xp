@@ -48,12 +48,16 @@ DAY_UV, INNER_UV = (4 / GLASS_W, 0.5), (12 / GLASS_W, 0.5)
 LIT_UVS = [((18 + 4 * k) / GLASS_W, 0.5) for k in range(4)]
 LIT_LEVELS, LIT_RGB = (0.0, 0.10, 0.30, 0.55), (255, 214, 160)
 GLASS_LIT, GLASS_LUMINANCE = 'xpab_day_glass_lit.png', 1000
+# shell panes are opaque mirror glass by day too (owner 2026-12-18, CYYC Marriott: "there's no interior, so we can't have any
+# transparency"): blue-grey, fully opaque, the day pane's F0 and gloss
+SHELL_RGBA = (62, 72, 82, 255)
 SHELL_CELL_M, SHELL_MIN_PANES, SHELL_MAX_FURNISHED = 20.0, 12, 0.1
 ROOM_M = 3.0                                     # lit-room cells: panes in one 3 m cell of the facade share a level
 
 
 def _write_glass_textures(tex_dir):
-    im = Image.new('RGBA', (GLASS_W, 8), DAY_RGBA); im.paste(INNER_N_RGBA, (8, 0, 16, 8)); im.save(tex_dir / GLASS_TEX)
+    im = Image.new('RGBA', (GLASS_W, 8), DAY_RGBA); im.paste(INNER_N_RGBA, (8, 0, 16, 8))
+    im.paste(SHELL_RGBA, (16, 0, GLASS_W, 8)); im.save(tex_dir / GLASS_TEX)
     nm = Image.new('RGBA', (GLASS_W, 8), (128, 128, int(DAY_F0 * 255), int(DAY_GLOSS * 255)))
     nm.paste((128, 128, int(INNER_N_F0 * 255), int(INNER_N_GLOSS * 255)), (8, 0, 16, 8)); nm.save(tex_dir / GLASS_NML)
     lit = Image.new('RGB', (GLASS_W, 8), (0, 0, 0))
@@ -625,7 +629,95 @@ def _sparse(f):
     return (a.max(2) > 40).mean() < LAMP_FRACTION
 
 
-def _interior_glow(obj_dir, tex_dir, glass_files):
+# Interior fixtures (owner 2026-12-18: "a more real physics based lighting would be nicer ... mindful of performance"): the
+# pack's own lamp maps mark its ceiling fixtures (FSS *_LM: lens spots on the ceiling texture). A real X-Plane spill light
+# hangs FIXTURE_DROP_M under the lenses, one per FIXTURE_SPACING_M plan cell and storey band, so floors get pools of light and
+# furniture is lit; the flat albedo glow drops to a fill (GLOW_FILL) wherever fixtures were found.
+FIXTURE_SPACING_M, FIXTURE_STOREY_M, FIXTURE_DROP_M, FIXTURE_MAX_PER_PIECE = 10.0, 3.0, 0.06, 600
+FIXTURE_LIT_MIN, FIXTURE_REACH_M, FIXTURE_SEMI = 100, 15.0, 0.30
+FIXTURE_RGB = (2.0, 1.8, 1.5)                    # warm white, HDR radiance (apron floods here 1.5-4.5)
+GLOW_FILL, GLOW_FILL_CEILING = 0.10, 0.15
+_BARY = [(1 / 3, 1 / 3, 1 / 3), (.6, .2, .2), (.2, .6, .2), (.2, .2, .6), (.8, .1, .1), (.1, .8, .1), (.1, .1, .8)]
+
+
+def _fixture_lights(obj_dir, tex_dir, glass_files):
+    """Spill lights under the lamp-map fixtures of each glazed piece's ceilings. Returns (lights, pieces lit)."""
+    pieces = {_piece(p) for p in glass_files if _piece(p)}
+    total, lit_pieces, maps = 0, set(), {}
+    for key in sorted(pieces):
+        found = []                                       # (obj path, (x, y, z))
+        for q in sorted(_piece_files(obj_dir, key)):
+            if q in glass_files: continue
+            L = q.read_text(errors='replace').splitlines()
+            lit = next((l.split(None, 1)[1].strip() for l in L if l.startswith('TEXTURE_LIT ')), None)
+            if not lit: continue
+            f = tex_dir / lit.split('/')[-1]
+            if f.suffix.lower() != '.png' or not f.exists() or not _sparse(f): continue
+            if f.name not in maps:
+                A = np.asarray(Image.open(f).convert('RGB')).max(2) >= FIXTURE_LIT_MIN
+                ys, xs = np.nonzero(A)
+                maps[f.name] = np.c_[xs / A.shape[1], 1 - ys / A.shape[0]] if len(xs) else np.zeros((0, 2))
+            spots = maps[f.name]
+            if not len(spots): continue
+            V, spans, I = _tris(L)
+            UV = np.array([[float(x) for x in l.split()[7:9]] for l in L if l.startswith('VT ')])
+            N = np.array([[float(x) for x in l.split()[4:7]] for l in L if l.startswith('VT ')])
+            if not len(V): continue
+            for _, st, cnt in spans:
+                for k in range(st, st + cnt - 2, 3):
+                    t = I[k:k + 3]
+                    if max(t) >= len(V) or N[t, 1].mean() > -0.7: continue      # lenses face down (ceiling-mounted)
+                    P, U = V[t], UV[t]
+                    # does the lamp map put a lens inside this triangle? (the map tiles: large ceilings repeat it)
+                    lo, hi = np.floor(U.min(0)), np.floor(U.max(0))
+                    if (hi - lo + 1).prod() > 4:
+                        has = True                                             # spans whole tiles: lenses certain
+                    else:
+                        d = U[1:] - U[0]; det = d[0, 0] * d[1, 1] - d[0, 1] * d[1, 0]
+                        if abs(det) < 1e-12: continue
+                        has = False
+                        for ox in np.arange(lo[0], hi[0] + 1):
+                            for oy in np.arange(lo[1], hi[1] + 1):
+                                w = spots + (ox, oy) - U[0]
+                                l1 = (w[:, 0] * d[1, 1] - w[:, 1] * d[1, 0]) / det
+                                l2 = (w[:, 1] * d[0, 0] - w[:, 0] * d[0, 1]) / det
+                                if np.any((l1 >= 0) & (l2 >= 0) & (l1 + l2 <= 1)): has = True; break
+                            if has: break
+                    if not has: continue
+                    # fixture points over the triangle on the spacing grid (its centroid at least)
+                    pts = [P.mean(0)]
+                    e = P[1:, [0, 2]] - P[0, [0, 2]]; det = e[0, 0] * e[1, 1] - e[0, 1] * e[1, 0]
+                    if abs(det) > 1e-9:
+                        x0, z0 = P[:, [0, 2]].min(0); x1, z1 = P[:, [0, 2]].max(0)
+                        for gx in np.arange(np.ceil(x0 / FIXTURE_SPACING_M), np.floor(x1 / FIXTURE_SPACING_M) + 1):
+                            for gz in np.arange(np.ceil(z0 / FIXTURE_SPACING_M), np.floor(z1 / FIXTURE_SPACING_M) + 1):
+                                qx, qz = (gx + .5) * FIXTURE_SPACING_M - P[0, 0], (gz + .5) * FIXTURE_SPACING_M - P[0, 2]
+                                l1 = (qx * e[1, 1] - qz * e[1, 0]) / det; l2 = (qz * e[0, 0] - qx * e[0, 1]) / det
+                                if l1 >= 0 and l2 >= 0 and l1 + l2 <= 1:
+                                    pts.append(P[0] + l1 * (P[1] - P[0]) + l2 * (P[2] - P[0]))
+                    found += [(q, tuple(p)) for p in pts]
+        if not found: continue
+        cells = {}
+        for q, (x, y, z) in found:
+            c = (int(np.floor(x / FIXTURE_SPACING_M)), int(np.floor(z / FIXTURE_SPACING_M)), int(np.floor(y / FIXTURE_STOREY_M)))
+            cells.setdefault(c, []).append((q, (x, y, z)))
+        chosen = sorted(cells.values(), key=len, reverse=True)[:FIXTURE_MAX_PER_PIECE]
+        per_obj = {}
+        for grp in chosen:
+            P = np.array([p for _, p in grp])
+            mid = P.mean(0); j = int(np.argmin(np.linalg.norm(P - mid, axis=1)))   # a real lens, not a point between two
+            per_obj.setdefault(grp[j][0], []).append(P[j])
+        for q, pts in per_obj.items():
+            L = q.read_text(errors='replace').splitlines()
+            L += [f'LIGHT_PARAM full_custom_halo_night {x:.4f} {y - FIXTURE_DROP_M:.4f} {z:.4f} '
+                  f'{FIXTURE_RGB[0]:.3f} {FIXTURE_RGB[1]:.3f} {FIXTURE_RGB[2]:.3f} 1.0 {FIXTURE_REACH_M:.2f} '
+                  f'0.00000 -1.00000 0.00000 {FIXTURE_SEMI:.4f}' for x, y, z in pts]
+            q.write_text('\n'.join(L) + '\n'); total += len(pts)
+        lit_pieces.add(key)
+    return total, lit_pieces
+
+
+def _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces=()):
     """Lit interiors (KMSO kit.interior_glow, owner 'Interiors only'): MSFS lights a terminal's inside with its glass and a few
     lamp maps, so at night an X-Plane conversion is dark behind the windows. A model's interior surfaces (floors, ceilings,
     interior walls: INTERIOR_RE on the material, and mostly under the model's own geometry) with no emissive map get their
@@ -655,10 +747,13 @@ def _interior_glow(obj_dir, tex_dir, glass_files):
                              for c in C[:: max(1, len(C) // 2000)]])
             if under < 0.6:
                 continue
-            level = GLOW_CEILING if 'ceiling' in q.name.lower() else GLOW
+            if key in lit_pieces:
+                level = GLOW_FILL_CEILING if 'ceiling' in q.name.lower() else GLOW_FILL
+            else:
+                level = GLOW_CEILING if 'ceiling' in q.name.lower() else GLOW
             mk = (src.name, level)
             if mk not in made:
-                out = tex_dir / (src.stem + ('_c' if level == GLOW_CEILING else '') + GLOW_SUFFIX)
+                out = tex_dir / (src.stem + f'_{int(round(level * 100))}' + GLOW_SUFFIX)
                 if not out.exists() or out.stat().st_mtime < src.stat().st_mtime:
                     im = Image.open(src).convert('RGB')
                     if max(im.size) > GLOW_MAX_PX:
@@ -719,13 +814,15 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             _relit(refs, name, soft.name); dimmed += 1
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
             _relit(refs, name, None); dropped += 1
-    glow = _interior_glow(obj_dir, tex_dir, glass_files)
+    fixtures, lit_pieces = _fixture_lights(obj_dir, tex_dir, glass_files)
+    glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
         f'they lay on (z-fighting); '
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
         f'{glow} interior surface object(s) given a {int(GLOW * 100)} % night glow ({int(GLOW_CEILING * 100)} % ceilings) at '
-        f'{GLOW_LUMINANCE} nits; '
+        f'{GLOW_LUMINANCE} nits ({int(GLOW_FILL * 100)} % fill where the pack marks fixtures); {fixtures} interior fixture '
+        f'light(s) under its lamp maps; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 

@@ -77,8 +77,14 @@ class TestRoomLights(unittest.TestCase):
                                      "day_night_cycle": True}}
         return float(_light_lines(ext, (0.0, 0.0, 0.0, 1.0))[0][9])
 
-    def test_room_light_reaches_the_floor(self):
-        self.assertAlmostEqual(self._reach(15), math.sqrt(150), places=2)
+    def test_high_omni_light_is_an_apron_flood(self):
+        # the helper mounts the lamp 8 m up: CYYC's 'TerminalNewLighting' ramp masts (6.5-19 m, mostly outdoors) are
+        # floods aimed down reaching max(25 m, 3 x height), not 13 m omni room lights
+        ext = {"ASOBO_macro_light": {"color": [1, .85, .59], "cone_angle": 360, "intensity": 15,
+                                     "day_night_cycle": True}}
+        w = _light_lines(ext, (0.0, 0.0, 0.0, 1.0))[0]
+        self.assertAlmostEqual(float(w[9]), 25.0, places=2)
+        self.assertAlmostEqual(float(w[11]), -1.0, places=3)
 
     def test_small_fixture_unchanged(self):
         self.assertLess(self._reach(3), 3.5)

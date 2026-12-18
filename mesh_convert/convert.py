@@ -1644,6 +1644,7 @@ _NOT_DOWNLIGHT_KW = ("uplight", "up_light", "beacon", "facade", "wall", "spot_up
 # is another one and which the owner has already looked at.
 ROOM_LIGHT_MIN_INTENSITY, ROOM_LIGHT_MAX_INTENSITY = 10.0, 1000.0
 ROOM_LIGHT_FADE, ROOM_LIGHT_MIN_M, ROOM_LIGHT_MAX_M = 0.1, 6.0, 30.0
+ROOM_LIGHT_MAX_MOUNT_M = 6.0      # fork: omni lights mounted this high or higher are apron floods (aimed down), not room lights
 ROOM_LIGHT_BRIGHT = 1.5           # HDR radiance factor (stock warm floods ~1.0; apron floods here 1.5-4.5)
 
 
@@ -4360,6 +4361,15 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                     _mount = max(py, 12.0) if _named_flood else py
                     _floor = 40.0 if _named_flood else 25.0
                     size = max(size, min(120.0, max(_floor, _mount * 3.0)))
+                    semi = min(semi, 0.12)
+                elif cone >= 359.0 and py >= ROOM_LIGHT_MAX_MOUNT_M and \
+                        ROOM_LIGHT_MIN_INTENSITY <= entry["intensity"] < ROOM_LIGHT_MAX_INTENSITY:
+                    # fork: a mid-intensity omni light mounted high is an apron flood, not a room light (FSimStudios
+                    # CYYC 'TerminalNewLighting': 78 of its 90 points at 6.5-19 m, 63 of them outdoors with no roof over
+                    # them, the concourse and free-standing ramp masts; as 13 m omni room lights the ramps stayed dark).
+                    # Aim it down and reach the ground around the mast like the named floods above.
+                    dx, dy, dz = 0.0, -1.0, 0.0
+                    size = max(size, min(120.0, max(25.0, py * 3.0)))
                     semi = min(semi, 0.12)
                 elif cone >= 359.0 and ROOM_LIGHT_MIN_INTENSITY <= entry["intensity"] < ROOM_LIGHT_MAX_INTENSITY:
                     # fork: an omni room light (FSimStudios CYYC 'TerminalNewLighting': 90 ceiling points at 9-19 m,
