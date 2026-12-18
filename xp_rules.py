@@ -868,6 +868,65 @@ def _fixture_lights(obj_dir, tex_dir, glass_files):
     return total, lit_pieces
 
 
+# Mast lenses (owner 2026-12-18, CYYC: "zero visible change to the ramp lights"): FSimStudios' apron masts carry no
+# macro_light at all, only lamp-map lenses on their heads (TermAssets_LM: 4 heads on the 18 m mast, ~14 concourse-roof masts
+# at 15.5 m), tilted down and out (lens normal y -0.1 .. -0.95; ceiling fixtures face straight down and are left to
+# _fixture_lights). Each head gets a stock-style apron flood (spot_params_sp_pm in candela, 60 deg below the horizon toward
+# the lens's facing, plus a lamp glow), one per LENS_CELL_M cell.
+LENS_MIN_Y, LENS_CELL_M, LENS_NY, LENS_MAX_AREA_M2 = 6.0, 3.0, (-0.95, -0.1), 1.5
+LENS_CD_PER_M2, LENS_MIN_CD, LENS_MAX_CD, LENS_WIDTH, LENS_BB_CD = 400.0, 20000, 100000, 0.26, 3000
+
+
+def _lens_floods(obj_dir, tex_dir):
+    """Apron floods at the lit lamp-map lenses of mast heads, appended to the OBJ that draws them. Returns the count."""
+    total, maps = 0, {}
+    for q in sorted(obj_dir.glob('*.obj')):
+        L = q.read_text(errors='replace').splitlines()
+        lit = next((l.split(None, 1)[1].strip() for l in L if l.startswith('TEXTURE_LIT ')), None)
+        if not lit or any(l.startswith('LIGHT_PARAM spot_params_sp_pm') for l in L): continue
+        f = tex_dir / lit.split('/')[-1]
+        if f.suffix.lower() != '.png' or not f.exists() or not _sparse(f): continue
+        if f.name not in maps:
+            maps[f.name] = np.asarray(Image.open(f).convert('RGB')).max(2) >= FIXTURE_LIT_MIN
+        A = maps[f.name]; H, W = A.shape
+        rows = [l.split() for l in L if l.startswith('VT ')]
+        if not rows: continue
+        V = np.array([[float(x) for x in r[1:9]] for r in rows])
+        I = []
+        for l in L:
+            if l.startswith('IDX'): I.extend(int(x) for x in l.split()[1:])
+        I = np.array(I[:len(I) // 3 * 3]); I = I[I.reshape(-1, 3).max(1).repeat(3) < len(V)] if len(I) else I
+        if not len(I): continue
+        T = V[I].reshape(-1, 3, 8)
+        c = T[:, :, :3].mean(1); n = T[:, :, 3:6].mean(1)
+        n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
+        area = 0.5 * np.linalg.norm(np.cross(T[:, 1, :3] - T[:, 0, :3], T[:, 2, :3] - T[:, 0, :3]), axis=1)
+        sel = (c[:, 1] >= LENS_MIN_Y) & (n[:, 1] >= LENS_NY[0]) & (n[:, 1] <= LENS_NY[1])
+        if not sel.any(): continue
+        hit = np.zeros(len(T), bool)
+        for b in _BARY[:4]:
+            uv = b[0] * T[:, 0, 6:8] + b[1] * T[:, 1, 6:8] + b[2] * T[:, 2, 6:8]
+            hit |= A[((1 - uv[:, 1] % 1) * (H - 1)).astype(int), ((uv[:, 0] % 1) * (W - 1)).astype(int)]
+        sel &= hit
+        if not sel.any(): continue
+        cells = {}
+        for p, nn, ar in zip(c[sel], n[sel], area[sel]):
+            cells.setdefault(tuple(np.floor(p / LENS_CELL_M).astype(int)), []).append((p, nn, ar))
+        out = []
+        for grp in cells.values():
+            if sum(g[2] for g in grp) > LENS_MAX_AREA_M2: continue          # a lit window or sign, not a lamp head
+            grp = [(a, b) for a, b, _ in grp]
+            P = np.mean([a for a, _ in grp], 0); N = np.mean([b for _, b in grp], 0)
+            hl = np.hypot(N[0], N[2])
+            d = (0.5 * N[0] / hl, -0.86603, 0.5 * N[2] / hl) if hl > 0.05 else (0.0, -1.0, 0.0)
+            cd = int(round(min(LENS_MAX_CD, max(LENS_MIN_CD, LENS_CD_PER_M2 * P[1] ** 2)), -2))
+            out.append(f'LIGHT_PARAM spot_params_sp_pm {P[0]:.4f} {P[1]:.4f} {P[2]:.4f} 1.0000 0.9300 0.8200 1 {cd}cd '
+                       f'{d[0]:.5f} {d[1]:.5f} {d[2]:.5f} {LENS_WIDTH:.4f}')
+            out.append(f'LIGHT_PARAM spot_params_bb_pm {P[0]:.4f} {P[1]:.4f} {P[2]:.4f} 1.0000 0.9300 0.8200 {LENS_BB_CD}cd 0 0 0 1')
+        q.write_text('\n'.join(L + out) + '\n'); total += len(out) // 2
+    return total
+
+
 def _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces=()):
     """Lit interiors (KMSO kit.interior_glow, owner 'Interiors only'): MSFS lights a terminal's inside with its glass and a few
     lamp maps, so at night an X-Plane conversion is dark behind the windows. A model's interior surfaces (floors, ceilings,
@@ -967,6 +1026,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
             _relit(refs, name, None); dropped += 1
     fixtures, lit_pieces = _fixture_lights(obj_dir, tex_dir, glass_files)
+    floods = _lens_floods(obj_dir, tex_dir)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
@@ -974,7 +1034,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
         f'{glow} interior surface object(s) given a {int(GLOW * 100)} % night glow ({int(GLOW_CEILING * 100)} % ceilings) at '
         f'{GLOW_LUMINANCE} nits ({int(GLOW_FILL * 100)} % fill where the pack marks fixtures); {fixtures} interior fixture '
-        f'light(s) under its lamp maps; '
+        f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 
