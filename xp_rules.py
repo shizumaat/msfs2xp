@@ -40,20 +40,42 @@ MARK = '# xp_rules'
 # copy of every pane, shown only below DUSK, a dark mirror 65 % opaque (22, 24, 27), F0 .5, gloss .97 (kit.pbr INNER_N_*). Culled, so
 # from outside the night glass stays invisible and lit interiors show; from inside the windows read as dark glass, not holes.
 INNER_N_RGBA, INNER_N_F0, INNER_N_GLOSS = (22, 24, 27, 166), 0.5, 0.97
-DAY_UV, INNER_UV = (0.25, 0.5), (0.75, 0.5)       # glass texture: left half day pane, right half night mirror
+# Glass texture, 32 x 8: [0, 8) day pane, [8, 16) inner night mirror, [16, 32) four 4-px bands of day pane whose LIT is a lit
+# room at LIT_LEVELS: panes with nothing modelled behind them (FSimStudios CYYC's Marriott is a shell: at night, with the day
+# glass hidden, it read as an empty cage) stay up at night and glow as lit or dark rooms instead.
+GLASS_W = 32
+DAY_UV, INNER_UV = (4 / GLASS_W, 0.5), (12 / GLASS_W, 0.5)
+LIT_UVS = [((18 + 4 * k) / GLASS_W, 0.5) for k in range(4)]
+LIT_LEVELS, LIT_RGB = (0.0, 0.10, 0.30, 0.55), (255, 214, 160)
+GLASS_LIT, GLASS_LUMINANCE = 'xpab_day_glass_lit.png', 1000
+SHELL_CELL_M, SHELL_MIN_PANES, SHELL_MAX_FURNISHED = 20.0, 12, 0.1
+ROOM_M = 3.0                                     # lit-room cells: panes in one 3 m cell of the facade share a level
 
 
 def _write_glass_textures(tex_dir):
-    im = Image.new('RGBA', (16, 8), DAY_RGBA); im.paste(INNER_N_RGBA, (8, 0, 16, 8)); im.save(tex_dir / GLASS_TEX)
-    nm = Image.new('RGBA', (16, 8), (128, 128, int(DAY_F0 * 255), int(DAY_GLOSS * 255)))
+    im = Image.new('RGBA', (GLASS_W, 8), DAY_RGBA); im.paste(INNER_N_RGBA, (8, 0, 16, 8)); im.save(tex_dir / GLASS_TEX)
+    nm = Image.new('RGBA', (GLASS_W, 8), (128, 128, int(DAY_F0 * 255), int(DAY_GLOSS * 255)))
     nm.paste((128, 128, int(INNER_N_F0 * 255), int(INNER_N_GLOSS * 255)), (8, 0, 16, 8)); nm.save(tex_dir / GLASS_NML)
+    lit = Image.new('RGB', (GLASS_W, 8), (0, 0, 0))
+    for k, f in enumerate(LIT_LEVELS):
+        lit.paste(tuple(int(c * f) for c in LIT_RGB), (16 + 4 * k, 0, 20 + 4 * k, 8))
+    lit.save(tex_dir / GLASS_LIT)
 
 
-def _inner_panes(lines, centre=None, cover=None):
+def _room_level(c, n):
+    """A stable pseudo-random lit level for the 3 m facade cell around c (cells run along the pane's plane)."""
+    ux, uz = -n[2], n[0]
+    a = int(np.floor((c[0] * ux + c[2] * uz) / ROOM_M)); b = int(np.floor(c[1] / ROOM_M))
+    h = (a * 73856093) ^ (b * 19349663) ^ int(np.floor((c[0] * n[0] + c[2] * n[2]) / 10) * 83492791)
+    return [0, 1, 1, 2, 2, 2, 3, 3, 0, 2][h % 10]
+
+
+def _inner_panes(lines, centre=None, cover=None, furnished=None):
     """Glass object lines (after _glass_obj): every pane gets one copy facing into the building (toward centre, the model's plan
     centre (x, z); skylights face down), drawn culled at night only. cover(V, tri, (nx, nz)): True if the pane's normal side is
     the building's inside, False if the other side is, None if it can't tell (then the plan centre decides). MSFS glass is often modelled twice, back to back: such twins
-    get a single inner pane. Returns (lines, panes)."""
+    get a single inner pane. furnished(c, inward (nx, nz), y): False where nothing is modelled behind the pane; such panes are
+    kept at night as lit or dark rooms (LIT_UVS) and get no inner pane. Returns (lines, panes)."""
     V, I, head, body = [], [], [], []
     for l in lines:
         w = l.split()
@@ -65,6 +87,31 @@ def _inner_panes(lines, centre=None, cover=None):
     if not V: return lines, 0
     nv = len(V)
     for v in V[:nv]: v[6], v[7] = DAY_UV
+
+    def inward_of(t):
+        nx, ny, nz = (sum(V[i][3 + j] for i in t) / 3 for j in range(3))
+        side = cover(V, t, (nx, nz)) if (cover is not None and abs(ny) <= 0.5) else None
+        if side is not None: return side
+        if abs(ny) > 0.5 or centre is None: return ny < 0
+        cx, cz = (sum(V[i][0] for i in t) / 3, sum(V[i][2] for i in t) / 3)
+        return nx * (centre[0] - cx) + nz * (centre[1] - cz) > 0
+
+    # empty shells, by facade cell: a SHELL_CELL_M plan cell of panes is a shell only if almost none of its panes has
+    # anything modelled behind it, so a furnished concourse with a few unmatched panes keeps its plain night glass
+    shell_cells = set()
+    if furnished is not None:
+        tally = {}
+        for k in range(0, len(I) - 2, 3):
+            t = I[k:k + 3]
+            if max(t) >= nv: continue
+            nx, ny, nz = (sum(V[i][3 + j] for i in t) / 3 for j in range(3))
+            if abs(ny) > 0.5: continue
+            c = [sum(V[i][j] for i in t) / 3 for j in range(3)]
+            f = furnished(c, (nx, nz) if inward_of(t) else (-nx, -nz), c[1])
+            if f is None: continue
+            cell = (int(np.floor(c[0] / SHELL_CELL_M)), int(np.floor(c[2] / SHELL_CELL_M)))
+            a, b = tally.get(cell, (0, 0)); tally[cell] = (a + bool(f), b + 1)
+        shell_cells = {cl for cl, (a, b) in tally.items() if b >= SHELL_MIN_PANES and a <= SHELL_MAX_FURNISHED * b}
     NI, out, n, no_cull, skip_end, seen = [], [], 0, False, False, set()
     for l in body:
         w = l.split()
@@ -77,31 +124,32 @@ def _inner_panes(lines, centre=None, cover=None):
             NI += I[st:st + cnt]; out.append(f'TRIS {a} {cnt}'); continue
         # back-to-back twins (MSFS models a pane twice, facing both ways): both drawn double-sided, they z-fight and the
         # window flickers; keep one
-        keep, day_seen = [], set()
-        for k in range(st, st + cnt - 2, 3):
-            key = tuple(sorted(tuple(round(c, 2) for c in V[i][:3]) for i in I[k:k + 3]))
-            if key not in day_seen:
-                day_seen.add(key); keep += I[k:k + 3]
-        NI += keep; out.append(f'TRIS {a} {len(keep)}')
-        inner = []
+        keep, day_seen, solid, inner = [], set(), [], []
         for k in range(st, st + cnt - 2, 3):
             t = I[k:k + 3]
             key = tuple(sorted(tuple(round(c, 2) for c in V[i][:3]) for i in t))
+            if key in day_seen: continue
+            day_seen.add(key)
+            nx, ny, nz = (sum(V[i][3 + j] for i in t) / 3 for j in range(3))
+            inward = inward_of(t)
+            c = [sum(V[i][j] for i in t) / 3 for j in range(3)]
+            if (int(np.floor(c[0] / SHELL_CELL_M)), int(np.floor(c[2] / SHELL_CELL_M))) in shell_cells and abs(ny) <= 0.5 and \
+                    furnished(c, (nx, nz) if inward else (-nx, -nz), c[1]) is False:
+                uv = LIT_UVS[_room_level(c, (nx, ny, nz))]
+                for i in t:
+                    solid.append(len(V)); V.append(V[i][:6] + list(uv))
+                continue
+            keep += t
             if key in seen: continue
             seen.add(key)
-            nx, ny, nz = (sum(V[i][3 + j] for i in t) / 3 for j in range(3))
-            side = cover(V, t, (nx, nz)) if (cover is not None and abs(ny) <= 0.5) else None
-            if side is not None:
-                inward = side
-            elif abs(ny) > 0.5 or centre is None:
-                inward = ny < 0
-            else:
-                cx, cz = (sum(V[i][0] for i in t) / 3, sum(V[i][2] for i in t) / 3)
-                inward = nx * (centre[0] - cx) + nz * (centre[1] - cz) > 0
             for i in (t if inward else reversed(t)):
                 x = V[i]; inner.append(len(V))
                 V.append(x[:3] + (x[3:6] if inward else [-c for c in x[3:6]]) + list(INNER_UV))
+        NI += keep
+        if keep: out.append(f'TRIS {a} {len(keep)}')
         out.append('ANIM_end')
+        if solid:
+            out.append(f'TRIS {len(NI)} {len(solid)}'); NI += solid
         b = len(NI); NI += inner; n += len(inner) // 3
         out += (['ATTR_cull'] if no_cull else []) + ['ANIM_begin', f'ANIM_hide {DUSK} 90 {DREF}', f'TRIS {b} {len(inner)}']
         out += ['ANIM_end'] + (['ATTR_no_cull'] if no_cull else []); skip_end = True
@@ -119,9 +167,11 @@ def _glass_obj(lines):
         if not w:
             out.append(l); continue
         if w[0] == 'TEXTURE':
-            out += [f'TEXTURE ../textures/{GLASS_TEX}', f'TEXTURE_NORMAL ../textures/{GLASS_NML}', 'NORMAL_METALNESS',
-                    'GLOBAL_specular 1.0']; continue
-        if w[0] in ('TEXTURE_LIT', 'TEXTURE_NORMAL', 'NORMAL_METALNESS', 'ATTR_shiny_rat', 'GLOBAL_specular', 'BLEND_GLASS'):
+            out += [f'TEXTURE ../textures/{GLASS_TEX}', f'TEXTURE_LIT ../textures/{GLASS_LIT}',
+                    f'TEXTURE_NORMAL ../textures/{GLASS_NML}', 'NORMAL_METALNESS', 'GLOBAL_specular 1.0',
+                    f'GLOBAL_luminance {GLASS_LUMINANCE}']; continue
+        if w[0] in ('TEXTURE_LIT', 'TEXTURE_NORMAL', 'NORMAL_METALNESS', 'ATTR_shiny_rat', 'GLOBAL_specular', 'BLEND_GLASS',
+                    'GLOBAL_luminance'):
             continue
         if w[0] == 'ATTR_layer_group':
             out.append('ATTR_layer_group blended'); continue
@@ -141,18 +191,33 @@ _covers = {}
 COVER_CELL, COVER_STEPS = 1.0, (2.0, 4.0, 7.0, 11.0)
 
 
+def _piece(p):
+    """(model, split suffix) of an object: msfs2xp splits a big model into building pieces <model>_<material>_bNN.obj, each
+    with its own origin, so geometry is only comparable within one piece."""
+    m = MODEL_RE.match(p.name)
+    return (m.group(1), SPLIT_RE.search(p.name).group(1) or '') if m else None
+
+
+def _piece_files(obj_dir, piece):
+    model, suf = piece
+    for q in obj_dir.glob(model + '_*.obj'):
+        if '__t' in q.name or 'dlrank' in q.name:
+            continue
+        if (SPLIT_RE.search(q.name).group(1) or '') == suf:
+            yield q
+
+
 def _model_cover(p, glass_files):
     """Which side of a wall pane is the building's inside: the side with the model's own (non-glass) geometry above the pane's
     middle a few metres out, i.e. under a roof or a floor above. The plan centre alone fails on long or L-shaped terminals
     (FSimStudios CYYC: 40 % of the inner night panes faced out, so from inside the glass read as clear and from outside as a
     dark mirror). Returns cover(V, tri, (nx, nz)) for _inner_panes, or None."""
-    m = MODEL_RE.match(p.name)
-    if not m: return None
-    key = m.group(1)
+    key = _piece(p)
+    if not key: return None
     if key not in _covers:
         top = {}
-        for q in p.parent.glob(key + '_*.obj'):
-            if q in glass_files or re.search(r'_b\d+\.obj$|__t|dlrank', q.name):
+        for q in _piece_files(p.parent, key):
+            if q in glass_files:
                 continue
             V, spans, I = _tris(q.read_text(errors='replace').splitlines())
             if not len(V) or not I:
@@ -189,18 +254,61 @@ def _model_cover(p, glass_files):
 _centres = {}
 
 
+_furnished = {}
+FURNISH_STEPS, FURNISH_DY, SHELL_MIN_Y, SHELL_MIN_EXTENT = (1.5, 3.0, 5.0, 8.0, 12.0, 16.0), 6.0, 4.0, 40.0
+
+
+def _model_furnished(p, glass_files):
+    """furnished(c, inward, y) for _inner_panes: whether the piece has interior surfaces (INTERIOR_RE materials) behind a pane,
+    within FURNISH_DY of its height. Only for building-sized pieces (opaque plan extent >= SHELL_MIN_EXTENT) and panes at least
+    SHELL_MIN_Y up, so bus shelters and kiosks keep plain glass. None where it does not apply."""
+    key = _piece(p)
+    if not key: return None
+    if key not in _furnished:
+        grid, xs, zs = {}, [], []
+        for q in _piece_files(p.parent, key):
+            if q in glass_files:
+                continue
+            V, spans, I = _tris(q.read_text(errors='replace').splitlines())
+            I = I[:len(I) // 3 * 3]
+            if not len(V) or not I or max(I) >= len(V):
+                continue
+            xs += [V[:, 0].min(), V[:, 0].max()]; zs += [V[:, 2].min(), V[:, 2].max()]
+            if not INTERIOR_RE.search(q.name[len(key[0]):]):
+                continue
+            for c in V[np.array(I)].reshape(-1, 3, 3).mean(1):
+                k = (int(np.floor(c[0] / 2)), int(np.floor(c[2] / 2)))
+                lo, hi = grid.get(k, (1e9, -1e9)); grid[k] = (min(lo, c[1]), max(hi, c[1]))
+        big = xs and max(max(xs) - min(xs), max(zs) - min(zs)) >= SHELL_MIN_EXTENT
+        _furnished[key] = grid if big else None
+    grid = _furnished[key]
+    if grid is None: return None
+
+    def furnished(c, n, y):
+        if y < SHELL_MIN_Y: return None
+        l = (n[0] ** 2 + n[1] ** 2) ** .5
+        if l < 1e-6: return None
+        for s in FURNISH_STEPS:
+            k = (int(np.floor((c[0] + n[0] / l * s) / 2)), int(np.floor((c[2] + n[1] / l * s) / 2)))
+            lo, hi = grid.get(k, (1e9, -1e9))
+            if lo - FURNISH_DY <= y <= hi + FURNISH_DY:
+                return True
+        return False
+    return furnished
+
+
 def _model_centre(p):
     """Plan centre (x, z) of the bounding box of every object converted from p's model (msfs2xp: <model>_<hash>_<material>.obj)."""
-    m = MODEL_RE.match(p.name)
-    if not m: return None
-    if m.group(1) not in _centres:
+    key = _piece(p)
+    if not key: return None
+    if key not in _centres:
         xs, zs = [], []
-        for q in p.parent.glob(m.group(1) + '_*.obj'):
+        for q in _piece_files(p.parent, key):
             for l in q.read_text(errors='replace').splitlines():
                 if l.startswith('VT '):
                     w = l.split(); xs.append(float(w[1])); zs.append(float(w[3]))
-        _centres[m.group(1)] = ((min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2) if xs else None
-    return _centres[m.group(1)]
+        _centres[key] = ((min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2) if xs else None
+    return _centres[key]
 
 
 def _relit(refs, old, new):
@@ -272,7 +380,8 @@ def _drop_giant_sheets(path):
     for l in body:
         w = l.split()
         if w[:1] != ['TRIS']: out.append(l); continue
-        st, cnt = int(w[1]), int(w[2]); T = np.array(I[st:st + cnt - cnt % 3]).reshape(-1, 3)
+        st, cnt = int(w[1]), int(w[2]); T = np.array(I[st:st + cnt - cnt % 3], dtype=int).reshape(-1, 3)
+        if not len(T): continue
         e = edges(T)
         keep = T[e <= limit]; n += int((e > limit).sum())
         if len(keep):
@@ -443,12 +552,11 @@ def _separate_from_opaque(files, obj_dir):
     moved = 0
     by_model = {}
     for p in files:
-        m = MODEL_RE.match(p.name)
-        if m: by_model.setdefault(m.group(1), []).append(p)
+        if _piece(p): by_model.setdefault(_piece(p), []).append(p)
     for key, ps in by_model.items():
         grid = {}
-        for q in obj_dir.glob(key + '_*.obj'):
-            if q in files or SPLIT_RE.search(q.name).group(1) or '__t' in q.name or 'dlrank' in q.name:
+        for q in _piece_files(obj_dir, key):
+            if q in files:
                 continue
             V, spans, I = _tris(q.read_text(errors='replace').splitlines())
             I = I[:len(I) // 3 * 3]
@@ -506,7 +614,7 @@ def _separate_from_opaque(files, obj_dir):
 
 
 LAMP_FRACTION = 0.03
-GLOW, GLOW_MAX_PX, GLOW_SUFFIX = 0.18, 1024, '_xpglow.png'
+GLOW, GLOW_CEILING, GLOW_LUMINANCE, GLOW_MAX_PX, GLOW_SUFFIX = 0.20, 0.30, 1000, 1024, '_xpglow.png'
 INTERIOR_RE = re.compile(r'interior|_inte_|_int\d*\.obj|ceiling|floor|carpet|terr?azzo|marble|granit|wallpaper|linoleum|'
                          r'restaurant|shops?\b|stands|bays|_seats?', re.I)
 
@@ -522,12 +630,11 @@ def _interior_glow(obj_dir, tex_dir, glass_files):
     lamp maps, so at night an X-Plane conversion is dark behind the windows. A model's interior surfaces (floors, ceilings,
     interior walls: INTERIOR_RE on the material, and mostly under the model's own geometry) with no emissive map get their
     albedo at GLOW as TEXTURE_LIT, so at night the inside reads lit through the glass. Never exteriors, never glass."""
-    models = {MODEL_RE.match(p.name).group(1) for p in glass_files if MODEL_RE.match(p.name)}
+    pieces = {_piece(p) for p in glass_files if _piece(p)}
     n, made = 0, {}
-    for key in sorted(models):
-        cover = None
-        for q in sorted(obj_dir.glob(key + '_*.obj')):
-            if q in glass_files or not INTERIOR_RE.search(q.name[len(key):]):
+    for key in sorted(pieces):
+        for q in sorted(_piece_files(obj_dir, key)):
+            if q in glass_files or not INTERIOR_RE.search(q.name[len(key[0]):]):
                 continue
             L = q.read_text(errors='replace').splitlines()
             if any(l.startswith('TEXTURE_LIT') for l in L):
@@ -548,30 +655,26 @@ def _interior_glow(obj_dir, tex_dir, glass_files):
                              for c in C[:: max(1, len(C) // 2000)]])
             if under < 0.6:
                 continue
-            if src.name not in made:
-                out = tex_dir / (src.stem + GLOW_SUFFIX)
+            level = GLOW_CEILING if 'ceiling' in q.name.lower() else GLOW
+            mk = (src.name, level)
+            if mk not in made:
+                out = tex_dir / (src.stem + ('_c' if level == GLOW_CEILING else '') + GLOW_SUFFIX)
                 if not out.exists() or out.stat().st_mtime < src.stat().st_mtime:
                     im = Image.open(src).convert('RGB')
                     if max(im.size) > GLOW_MAX_PX:
                         im.thumbnail((GLOW_MAX_PX, GLOW_MAX_PX))
-                    a = np.asarray(im).astype(np.float32) * GLOW
+                    a = np.asarray(im).astype(np.float32) * level
                     Image.fromarray(a.round().astype(np.uint8), 'RGB').save(out)
-                made[src.name] = out.name
+                made[mk] = out.name
             k = next(i for i, l in enumerate(L) if l.startswith('TEXTURE '))
-            L.insert(k + 1, f'TEXTURE_LIT ../textures/{made[src.name]}')
+            L[k + 1:k + 1] = [f'TEXTURE_LIT ../textures/{made[mk]}', f'GLOBAL_luminance {GLOW_LUMINANCE}']
             q.write_text('\n'.join(L) + '\n'); n += 1
-            for b in obj_dir.glob(q.stem + '_b*.obj'):          # its split copies
-                Lb = b.read_text(errors='replace').splitlines()
-                if not any(l.startswith('TEXTURE_LIT') for l in Lb):
-                    kb = next((i for i, l in enumerate(Lb) if l.startswith('TEXTURE ')), None)
-                    if kb is not None:
-                        Lb.insert(kb + 1, f'TEXTURE_LIT ../textures/{made[src.name]}'); b.write_text('\n'.join(Lb) + '\n'); n += 1
     return n
 
 
 def apply(pack, log=lambda m, lvl='info': print(m)):
     pack = Path(pack); obj_dir, tex_dir = pack / 'objects', pack / 'textures'
-    _write_glass_textures(tex_dir); _covers.clear()
+    _write_glass_textures(tex_dir); _covers.clear(); _furnished.clear(); _centres.clear()
     glass = inner = 0; lit_used = {}
     # panes two glass objects of one model both draw: kept once (before the day/night glass rewrite below)
     fresh = {}
@@ -594,7 +697,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             continue
         if _is_glass(p, L):
             L, n = _glass_obj(L)
-            L, k = _inner_panes(L, _model_centre(p), _model_cover(p, glass_files))
+            L, k = _inner_panes(L, _model_centre(p), _model_cover(p, glass_files), _model_furnished(p, glass_files))
             glass += 1; inner += k
         L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules')
         p.write_text('\n'.join(L) + '\n')
@@ -602,7 +705,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
     giants = sum(_drop_giant_sheets(p) for p in sorted(obj_dir.glob('*.obj')))
     kept = dimmed = dropped = 0
     for name, refs in lit_used.items():
-        if LAMP_RE.search(name) or name.endswith(SOFT_SUFFIX):
+        if LAMP_RE.search(name) or name.endswith(SOFT_SUFFIX) or name.startswith('xpab_') or name.endswith(GLOW_SUFFIX):
             kept += not name.endswith(SOFT_SUFFIX); continue
         f = tex_dir / name
         if f.suffix.lower() == '.png' and f.exists() and _sparse(f):
@@ -621,7 +724,8 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
         f'they lay on (z-fighting); '
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
-        f'{glow} interior surface object(s) given a {int(GLOW * 100)} % night glow; '
+        f'{glow} interior surface object(s) given a {int(GLOW * 100)} % night glow ({int(GLOW_CEILING * 100)} % ceilings) at '
+        f'{GLOW_LUMINANCE} nits; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 
