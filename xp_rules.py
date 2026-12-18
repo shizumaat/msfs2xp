@@ -1258,6 +1258,11 @@ def _aim_at_stands(pack, obj_dir):
                 continue
             if y < STAND_MIN_MOUNT_M or len(w) < 14:
                 continue
+            try:                                      # a smaller fixture than a mast (convert flood_ref): keeps its own aim
+                if float(w[9].rstrip('cd')) < 0.9 * min(LENS_MAX_CD, max(LENS_MIN_CD, LENS_CD_PER_M2 * y * y)):
+                    continue
+            except ValueError:
+                continue
             e, n = x * ch + (-z) * sh, -x * sh + (-z) * ch
             d = np.hypot(S[:, 0] - e, S[:, 1] - n); k = int(np.argmin(d))
             if d[k] > STAND_REACH_M:

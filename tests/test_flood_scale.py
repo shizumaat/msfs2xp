@@ -54,6 +54,10 @@ class TestFloodScale(unittest.TestCase):
             self.assertEqual(mast, (57600, 3000))              # 400 x 12^2: the mast keeps its stock-flood strength
             self.assertEqual(canopy, (5800, 300))              # a tenth of it
 
+    def test_a_light_near_the_reference_keeps_mast_strength(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(_flood(_glb(td, "Wallpack.glb", 10), 20.0), (57600, 3000))    # CYYC: 10 of reference 20
+
     def test_no_reference_keeps_mast_strength(self):
         with tempfile.TemporaryDirectory() as td:
             self.assertEqual(_flood(_glb(td, "Canopy.glb", 15), None), (57600, 3000))

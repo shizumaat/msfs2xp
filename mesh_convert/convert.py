@@ -1656,9 +1656,10 @@ ROOM_LIGHT_BRIGHT = 1.5           # HDR radiance factor (stock warm floods ~1.0;
 # downlights (MSFS intensity 2-50) are small real fixtures beside the apron masts (150), but every light 6 m+ aimed down was
 # written at mast strength (20000-100000 cd), so ~2900 wide spills lit ESSA at night. The package's reference is the
 # FLOOD_REF_PCT percentile of its flood-light intensities (flood_reference); a dimmer light gets intensity / reference of the
-# mast candela, at least SMALL_FLOOD_MIN_CD, and its glow likewise. Packages whose floods are all alike (FSimStudios CYYC:
-# 10-25) keep their ramp lights nearly as they were.
-FLOOD_REF_PCT, SMALL_FLOOD_MIN_CD, SMALL_FLOOD_MIN_BB_CD = 90.0, 1500, 300
+# mast candela, at least SMALL_FLOOD_MIN_CD, and its glow likewise. A light of at least SMALL_FLOOD_FRAC of the reference is
+# the package's mast class and keeps full strength, so packages whose floods are all alike (FSimStudios CYYC: 10-25,
+# reference 20) keep their ramp lights as they were.
+FLOOD_REF_PCT, SMALL_FLOOD_FRAC, SMALL_FLOOD_MIN_CD, SMALL_FLOOD_MIN_BB_CD = 90.0, 0.4, 1500, 300
 
 
 def _gltf_json(glb_path):
@@ -4478,7 +4479,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                     cr, cg, cb = r / m, g / m, b / m
                     cd = int(round(min(MAST_FLOOD_MAX_CD, max(MAST_FLOOD_MIN_CD, MAST_FLOOD_CD_PER_M2 * py * py)), -2))
                     bb_cd = MAST_FLOOD_BB_CD
-                    if flood_ref and entry["intensity"] < flood_ref:      # a smaller fixture than the package's masts
+                    if flood_ref and entry["intensity"] < SMALL_FLOOD_FRAC * flood_ref:   # a smaller fixture than its masts
                         _k = max(float(entry["intensity"]), 0.0) / flood_ref
                         cd = int(round(max(SMALL_FLOOD_MIN_CD, cd * _k), -2))
                         bb_cd = int(round(max(SMALL_FLOOD_MIN_BB_CD, MAST_FLOOD_BB_CD * _k), -1))
