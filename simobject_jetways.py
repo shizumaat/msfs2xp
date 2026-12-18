@@ -104,13 +104,18 @@ def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None
 # the building, then to a rotunda, then the telescoping jetway and cab"):
 #   rotunda   at the MSFS placement point, the pivot MSFS turns the jetway about;
 #   building  the terminal model's own jetway mount (jetway_mounts.find) if it has one, else the nearest wall;
-#   walkway   when the two are over CONNECT_MIN_M apart, a fixed walkway (the facade's Connection wall, a DSF facade
+#   walkway   when the two are over CONNECT_MIN_M apart, a fixed walkway (the facade's fixed walls, a DSF facade
 #             chain) leaves the wall square for up to STUB_M, then runs to the rotunda;
 #   tunnel    the apt.dat 1500 row at the rotunda: the smallest tunnel size whose reach covers the rotunda-to-stand
 #             distance, parked at its shortest, pointing at the stand; the cab faces the fuselage.
 STOCK_FACADE = "lib/airport/Ramp_Equipment/Jetways/Jetway_1_solid.fac"   # style 0 (#cabin 0), as the 1500 rows say
-FACADE_CONNECTION_WALL, FACADE_TUNNEL_WALL0 = 9, 4
-CONNECT_MIN_M, STUB_M = 3.0, 4.0
+# Jetway_1_solid.fac walls, as WED's jetway chain uses them (developer.x-plane.com "Customizable Jetways"): a chain
+# starts at the terminal wall; Rotunda_extension (>= 4 m) is a fixed bridge ending in a joint, Rotunda_jetway the
+# last fixed piece, ending in the rotunda the tunnel turns about. Connection has no rotunda at its end (it is for
+# joining existing rotundas), which left a gap before the tunnel. WED's export keeps these in the DSF and writes the
+# tunnel and cab as the 1500 row.
+FACADE_EXTENSION_WALL, FACADE_ROTUNDA_WALL, FACADE_TUNNEL_WALL0 = 0, 1, 4
+CONNECT_MIN_M, STUB_M = 3.0, 4.0   # STUB_M: Rotunda_extension's shortest
 DOOR_FWD, DOOR_LEFT = 0.33, 0.06   # front left door from the stand point, as shares of the span (A320: 11.5 m, 2 m)
 STOCK_LENGTH = 17.0
 
@@ -169,15 +174,15 @@ def stock_rows(jetways, pkg, have=(), stands=(), mount=None, wall=None, log=None
             ax, ay = (a_lon - r_lon) * m_lon, (a_lat - r_lat) * m_lat
             d = math.hypot(ax, ay)
             if d >= CONNECT_MIN_M:
-                chain = [(a_lat, a_lon, FACADE_CONNECTION_WALL)]
+                chain = [(a_lat, a_lon, FACADE_ROTUNDA_WALL)]
                 n = wall(a_lat, a_lon) if wall else None
                 if n is not None:
                     # square off the wall: a stub along the wall's normal, as long as it still heads for the rotunda
                     along = (-ax) * n[0] + (-ay) * n[1]
-                    stub = min(STUB_M, along - 1.0)
-                    if stub >= 1.0 and along < d - 0.5:
-                        sx, sy = ax + n[0] * stub, ay + n[1] * stub
-                        chain.append((r_lat + sy / m_lat, r_lon + sx / m_lon, FACADE_CONNECTION_WALL))
+                    if along >= STUB_M + 2.0 and along < d - 0.5:
+                        sx, sy = ax + n[0] * STUB_M, ay + n[1] * STUB_M
+                        chain[0] = (a_lat, a_lon, FACADE_EXTENSION_WALL)
+                        chain.append((r_lat + sy / m_lat, r_lon + sx / m_lon, FACADE_ROTUNDA_WALL))
                 chain.append((r_lat, r_lon, FACADE_TUNNEL_WALL0 + size))
                 walkways.append((STOCK_FACADE, chain))
                 how = f"{d:.0f} m walkway from the terminal's jetway mount"
