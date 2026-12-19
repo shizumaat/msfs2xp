@@ -211,6 +211,36 @@ def _draped_group_for_texture(texture, names=None, alpha_mode=None, area=None, d
     return _DRAPED_GROUP_LINES
 
 
+_DIRT_RE = re.compile(r"dirt|grunge|grime|skid|rubber|tire|tyre|stain|(?:^|_)oil|puddle|mud|scuff|leak", re.I)
+_LAYER_NO_RE = re.compile(r"layer_?(\d{1,2})(?!\d)", re.I)
+
+
+def _authored_layer(names):
+    """The layer number a package gives a ground model ('jsd_essa_gr_layer_8', 'ini_KDFW_GP_A_Grunge_DECAL_Layer2'), or None."""
+    n = [int(m.group(1)) for m in (_LAYER_NO_RE.search(str(x)) for x in names or ()) if m]
+    return max(n) if n else None
+
+
+def _dirt_over_paint(layers):
+    """Keys of the dirt layers that draw over the markings, as in MSFS (owner 2026-12-18). layers: {key: (group, texture,
+    names, alpha_mode, role)}. The package's layer numbers decide where dirt and paint both have one (ESSA: dirt 8 over
+    lines 7; KDFW: grunge 2 under markings 4-6, oil 7 over them). Without numbers, blended dirt goes over the paint.
+    Cut-out dirt draws solid here, and a pavement sheet's own grime (role 'wear') is pavement: both stay under."""
+    is_dirt = {k: bool(_DIRT_RE.search(Path(v[1] or "").stem) or any(_DIRT_RE.search(str(n)) for n in v[2])) for k, v in layers.items()}
+    paint = [_authored_layer(v[2]) for k, v in layers.items()
+             if not is_dirt[k] and (v[0] == _DRAPED_GROUP_LINES or _is_marking_model(v[2]))
+             and not _is_pavement_detail(v[1], " ".join(map(str, v[2])))]
+    paint = [n for n in paint if n is not None]
+    out = set()
+    for k, (group, _tex, names, alpha, role) in layers.items():
+        if not is_dirt[k] or group != _DRAPED_GROUP_WEAR or alpha != "BLEND" or role == "wear":
+            continue
+        own = _authored_layer(names)
+        if own is None or not paint or own > min(paint):
+            out.add(k)
+    return out
+
+
 def _draped_group(ir, names, area=None):
     """_draped_group_for_texture for a MeshIR: its texture, alpha mode and area (footprint, else surface)."""
     if area is None:
@@ -1473,6 +1503,8 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                 "alpha_mode": merged_alpha_mode, "double_sided": merged_double_sided,
                 "alpha_cutoff": merged_alpha_cutoff, "group": merged_group,
                 "markings_layer": markings_layer, "draw_order": merged_draw_order, "height": _median_height(members),
+                "names": [ir.name for _, ir in members] + [e.get("name", "") for e, _ in members],
+                "role": next((r for r in (getattr(ir, "ground_role", None) for _, ir in members) if r), None),
             })
 
         is_bed = (merged_group == _DRAPED_GROUP_LINES
@@ -1532,6 +1564,16 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                 _log(f"Tile {tile_lat},{tile_lon}: seam-welded {_n_seam} boundary vertex(es) in the "
                      f"unmerged {Path(ir.texture).name} base-pavement layer (joins its disconnected "
                      f"tiles into one mesh -- closes the terrain-through grid stripes).", "info")
+
+    _layers = {m["stem"]: (m["group"], m["texture"], m.get("names") or [], m.get("alpha_mode"), m.get("role")) for m in pending_merges}
+    _layers.update({f"_single_{i}": (single_groups[f"_single_{i}"], ir.texture, [ir.name, e.get("name", "")], ir.alpha_mode,
+                                     getattr(ir, "ground_role", None)) for i, (e, ir) in enumerate(singles)})
+    _raised = _dirt_over_paint(_layers)
+    for m in pending_merges:
+        if m["stem"] in _raised:
+            m["group"] = _DRAPED_GROUP_SIGNS
+    for k in _raised & set(single_groups):
+        single_groups[k] = _DRAPED_GROUP_SIGNS
 
     texture_by_stem = {m["stem"]: m["texture"] for m in pending_merges}
     texture_by_stem.update(single_texture)

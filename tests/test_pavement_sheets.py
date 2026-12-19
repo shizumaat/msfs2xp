@@ -83,6 +83,23 @@ class TestPavementDetail(unittest.TestCase):
             self.assertFalse(D._is_pavement_detail(tex, name), tex)
 
 
+class TestDirtOverPaint(unittest.TestCase):
+    W, L = D._DRAPED_GROUP_WEAR, D._DRAPED_GROUP_LINES
+
+    def test_package_layer_numbers_decide(self):
+        self.assertEqual(D._dirt_over_paint({'d': (self.W, 'essa_dirt.png', ['gr_layer_8'], 'BLEND', None),
+                                             'l': (self.L, 'redlines.png', ['gr_layer_7'], 'BLEND', None)}), {'d'})
+        self.assertEqual(D._dirt_over_paint({'g': (self.W, 'grunge_decal.png', ['GP_A_Grunge_DECAL_Layer2'], 'BLEND', None),
+                                             'o': (self.W, 'misc.png', ['GP_A_Oil_DECAL_Layer7'], 'BLEND', None),
+                                             'm': (self.W, '8x8.png', ['GP_A_Markings_DECAL_Layer4'], 'BLEND', None)}), {'o'})
+
+    def test_unnumbered_blended_dirt_goes_over_but_sheets_and_cutouts_do_not(self):
+        self.assertEqual(D._dirt_over_paint({'d': (self.W, 'lsgg_grddirt2.png', ['gr_dirt'], 'BLEND', None),
+                                             's': (self.W, 'gr_1_xpwear.png', ['gr_dirt'], 'BLEND', 'wear'),
+                                             'c': (self.W, 'rubbermarks.dds', ['Skid_6'], 'MASK', None),
+                                             'l': (self.L, 'lines.png', ['gr_taxilines'], 'BLEND', None)}), {'d'})
+
+
 class TestSlabJoints(unittest.TestCase):
     def test_only_the_names_of_joint_layers_match(self):
         for n in ('jsd_lsgg_concr_tiles_1_albd.dds', 'ConcreteJoints.dds', 'slab_concrete.png'): self.assertTrue(G.JOINT_RE.search(n))
