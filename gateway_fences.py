@@ -309,8 +309,9 @@ def add(dsf_path, xplane_root, box, log=print, signs=(), feet=()):
     return len(fences)
 
 
-def append_polygons(dsf_path, polys, log=print):
-    """Add facade chains to a built DSF tile: polys [(def path, height param, [(lat, lon, wall), ...])].
+def append_polygons(dsf_path, polys, log=print, what="Facades"):
+    """Add facade chains to a built DSF tile: polys [(def path, height param, [(lat, lon, wall), ...])],
+    or forests: [(def path, density, [(lat, lon), ...])].
     Returns the count added (0 when DSFTool is missing or the tile can't be rewritten)."""
     tool = dsftool()
     dsf_path = Path(dsf_path)
@@ -330,13 +331,13 @@ def append_polygons(dsf_path, polys, log=print):
             return 0
         lines[last_def + 1:last_def + 1] = [f"POLYGON_DEF {d}" for d in new_defs]
         for d, param, pts in polys:
-            lines += [f"BEGIN_POLYGON {index[d]} {int(param)} 3", "BEGIN_WINDING"]
-            lines += [f"POLYGON_POINT {lo:.9f} {la:.9f} {w:.9f}" for la, lo, w in pts]
+            lines += [f"BEGIN_POLYGON {index[d]} {int(param)} {len(pts[0])}", "BEGIN_WINDING"]
+            lines += [" ".join([f"POLYGON_POINT {lo:.9f} {la:.9f}"] + [f"{w:.9f}" for w in rest]) for la, lo, *rest in pts]
             lines += ["END_WINDING", "END_POLYGON"]
         mtxt.write_text("\n".join(lines) + "\n")
         r = subprocess.run([tool, "--text2dsf", str(mtxt), str(out)], capture_output=True, text=True)
         if r.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
-            log(f"Facades not added to {dsf_path.name} (DSFTool: {(r.stderr or r.stdout).strip()[-300:]}).", "warning")
+            log(f"{what} not added to {dsf_path.name} (DSFTool: {(r.stderr or r.stdout).strip()[-300:]}).", "warning")
             return 0
         shutil.copyfile(out, dsf_path)
     return len(polys)

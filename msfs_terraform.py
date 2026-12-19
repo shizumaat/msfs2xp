@@ -31,8 +31,8 @@ NAMES = {
     'ce85242f': 'Version', '359c73e8': 'UniqueGUID', '1b6a15bb': 'Texture', '5548fdb5': 'FlattenFalloff',
     '065e9d4d': 'FlattenMode', '5c1a2387': 'ExcludeDetectedBuildings', 'f3c2635d': 'ExcludeOSMBuildings',
     'f78a3074': 'ExcludeMSBuildings', '18b58cbf': 'ExcludeTIN', '4cacc252': 'ExclusionFlags', '4c252581': 'BuildingOnTIN',
-    '69a63edd': 'ForceDetectedBuilding', 'e5fa1b20': 'BiomeName', '0a685eb0': 'LandClassRemap', '6a043f59': 'AirportFlag',
-    '41eff715': 'VegetationScale', 'e82abe17': 'VegetationDensity', '63040596': 'VegetationFalloff',
+    '69a63edd': 'ForceDetectedBuilding', 'e5fa1b20': 'BiomeName', '0a685eb0': 'LandClassRemap', '6a043f59': 'VegetationScale',
+    '41eff715': 'VegetationDensity', 'e82abe17': 'VegetationFalloff', '63040596': 'TreeBrightnessFactor',   # SDK table
     'cd28efd0': 'MaterialGUID', '58d2d4ff': 'MaterialTiling', 'c17ebbde': 'MaterialFalloff', 'a27e9c0f': 'MaterialRotation',
     '591218a9': 'MaterialOpacity', 'b140b3cc': 'MaterialColoration', 'f0de1339': 'MaterialStretchUV',
     'b3915523': 'MaterialUOffset', '970da755': 'MaterialVOffset', '9e2b4c3e': 'Layer', '684afc09': 'IsWater',
@@ -69,8 +69,10 @@ def _value(name, v):
     except Exception: return v.hex()
 
 
-def decode(bgl_path):
-    """[{kind: 'polygon'|'line', props: {name: value}, heights: [m MSL], points: [(lat, lon)]}]"""
+def decode(bgl_path, unit_bits=23):
+    """[{kind: 'polygon'|'line', props: {name: value}, heights: [m MSL], points: [(lat, lon)],
+    bits: the record's bits per coordinate}]. Records of 16 bits or fewer (KPDX, LIRF, LPPT, EFHK, LSGG, KMSP) count in
+    1/2^15 of the cell: unit_bits=15 puts them where the airport is, 23 (KPHX) collapses them into the cell's corner."""
     d = Path(bgl_path).read_bytes(); out = []
     for s in B.parse_bgl(d):
         if s.type_name != 'TerrainVectorDb': continue
@@ -94,9 +96,9 @@ def decode(bgl_path):
                 nh = npt if kind == 2 else 1
                 if p + 4 * nh > len(b): continue
                 hts = list(struct.unpack_from(f'<{nh}f', b, p))
-                lon = -180 + (u + P[:, 0] / 2 ** 23) * CELL_W; lat = 90 - (v + 1 - P[:, 1] / 2 ** 23) * CELL_H
+                lon = -180 + (u + P[:, 0] / 2 ** unit_bits) * CELL_W; lat = 90 - (v + 1 - P[:, 1] / 2 ** unit_bits) * CELL_H
                 out.append(dict(kind='line' if kind == 2 else 'polygon', props=dict(props[r] for r in refs),
-                                heights=hts, points=list(zip(lat.tolist(), lon.tolist()))))
+                                heights=hts, bits=nb, points=list(zip(lat.tolist(), lon.tolist()))))
     return out
 
 

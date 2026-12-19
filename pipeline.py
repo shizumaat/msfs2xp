@@ -1942,6 +1942,11 @@ class PipelineOptions:
     scan_terrain_vectors: bool = True
     pol_polygons: bool = False
     xplane_jetways: bool = False      # fork: jetways where the package has them, but X-Plane's own look
+    # fork (owner 2026-12-19): X-Plane's roads / forests removed over the whole airport area; off: forests only under what
+    # is converted, roads nowhere. package_trees: the package's tree polygons as X-Plane forests (package_forests.py)
+    exclude_roads: bool = False
+    exclude_vegetation: bool = False
+    package_trees: bool = False
     parked_cars: str = 'convert'      # fork: 'xplane' = X-Plane's own cars for the package's block cars (parked_cars.py)
     xp_rules: bool = True             # fork: kit glass + night rules on the output (xp_rules.py)
     ground_bake: bool = True          # fork: bake blended MSFS ground layers (ground_bake.py)
@@ -3537,11 +3542,29 @@ def _run_pipeline(opts, hooks):
             # 4.5km radius box if there aren't enough placements to
             # build a shape from.
             road_rects = []
-            if dsf_tiles:
+            if not opts.exclude_roads:
+                pass
+            elif dsf_tiles:
                 _rlats = [e["lat"] for objs in dsf_tiles.values() for e in objs]
                 _rlons = [e["lon"] for objs in dsf_tiles.values() for e in objs]
                 road_rects = _built_up_exclusion_rects(_rlats, _rlons, cell_m=200.0, dilate=1)
-            if road_rects:
+            _area = boundary_points          # a ring, not airport_boundary_points (loose points)
+            if apt_native.is_usable(native_airport_layout):
+                _area = apt_native.airport_boundary(native_airport_layout, airport_boundary_points) or boundary_points
+            if opts.exclude_roads and _area:
+                road_rects = road_rects + _polygon_interior_exclusion_rects(_area)
+            if opts.exclude_vegetation:
+                _veg = _polygon_interior_exclusion_rects(_area) if _area else []
+                if dsf_tiles:
+                    _veg += _built_up_exclusion_rects([e["lat"] for o in dsf_tiles.values() for e in o],
+                                                      [e["lon"] for o in dsf_tiles.values() for e in o], cell_m=200.0, dilate=1)
+                for r in _veg:
+                    r["categories"] = ("for",)
+                all_exclusions.extend(_veg)
+                hooks.log(f"X-Plane's forests are excluded over the airport area ({len(_veg)} rectangle(s)).", "info")
+            if not opts.exclude_roads:
+                road_note = "X-Plane's roads kept"
+            elif road_rects:
                 for r in road_rects:
                     r["categories"] = ("net", "str")
                     all_exclusions.append(r)
@@ -3563,6 +3586,37 @@ def _run_pipeline(opts, hooks):
                 "No airport-boundary exclusion could be built (no default apt.dat match, no "
                 "\"130 Airport Boundary\" row, and no placements) -- only per-BGL Exclusion "
                 "sections, if any, apply.", "warning")
+
+        # fork: the package's own trees (package_forests.py)
+        tile_forests = {}
+        if opts.package_trees:
+            try:
+                import default_forests
+                import package_forests
+                _planted, _cleared = package_forests.polygons(pkg)
+                if _planted or _cleared:
+                    _c = (_planted or _cleared)[0]["points"][0]
+                    _near = {}
+                    if xplane_root is not None:
+                        try:
+                            _near = default_forests.around(xplane_root, *_c)
+                        except Exception as e:
+                            hooks.log(f"X-Plane's local forest types unknown ({e}); temperate ones are used.", "warning")
+                    _woods = package_forests.forests(_planted, _near)
+                    tile_forests = package_forests.by_tile(_woods)
+                    if opts.exclusions:
+                        for f in _planted + _cleared:
+                            if package_forests.area_m2(f["points"]) >= 2000:
+                                for r in _polygon_interior_exclusion_rects(f["points"], cell_m=25.0):
+                                    r["categories"] = ("for",)
+                                    all_exclusions.append(r)
+                    _m2 = sum(package_forests.area_m2(f["points"]) for f in _planted)
+                    hooks.log(f"The package's trees: {len(_woods)} area(s), {_m2 / 1e4:.1f} ha, planted as X-Plane forests "
+                              f"({', '.join(sorted({w[0].rsplit('/', 1)[1] for w in _woods}))}); {len(_cleared)} area(s) cleared.", "info")
+                else:
+                    hooks.log("The package plants no trees of its own.", "info")
+            except Exception as e:
+                hooks.log(f"The package's trees skipped ({e}).", "warning")
 
         tile_exclusions = {}
         for ex in all_exclusions:
@@ -3674,7 +3728,7 @@ def _run_pipeline(opts, hooks):
                     dsf_tiles.setdefault(_k, []).extend(_v)
             except Exception as e:
                 hooks.log(f"Generic airport clutter skipped ({e}).", "warning")
-        all_tile_keys = set(dsf_tiles.keys()) | set(tile_exclusions.keys())
+        all_tile_keys = set(dsf_tiles.keys()) | set(tile_exclusions.keys()) | set(tile_forests)
         if not all_tile_keys:
             hooks.log("[CRITICAL ERROR] No DSF tiles generated! Zero placements successfully matched to valid models.", "error")
             hooks.progress("step4", 100, 100)
@@ -3712,6 +3766,14 @@ def _run_pipeline(opts, hooks):
                 except Exception as e:
                     hooks.log(f"Failed to compile DSF tile {file_name}: {e}", "error")
                     
+                if tile_forests.get((t_lat, t_lon)):
+                    try:
+                        import gateway_fences
+                        if not gateway_fences.append_polygons(dsf_dest, tile_forests[(t_lat, t_lon)], hooks.log, what="Forests"):
+                            hooks.log("The package's trees were not added: DSFTool is missing or failed.", "warning")
+                    except Exception as e:
+                        hooks.log(f"The package's trees skipped ({e}).", "warning")
+
                 # fork: the gateway airport's fences, when it is this airport (MSFS fences are unnamed stock objects)
                 try:
                     if (matched_apt_block and native_airport_layout is not None and dsf_dest.is_file()
