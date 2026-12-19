@@ -1397,12 +1397,13 @@ def _touching(T):
     return np.array([root(a) for a in inv[:, 0].tolist()])
 
 
-def _lens_centre(q, d, T, lit):
+def _lens_centre(q, d, T, lit, taken=()):
     """Where a lamp's glow belongs: LENS_AHEAD_M in front of the middle of its lens, or None when no lens can be told. The lens is
     the nearest connected patch of faces that face along the beam and shine in the night texture; where none shines, the
     beam-facing side of a small fixture. Laminar's own floods hang their glows the same way, centred 2-30 cm ahead of the lens
     and none behind it: the lens is opaque, so a glow inside the housing would be hidden, while the lens face itself already
-    shines (owner 2026-12-18, ESSA: glows up to 0.4 m off the lens centre, at the housing's edge)."""
+    shines (owner 2026-12-18, ESSA: glows up to 0.4 m off the lens centre, at the housing's edge). taken: lens places other
+    glows of the model already have, so four glows find four lenses."""
     d = d / (np.linalg.norm(d) + 1e-12)
     k = (T.min(1) <= q + LENS_REACH_M).all(1) & (T.max(1) >= q - LENS_REACH_M).all(1)
     T = T[k]
@@ -1421,6 +1422,8 @@ def _lens_centre(q, d, T, lit):
             m = flat; P = T[m]
             a = A[m]; c = (P.mean(1) * a[:, None]).sum(0) / a.sum()
             r = np.linalg.norm(_closest_on_tris(q, P) - q, axis=1).min()
+            if any(np.linalg.norm(c - u) < 0.3 for u in taken):
+                continue
             if r <= reach and np.linalg.norm(c - q) <= SEAT_MAX_M and (best is None or r < best[0]):
                 best = (r, m, c)
         return best
@@ -1442,6 +1445,162 @@ def _lens_centre(q, d, T, lit):
     n = (N[m] * A[m][:, None]).sum(0); n /= np.linalg.norm(n) + 1e-12
     rim = min(0.3, max(0.0, float(((T[m].reshape(-1, 3) - c) @ n).max())))     # clear of a recessed lens's own rim
     return c + (rim + LENS_AHEAD_M) * n
+
+
+MAST_LENS_NITS = 1000          # GLOBAL_luminance of every stock flood_*.obj
+MAST_LENS_MIN_Y, MAST_LENS_NY, MAST_LENS_M = 6.0, (-0.97, -0.15), (0.3, 2.0)
+MAST_LENS_AT, STRAY_M = 0.2, 1.5        # a glow this near a lens is its own; one off every lens but this near one is a stray
+LIGHTS_ON = 'sim/graphics/scenery/percent_lights_on'
+
+
+def _light_lenses(pack, obj_dir):
+    """Every tilted, lit lamp lens on a mast shines like X-Plane's own floods and has its own glow (owner 2026-12-18, LSGG: two
+    orbs between a mast's four lamps, and lenses like dim painted panels: they "should be basically invisible at night because
+    they would appear so bright"). The lens triangles draw at MAST_LENS_NITS: for the whole OBJ when nothing else in it is lit
+    (GLOBAL_luminance, keeps instancing), else as a batch of their own between ATTR_light_level and its reset, since the same
+    atlas holds signs and windows. A lens with no glow of any placed model at it gets one, coloured as the nearest; a glow that
+    is on no lens but within STRAY_M of one goes, in every placement of its model (LSGG's satellites: the glows of one model
+    hang beside the lamps of another). Returns (lenses brightened, glows added, strays dropped)."""
+    from geo_transform import metres_per_degree
+    rows, glows = [], []
+    try:
+        with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
+            for row in csv.DictReader(f):
+                try:
+                    la, lo, h = float(row['lat']), float(row['lon']), math.radians(float(row['heading']))
+                    parts = [(a.partition('@')[0], float(a.partition('@')[2] or 0)) for a in (row.get('final_parts') or '').split()]
+                except (KeyError, TypeError, ValueError):
+                    continue
+                rows.append((la, lo, h, parts))
+    except OSError:
+        return 0, 0, 0
+    if not rows:
+        return 0, 0, 0
+    la0, lo0 = rows[0][:2]; per_lat, per_lon = metres_per_degree(la0)
+
+    def world(r, P, lift):
+        P = np.asarray(P, float).reshape(-1, 3); c, s = math.cos(r[2]), math.sin(r[2])
+        return np.c_[(r[1] - lo0) * per_lon + P[:, 0] * c - P[:, 2] * s,
+                     (la0 - r[0]) * per_lat + P[:, 0] * s + P[:, 2] * c, P[:, 1] + lift]
+    own, found = {}, {}
+    for r in rows:
+        for stem, _ in r[3]:
+            if stem not in own:
+                own[stem], path = [], obj_dir / f'{stem}.obj'
+                try:
+                    for i, l in enumerate(path.read_text(errors='replace').split('\n')):
+                        if l.startswith('LIGHT_PARAM spot_params_bb_pm'):
+                            w = l.split(); own[stem].append((i, [float(x) for x in w[2:5]], w[5:9]))
+                except (OSError, ValueError):
+                    continue
+                found[stem] = _tilted_lenses(path)
+    at, of, lens_at = [], [], []                          # every glow and every lens on the airport
+    for r in rows:
+        for stem, lift in r[3]:
+            if own[stem]:
+                at.append(world(r, [g[1] for g in own[stem]], lift)); of += [(stem, n) for n in range(len(own[stem]))]
+            if stem in found and found[stem][0]:
+                P = world(r, [c for _, c, _ in found[stem][0]], lift); lens_at.append(P[P[:, 2] > MAST_LENS_MIN_Y])
+    at = np.vstack(at) if at else np.zeros((0, 3)); lens_at = np.vstack(lens_at) if lens_at else np.zeros((0, 3))
+    if not len(lens_at):
+        return 0, 0, 0
+    gap = np.array([np.linalg.norm(lens_at - g, axis=1).min() for g in at]) if len(at) else np.zeros(0)
+    stray = {o: True for o in of}
+    for o, d in zip(of, gap):
+        stray[o] = stray[o] and MAST_LENS_AT < d <= STRAY_M
+    keep = np.array([not stray[o] for o in of], bool)
+    seen, bright, added = set(), 0, 0
+    for r in rows:
+        for stem, lift in r[3]:
+            if stem in seen or stem not in found or not found[stem][0]:
+                continue
+            seen.add(stem); path = obj_dir / f'{stem}.obj'; lens, T, lit, A = found[stem]; used, add = [], []
+            for m, c, n in lens:
+                if c[1] + lift <= MAST_LENS_MIN_Y:
+                    continue
+                used.append(m); d = np.linalg.norm(at - world(r, c, lift), axis=1)
+                if (d[keep] <= MAST_LENS_AT).any():
+                    continue
+                like = ['1.0000', '0.9300', '0.8200', f'{LENS_BB_CD}cd']
+                if len(d) and d.min() <= 2 * TWIN_M:
+                    o = of[int(d.argmin())]; like = own[o[0]][o[1]][2]
+                c = c + LENS_AHEAD_M * n
+                add.append('LIGHT_PARAM spot_params_bb_pm ' + ' '.join(f'{x:.5f}' for x in c) + ' ' + ' '.join(like) + ' '
+                           + ' '.join(f'{x:.5f}' for x in n) + f' {LENS_BB_WIDTH:.4f}')
+            if not used:
+                continue
+            L = path.read_text(errors='replace').split('\n'); pick = np.zeros(len(T), bool); pick[np.concatenate(used)] = True
+            for n, (i, _, _) in enumerate(own[stem]):     # strays of this very file go before its lines move
+                if stray[(stem, n)]:
+                    L[i] = None
+            L = [l for l in L if l is not None]
+            other = (lit * A)[~pick & (lit > 0.05)].sum()
+            M = _brighten(L, pick, other <= 0.1 * (lit * A)[pick].sum())
+            bright += len(used) if M else 0; added += len(add)
+            path.write_text('\n'.join(M or L).rstrip('\n') + '\n' + ''.join(l + '\n' for l in add))
+    dropped = sum(stray.values())
+    for stem in {o[0] for o, x in stray.items() if x} - seen:
+        path = obj_dir / f'{stem}.obj'; L = path.read_text(errors='replace').split('\n')
+        gone = {own[stem][n][0] for (q, n), x in stray.items() if x and q == stem}
+        path.write_text('\n'.join(l for i, l in enumerate(L) if i not in gone))
+    return bright, added, dropped
+
+
+def _tilted_lenses(path):
+    """([(triangles, centre, normal)], T, lit, A): an OBJ's tilted, lit, lamp-sized faces."""
+    T, lit = _obj_lens_data(path)
+    if lit is None:
+        return [], T, lit, None
+    N = -np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); A = np.linalg.norm(N, axis=1) / 2; N /= np.maximum(2 * A, 1e-12)[:, None]
+    k = np.where((lit >= LENS_LIT) & (N[:, 1] < MAST_LENS_NY[1]) & (N[:, 1] > MAST_LENS_NY[0]) & (A > 1e-5))[0]
+    out = []
+    if len(k):
+        group = _touching(T[k])
+        for g in np.unique(group):
+            m = k[group == g]; size = np.linalg.norm(T[m].max((0, 1)) - T[m].min((0, 1)))
+            if MAST_LENS_M[0] <= size <= MAST_LENS_M[1] and A[m].sum() >= 0.08:
+                n = N[m[A[m].argmax()]]; f = m[N[m] @ n > 0.97]
+                out.append((m, (T[f].mean(1) * A[f][:, None]).sum(0) / A[f].sum(), n))
+    return out, T, lit, A
+
+
+def _brighten(L, pick, whole):
+    """The OBJ's lines with the picked triangles at MAST_LENS_NITS at night, or None when its layout isn't a plain one."""
+    if any(l.startswith(('GLOBAL_luminance', 'ATTR_light_level', 'ANIM_begin')) for l in L):
+        return None
+    if whole:
+        k = next(i for i, l in enumerate(L) if l.startswith('TEXTURE_LIT'))
+        return L[:k + 1] + [f'GLOBAL_luminance {MAST_LENS_NITS}'] + L[k + 1:]
+    I = [int(x) for l in L if l.startswith(('IDX ', 'IDX10 ')) for x in l.split()[1:]]
+    if len(I) != 3 * len(pick):
+        return None
+    out, idx, tail = [], [], []
+    for l in L:
+        if l.startswith(('IDX ', 'IDX10 ')):
+            continue
+        w = l.split()
+        if l.startswith('TRIS ') and len(w) == 3:
+            a, n = int(w[1]) // 3, int(w[2]) // 3
+            lens = [i for i in range(a, a + n) if pick[i]]; rest = [i for i in range(a, a + n) if not pick[i]]
+            if not lens:
+                tail.append((l, rest, [])); out.append(None); continue
+            tail.append((l, rest, lens)); out.append(None); continue
+        out.append(l)
+    res, t = [], iter(tail)
+    for l in out:
+        if l is not None:
+            res.append(l); continue
+        _, rest, lens = next(t)
+        if rest:
+            res.append(f'TRIS {len(idx)} {3 * len(rest)}'); idx += [x for i in rest for x in I[3 * i:3 * i + 3]]
+        if lens:
+            res += [f'ATTR_light_level 0 1 {LIGHTS_ON} {MAST_LENS_NITS}', f'TRIS {len(idx)} {3 * len(lens)}', 'ATTR_light_level_reset']
+            idx += [x for i in lens for x in I[3 * i:3 * i + 3]]
+    last = max(i for i, l in enumerate(res) if l.startswith('VT ')) + 1
+    rows = ['IDX10 ' + ' '.join(map(str, idx[i:i + 10])) for i in range(0, len(idx) - len(idx) % 10, 10)]
+    rows += [f'IDX {i}' for i in idx[len(idx) - len(idx) % 10:]]
+    k = next(i for i, l in enumerate(res) if l.startswith('POINT_COUNTS')); w = res[k].split(); w[4] = str(len(idx)); res[k] = ' '.join(w)
+    return res[:last] + rows + res[last:]
 
 
 def _seat_lights_in_fixtures(pack, obj_dir):
@@ -1513,6 +1672,7 @@ def _seat_lights_in_fixtures(pack, obj_dir):
             shine = np.concatenate([x if x is not None else np.zeros(n) for n, x in lits])
         T = np.vstack(T); lo, hi = T.min(1) - SEAT_MAX_M, T.max(1) + SEAT_MAX_M
         changed, done, used = False, {}, []
+        glow_at = {tuple(w[2:5]) for _, w, _, g in lamps if g}
         for i, w, di, glow in lamps:
             at = tuple(w[2:5])
             if at not in done:
@@ -1527,8 +1687,10 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                 k = int(dist.argmin()) if len(dist) else -1
                 if k < 0 or dist[k] > SEAT_MAX_M:
                     done[at] = None                       # no fixture here
-                elif (new := _lens_centre(q, d, T, shine)) is not None and not any(np.linalg.norm(new - u) < 0.1 for u in used):
-                    used.append(new); done[at] = tuple(f'{x:.5f}' for x in new)      # one glow per lens: a second one keeps its place
+                elif (new := _lens_centre(q, d, T, shine, used if at in glow_at else ())) is not None:
+                    if at in glow_at:                     # one glow per lens; a merged flood's spill takes no lens from a glow
+                        used.append(new)
+                    done[at] = tuple(f'{x:.5f}' for x in new)
                 elif dist[k] <= SEAT_MIN_M:
                     done[at] = at
                 else:
@@ -1881,6 +2043,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
     aimed = _aim_at_stands(Path(pack), obj_dir)
     bare = _hide_bare_lamps(Path(pack), obj_dir)
     seated, unhoused = _seat_lights_in_fixtures(Path(pack), obj_dir)
+    lenses, lens_glows, strays = _light_lenses(Path(pack), obj_dir)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
@@ -1891,6 +2054,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses, {masts} at unlit lamp masts, {doubled} of these '
         f'dropped beside the pack\'s own lights, {merged} flood(s) merged into a neighbour within {FLOOD_MERGE_M:g} m, '
         f'{aimed} aimed at the stand nearest them, {bare} mast-less lamp model(s) dropped, {seated} light(s) moved onto their fixture, {unhoused} glow(s) with no fixture within {SEAT_MAX_M:g} m hidden (spill kept); '
+        f'{lenses} mast lens(es) at {MAST_LENS_NITS} nits, {lens_glows} of them given a missing glow, {strays} stray glow(s) beside them dropped; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped
 

@@ -52,6 +52,76 @@ class LensTest(unittest.TestCase):
             self.assertIsNone(R._lens_centre(np.array([1, 19.9, .5]), np.array([0, -1.0, 0]), t, None))
 
 
+class MastLensTest(unittest.TestCase):
+    def test_two_glows_between_two_lamps_become_one_on_each(self):
+        from PIL import Image
+        import math
+        d = Path(tempfile.mkdtemp()); o = d / 'objects'; o.mkdir(); Image.new('RGB', (8, 8), (255, 240, 200)).save(o / 'lit.png')
+        c, s = math.cos(.6), math.sin(.6); V, I = [], []
+        for x in (0.0, 1.6):                               # two 0.8 m lamps, tilted down
+            b = len(V); V += [(x, 20, 0), (x + .8, 20, 0), (x + .8, 20 + .8 * s, .8 * c), (x, 20 + .8 * s, .8 * c)]; I += [b, b + 1, b + 2, b, b + 2, b + 3]
+        def obj(I, lights=''):
+            return ('I\n800\nOBJ\n\nTEXTURE x.png\nTEXTURE_LIT lit.png\n' + f'POINT_COUNTS {len(V)} 0 0 {len(I)}\n'
+                    + ''.join('VT %g %g %g 0 -1 0 0.5 0.5\n' % v for v in V) + ''.join(f'IDX {i}\n' for i in I) + f'TRIS 0 {len(I)}\n' + lights)
+        (o / 'm_mesh.obj').write_text(obj(I))
+        if not R._tilted_lenses(o / 'm_mesh.obj')[0]:      # X-Plane's winding is clockwise
+            (o / 'm_mesh.obj').write_text(obj([i for k in range(0, len(I), 3) for i in I[k:k + 3][::-1]]))
+        (o / 'n_lights.obj').write_text('I\n800\nOBJ\n\nPOINT_COUNTS 0 0 0 0\n' + ''.join(
+            f'LIGHT_PARAM spot_params_bb_pm {x} 20.2 0.3 1 1 1 2500cd 0 -1 0 0.5\n' for x in (1.0, 1.2)))
+        (d / 'msfs2xp_placements.csv').write_text('lat,lon,heading,final_parts\n46,6,30,m_mesh@+0.00\n46,6,30,n_lights@+0.00\n')
+        self.assertEqual(R._light_lenses(d, o), (2, 2, 2))
+        self.assertNotIn('bb_pm', (o / 'n_lights.obj').read_text())
+        t = (o / 'm_mesh.obj').read_text(); g = [l.split() for l in t.split('\n') if 'bb_pm' in l]
+        self.assertEqual([round(float(w[2]), 2) for w in g], [0.4, 2.0]); self.assertEqual({w[8] for w in g}, {'2500cd'})
+        self.assertIn(f'GLOBAL_luminance {R.MAST_LENS_NITS}', t)
+
+
+class BrightLensTest(unittest.TestCase):
+    OBJ = """I
+800
+OBJ
+
+TEXTURE x.png
+TEXTURE_LIT lit.png
+POINT_COUNTS 9 0 0 9
+VT 0 20 0 0 -1 0 0 0
+VT 1 20 0 0 -1 0 0 0
+VT 0 20 1 0 -1 0 0 0
+VT 3 20 0 0 -1 0 0 0
+VT 4 20 0 0 -1 0 0 0
+VT 3 20 1 0 -1 0 0 0
+VT 6 20 0 0 -1 0 0 0
+VT 7 20 0 0 -1 0 0 0
+VT 6 20 1 0 -1 0 0 0
+IDX 0
+IDX 1
+IDX 2
+IDX 3
+IDX 4
+IDX 5
+IDX 6
+IDX 7
+IDX 8
+ATTR_LOD 0 1000
+TRIS 0 9
+""".split('\n')
+
+    def test_only_the_lens_is_brightened_where_the_atlas_holds_more(self):
+        import numpy as np
+        L = R._brighten(self.OBJ, np.array([False, True, False]), False)
+        t = [l for l in L if l.startswith(('TRIS', 'ATTR_light'))]
+        self.assertEqual(t, ['TRIS 0 6', f'ATTR_light_level 0 1 {R.LIGHTS_ON} {R.MAST_LENS_NITS}', 'TRIS 6 3', 'ATTR_light_level_reset'])
+        idx = [int(x) for l in L if l.startswith('IDX') for x in l.split()[1:]]
+        self.assertEqual(idx, [0, 1, 2, 6, 7, 8, 3, 4, 5])
+        self.assertIn('POINT_COUNTS 9 0 0 9', L); self.assertLess(L.index('IDX 5'), L.index('ATTR_LOD 0 1000'))
+
+    def test_a_lamp_alone_keeps_one_batch(self):
+        import numpy as np
+        L = R._brighten(self.OBJ, np.array([True] * 3), True)
+        self.assertEqual(L[6], f'GLOBAL_luminance {R.MAST_LENS_NITS}'); self.assertEqual([l for l in L if l.startswith('TRIS')], ['TRIS 0 9'])
+        self.assertIsNone(R._brighten(L, np.array([True] * 3), True))          # never twice
+
+
 class SeatTest(unittest.TestCase):
     def _pack(self, y):
         d = Path(tempfile.mkdtemp()); (d / 'objects').mkdir()
