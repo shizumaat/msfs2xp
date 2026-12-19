@@ -13,7 +13,7 @@ NAME, SIDE, TILE_M = 'xpab_close_detail.png', 1024, 2.5
 STRENGTH = 0.7                               # what X-Plane's own hangar walls use
 SHARP_PX_M, LEAST_M2, LEAST_SIZE_M = 150, 50, 10
 UNEVEN = 6                                   # a texture stretched this much more in places would show it
-SKIP_RE = re.compile(r'(^|_)(interior|aircraft|plane|boeing|airbus|[ab]7\d7|a3\d\d|tree|grass|bush|people|human|pax|car|bus|truck|van)'
+SKIP_RE = re.compile(r'(^|_)(interior|aircraft|plane|boeing|airbus|[ab]7\d7|a3\d\d|tree|grass|bush|people|human|pax|car|bus|truck|van|vehicle)'
                      r's?\d*(_|\.|$)', re.I)
 
 

@@ -14,10 +14,14 @@ class Rooms(unittest.TestCase):
 
     def test_cells(self):
         c = R.cells(self.T, self.U, np.array([.25, .25])); self.assertEqual(len(c), 2)
-        self.assertEqual(sorted(round(float(np.ptp(np.array(p)[:, 0])), 3) for _, p in c.values()), [5, 5])
+        self.assertEqual(sorted(round(float(np.ptp(np.array(p)[:, 0])), 3) for _, p, _ in c.values()), [5, 5])
+
+    def test_floors_that_reuse_the_picture(self):
+        up = self.T + [0, 4, 0]; c = R.cells(np.concatenate([self.T, up]), np.concatenate([self.U, self.U]), np.array([.25, .25]))
+        self.assertEqual(len(c), 4); self.assertTrue(all(np.ptp(np.array(p)[:, 1]) < 3.6 for _, p, _ in c.values()))
 
     def test_box(self):
-        n, pts = next(iter(R.cells(self.T, self.U, np.array([.25, .25])).values()))
+        n, pts, _ = next(iter(R.cells(self.T, self.U, np.array([.25, .25])).values()))
         V, N, U, I = (np.array(x) for x in R.box(pts, n, 2.0, (1, 2), 4))
         self.assertAlmostEqual(V[:, 2].max(), -R.RECESS_M); self.assertAlmostEqual(V[:, 2].min(), -R.RECESS_M - 2)
         self.assertTrue((U[:, 0] >= .25).all() and (U[:, 0] <= .5).all() and (U[:, 1] >= .5).all() and (U[:, 1] <= .75).all())

@@ -123,14 +123,15 @@ def spots(lines, placed, ground, stock=()):
         k = next(((kind, cars) for rx, kind, cars in KINDS if rx.search(model)), None)
         if k: by[k].append((ground.xy(lat, lon), hdg))
     every = [x for L in by.values() for x in L]                       # a kind the package has none of stands by the others
-    for kind, cars in ((k, next((c for _, n, c in KINDS if n == k), 0)) for k in PER_STANDS):
+    # two of each kind first, so the last kinds still find room
+    for most, kind, cars in ((m, k, next((c for _, n, c in KINDS if n == k), 0)) for m in (2, 10 ** 6) for k in PER_STANDS):
         L = by.get((kind, cars)) or every
         if not L:
             continue
         have_n = sum(k == kind for k, _ in out); got = [q for q, _ in taken]
         # the next one is always the farthest from those there are, so they spread over the airport
         P = np.array([p for p, _ in L]); d = np.array([min((np.linalg.norm(p - q) for q in got), default=1e6) for p in P]); tried = set()
-        while have_n < want[kind] and len(tried) < len(L):
+        while have_n < min(most, want[kind]) and len(tried) < len(L):
             i = int(np.argmax([-1 if j in tried else x for j, x in enumerate(d)])); tried.add(i); at, hdg = L[i]; h = math.radians(hdg)
             side = np.array([math.cos(h), -math.sin(h)]); ahead = np.array([math.sin(h), math.cos(h)]); w, n = SIZE[kind][1] + 2, SIZE[kind][0] + 2
             if any(take(at + q, hdg, kind, cars) for q in (side * w, -side * w, side * 2 * w, -side * 2 * w, ahead * n, -ahead * n)):

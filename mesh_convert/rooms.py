@@ -10,7 +10,7 @@ from .lod_sheet import _add, _prims
 EXT, NAME = "ASOBO_material_parallax_window", "parallax_interior_rooms"
 BACK = 0.5                         # the far wall's size in these pictures
 STEPS = (0.0, 0.15, 0.4, 1.0)      # rings the side walls are cut at: the picture bends inside a longer piece
-RECESS_M, MAX_DEPTH_M, LEAST_DEPTH_M, LEAST_SIDE_M, MAX_ROOMS = 0.05, 4.0, 0.2, 0.6, 4000
+RECESS_M, MAX_DEPTH_M, LEAST_DEPTH_M, LEAST_SIDE_M, SAME_CELL_M, MAX_ROOMS = 0.05, 4.0, 0.2, 0.6, 0.5, 4000
 
 
 def _half(gltf, buffers, read, i):
@@ -43,7 +43,8 @@ def _metres(T, U):
 
 
 def cells(T, U, size):
-    """{(plane, cell): [points]} of the glass in each room cell"""
+    """{(plane, cell, which): [normal, points, corner]} of the glass in each room cell; walls that reuse the same texture
+    coordinates on every floor get a room each"""
     out = {}
     n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); ln = np.linalg.norm(n, axis=1)
     for P, uv, nn, l in zip(T, U, n, ln):
@@ -65,7 +66,10 @@ def cells(T, U, size):
                 if len(q) >= 3:
                     # a wall is one plane, whichever way its glass faces
                     k = (int(round(np.degrees(np.arctan2(nn[2], nn[0])) / 10)) % 36, int(round(float(P[0] @ nn) * 2)), i, j)
-                    out.setdefault(k, [nn, []])[1].extend(P[0] + (x - uv[0]) @ M for x in q)
+                    corner = P[0] + (np.array([i, j]) * size - uv[0]) @ M; n_th = 0
+                    while (*k, n_th) in out and np.linalg.norm(out[(*k, n_th)][2] - corner) > SAME_CELL_M:
+                        n_th += 1
+                    out.setdefault((*k, n_th), [nn, [], corner])[1].extend(P[0] + (x - uv[0]) @ M for x in q)
     return out
 
 
@@ -134,7 +138,7 @@ def add(gltf, buffers, world, read):
         V, N, U, I = [], [], [], []
         for T, uv, size, x in group:
             of = max(1, int(round(x.get("roomNumberXY", 1))))
-            for (az, off, i, j), (n, pts) in cells(T, uv, size).items():
+            for (az, off, i, j, n_th), (n, pts, _) in cells(T, uv, size).items():
                 P = np.array(pts); c = (P.min(0) + P.max(0)) / 2; flat = np.array([n[0], 0, n[2]]); flat /= np.linalg.norm(flat)
                 w = np.ptp(P @ np.cross(-flat, [0, 1.0, 0])); h = np.ptp(P[:, 1])
                 if min(w, h) < LEAST_SIDE_M or total >= MAX_ROOMS:
@@ -142,7 +146,7 @@ def add(gltf, buffers, world, read):
                 depth = min(MAX_DEPTH_M, 0.6 * max(w, h), _free(c - flat * RECESS_M, -flat, A, E1, E2) * 0.9)
                 if depth < LEAST_DEPTH_M:
                     continue
-                r = ((i * 73856093) ^ (j * 19349663) ^ (az * 83492791) ^ off) & 0x7fffffff
+                r = ((i * 73856093) ^ (j * 19349663) ^ (az * 83492791) ^ off ^ (n_th * 15485863)) & 0x7fffffff
                 v, nn, u, f = box(P, flat, depth, (r % of, (r // of) % of), of); b = len(V)
                 V += v; N += nn; U += u; I += [b + k for k in f]; total += 1
         if not V:
