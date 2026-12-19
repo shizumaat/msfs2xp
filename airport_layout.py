@@ -744,6 +744,7 @@ def _apron_polygon(rec, verts):
     poly.material = str(uuid.UUID(bytes_le=g)) if any(g) else ""
     poly.tint = tuple(rec[8:12])
     poly.tiling_m, poly.rotation = struct.unpack_from("<ff", rec, 28)
+    poly.priority = struct.unpack_from("<i", rec, 40)[0]      # MSFS draws higher ones over lower (KPDX: concrete 1-13 on asphalt 0)
     ou, ov = struct.unpack_from("<bb", rec, 44)
     poly.uv_offset = (ou / 256.0, ov / 256.0)
     n, t = _u16(rec, 0x30), _u16(rec, 0x32)

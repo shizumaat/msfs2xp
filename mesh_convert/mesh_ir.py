@@ -94,6 +94,8 @@ class MeshIR:
     texture_normal: str | None = None
     normal_metalness: bool = False
     is_glass: bool = False
+    # ATTR_shiny_rat for a surface with no normal map to carry its gloss: 1 - the material's roughness; None = 0.5
+    shiny: float | None = None
     # Draw distance (ATTR_LOD 0 <lod_far>) for small props; None = always drawn.
     lod_far: float | None = None
     footprint_area_m2: float | None = None
@@ -116,6 +118,10 @@ def load(path: Path) -> MeshIR:
 
 def sidecar_path_for(obj_path: Path) -> Path:
     return obj_path.with_suffix(".meshir.pkl")
+
+
+def shiny_rat(shiny) -> str:
+    return "0.5" if shiny is None else f"{shiny:.2f}"
 
 
 def write_obj8(ir: MeshIR, obj_path: Path) -> None:
@@ -158,13 +164,13 @@ def write_obj8(ir: MeshIR, obj_path: Path) -> None:
             lines.append("ATTR_no_cull\n")
         if ir.alpha_mode == "BLEND":
             lines.append("ATTR_blend\n")
-            lines.append(f"ATTR_shiny_rat {'1.0' if ir.is_glass else '0.5'}\n")
+            lines.append(f"ATTR_shiny_rat {'1.0' if ir.is_glass else shiny_rat(ir.shiny)}\n")
         elif ir.alpha_mode == "MASK":
             lines.append(f"ATTR_no_blend {ir.alpha_cutoff:.3f}\n")
-            lines.append("ATTR_shiny_rat 0.5\n")
+            lines.append(f"ATTR_shiny_rat {shiny_rat(ir.shiny)}\n")
         else:
             lines.append("ATTR_no_blend 0.5\n")
-            lines.append("ATTR_shiny_rat 0.5\n")
+            lines.append(f"ATTR_shiny_rat {shiny_rat(ir.shiny)}\n")
 
         if ir.draped:
             lines.append("ATTR_draped\n")

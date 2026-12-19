@@ -1942,6 +1942,7 @@ class PipelineOptions:
     scan_terrain_vectors: bool = True
     pol_polygons: bool = False
     xplane_jetways: bool = False      # fork: jetways where the package has them, but X-Plane's own look
+    parked_cars: str = 'convert'      # fork: 'xplane' = X-Plane's own cars for the package's block cars (parked_cars.py)
     xp_rules: bool = True             # fork: kit glass + night rules on the output (xp_rules.py)
     ground_bake: bool = True          # fork: bake blended MSFS ground layers (ground_bake.py)
     ground_bake_res: float = 0.15     # metres per pixel
@@ -3658,6 +3659,12 @@ def _run_pipeline(opts, hooks):
                     hooks.log(f"{_dp} stock MSFS mast(s) standing on the package's own pole left to that pole.", "info")
             except Exception as e:
                 hooks.log(f"Own-pole check skipped ({e}).", "warning")
+        if opts.parked_cars == 'xplane':
+            try:
+                import parked_cars
+                parked_cars.replace(dsf_tiles, obj_dir, height=ground.height if ground is not None else None, log=hooks.log)
+            except Exception as e:
+                hooks.log(f"X-Plane's parked cars skipped ({e}); the package's own are kept.", "warning")
         # fork: generic airport clutter from X-Plane's library where MSFS objects have no names (generic_clutter.py)
         if (opts.generic_clutter and unresolved_objects and apt_native.is_usable(native_airport_layout)):
             try:
@@ -3785,6 +3792,24 @@ def _run_pipeline(opts, hooks):
             hooks.log(f"Building the airport record: {len(native_airport_layout.runways)} runway(s), "
                       f"{len(native_airport_layout.parkings)} stand(s), "
                       f"{len(native_airport_layout.taxi_paths)} taxi path(s)...", "info")
+            # fork: stands the package names no airline for take them from another pack of the airport (owner 2026-12-19)
+            try:
+                import xplane_gate_airlines
+                _bare = [k for k, p in enumerate(native_airport_layout.parkings)
+                         if p.kind in apt_native._GATES or p.kind in apt_native._CARGO
+                         if not any(a.upper() != "XXX" for a in p.airlines)]
+                if _bare and xplane_root is not None:
+                    _ps = native_airport_layout.parkings
+                    _got, _from = xplane_gate_airlines.find(
+                        xplane_root, native_airport_layout.ident,
+                        [(_ps[k].lat, _ps[k].lon, _ps[k].heading, _ps[k].display_name) for k in _bare], skip=(out,),
+                        global_apt=apt_dat.find_global_airports_apt_dat(xplane_root))
+                    native_airport_layout.other_pack_airlines = ({_bare[i]: v for i, v in _got.items()}, _from)
+                    if _got:
+                        hooks.log(f"Gate airlines: {len(_got)} of {len(_bare)} stand(s) without any in the package match "
+                                  f"a stand of {_from}.", "info")
+            except Exception as e:
+                hooks.log(f"Gate airlines from other packs skipped ({e}).", "warning")
             rows, apt_report = apt_native.build_native_airport(
                 native_airport_layout, stock_block=matched_apt_block,
                 runway_surface=opts.runway_surface,

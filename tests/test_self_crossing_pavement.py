@@ -51,10 +51,26 @@ class SelfCrossingTest(unittest.TestCase):
 
 
 class OverPavementTest(unittest.TestCase):
-    def test_top_band_never_goes_below_the_pavement(self):
-        n = {c: 10.0 * i for i, c in enumerate("abcdefgh", 1)}
-        out = D._rank_band_by_family(n, {}, band="airports")
-        self.assertEqual(sorted(out.values()), [0, 0, 0, 1, 2, 3, 4, 5])      # the lowest share, the top stays in order
+    def test_lines_and_signs_are_one_stack(self):
+        full = np.ones((4, 4), bool)
+        lv = [(0, o) for o in range(-5, 3)] + [(1, o) for o in range(-5, 3)]             # 16 levels, all over each other
+        out = D._stack_top(lv, {k: full for k in lv})
+        v = [out[k] for k in lv]
+        self.assertEqual(v, sorted(v)); self.assertEqual((v[0], v[-1]), (-5, 5))
+        self.assertEqual(v[-11:], list(range(-5, 6)))                                    # the lowest share, the top stays apart
+
+    def test_levels_that_never_touch_share_a_slot(self):
+        a, b = np.zeros((4, 4), bool), np.zeros((4, 4), bool)
+        a[0], b[3] = True, True
+        lv = [(0, -5), (0, -4), (1, -5)]
+        out = D._stack_top(lv, {lv[0]: a, lv[1]: b, lv[2]: a})
+        self.assertEqual(out[lv[0]], out[lv[1]]); self.assertGreater(out[lv[2]], out[lv[0]])
+
+    def test_highest_priority_pavement_is_written_first(self):
+        sq = ring([(0, 0), (0, 10), (10, 10), (10, 0)])
+        ap = [SimpleNamespace(vertices=sq, priority=p, s=s) for p, s in ((0, 1), (3, 2), (0, 27))]
+        rows = A._pavement_rows(SimpleNamespace(aprons=ap), {}, lambda p: p.s)
+        self.assertEqual([r.split()[1] for r in rows if r.startswith("110 ")], ["2", "1", "27"])
 
     def test_see_through_wear_is_above_the_runway_and_solid_sheets_below(self):
         n = {"a": 2.0, "b": 1.0}

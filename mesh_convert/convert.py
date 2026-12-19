@@ -138,6 +138,7 @@ class MatBuilder:
         self.double_sided = False
         self.is_glass = False
         self.normal_metalness = False
+        self.shiny = None                     # fork: gloss without a normal map (mesh_ir.MeshIR.shiny)
         self.is_decal = False
         self.is_dropped_elevated_decal = False  # decal-named/tagged but elevation-disqualified -- see convert()
         self.is_near_ground_flat = False  # per-material ground-level detection -- see convert()
@@ -1429,6 +1430,15 @@ def find_normal_texture(mat):
     if "normalTexture" in mat:
         return mat["normalTexture"]
     return None
+
+
+def _mean_green(path):
+    """mean roughness (0-1) of a metal/roughness texture; 1 when it can't be read"""
+    try:
+        with Image.open(path) as im:
+            return im.convert("RGB").resize((1, 1), Image.BOX).getpixel((0, 0))[1] / 255.0
+    except Exception:
+        return 1.0
 
 
 def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor, roughness_factor,
@@ -3203,6 +3213,21 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                         normal_scale=float(normal_tex.get("scale", 1.0) or 0.0))
                                     builder.normal_metalness = builder.normal_texture_name != normal_name
 
+                        if not builder.normal_texture_name:
+                            # No normal map to carry the gloss: the material's own roughness (glTF default 1, fully
+                            # rough). At a flat 0.5 KPDX's concrete garage decks mirrored the sun.
+                            _pbr = mat.get("pbrMetallicRoughness", {}) or {}
+                            _rough = float(_pbr.get("roughnessFactor", 1.0))
+                            _mr_tex = _pbr.get("metallicRoughnessTexture")
+                            if _mr_tex and "index" in _mr_tex:
+                                _mr_idx, _ = texture_image_index(gltf, _mr_tex["index"])
+                                _comp = extract_image(
+                                    gltf, buffers, _mr_idx, glb_path, textures_dir, external_textures_dir, image_cache,
+                                    (255, 255, 0, 255), allow_dds_passthrough=False) if _mr_idx is not None else None
+                                if _comp:
+                                    _rough *= _mean_green(textures_dir / _comp)
+                            builder.shiny = max(0.0, min(1.0, 1.0 - _rough))
+
                         if not builder.texture_name:
                             guess_stem = clean_texture_stem(raw_mat_name)
                             if guess_stem:
@@ -4126,15 +4151,16 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
             # is_glass by itself. is_glass now only bumps shininess higher
             # for the BLEND case, matching real glass's extra reflectivity,
             # without affecting whether blending happens at all.
+            _shiny = mesh_ir_module.shiny_rat(None if builder_is_draped else builder.shiny)
             if builder.alpha_mode == "BLEND":
                 f.write("ATTR_blend\n")
-                f.write(f"ATTR_shiny_rat {'1.0' if getattr(builder, 'is_glass', False) else '0.5'}\n")
+                f.write(f"ATTR_shiny_rat {'1.0' if getattr(builder, 'is_glass', False) else _shiny}\n")
             elif builder.alpha_mode == "MASK":
                 f.write(f"ATTR_no_blend {builder.alpha_cutoff:.3f}\n")
-                f.write("ATTR_shiny_rat 0.5\n")
+                f.write(f"ATTR_shiny_rat {_shiny}\n")
             else:
                 f.write("ATTR_no_blend 0.5\n")
-                f.write("ATTR_shiny_rat 0.5\n")
+                f.write(f"ATTR_shiny_rat {_shiny}\n")
 
             if getattr(builder, "poly_os", 0) and not builder_is_draped:
                 f.write(f"ATTR_poly_os {builder.poly_os}\n")   # fork: deck paint over the deck it lies on
@@ -4296,6 +4322,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 texture_lit=(f"../textures/{builder.emissive_texture_name}" if builder.emissive_texture_name else None),
                 texture_normal=(f"../textures/{builder.normal_texture_name}" if builder.normal_texture_name else None),
                 is_glass=bool(getattr(builder, "is_glass", False)),
+                shiny=None if builder_is_draped else builder.shiny,
                 normal_metalness=bool(getattr(builder, "normal_metalness", False)),
                 lod_far=(model_draw_distance if model_draw_distance and not builder_is_draped else None),
             )

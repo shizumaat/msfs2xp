@@ -95,7 +95,8 @@ _DRAPED_GROUP_GROUND = "shoulders"  # solid black/white "ground" base-colour fil
 _DRAPED_GROUP_BASE = "taxiways"     # textured asphalt/concrete/apron fills
 _DRAPED_GROUP_WEAR = "runways"      # dirt/cracks/stains/tire marks/decals
 _DRAPED_GROUP_LINES = "markings"    # painted lines & markings (the default)
-_DRAPED_GROUP_SIGNS = "airports"    # painted signage / text / logos / banners
+_DRAPED_GROUP_SIGNS = "airports"    # painted signage / text / logos / banners: a band of its own for ranking only, written
+                                    # into "markings" (_stack_top)
 _DRAPED_GROUP_ORDER = (
     _DRAPED_GROUP_GROUND, _DRAPED_GROUP_BASE, _DRAPED_GROUP_WEAR,
     _DRAPED_GROUP_LINES, _DRAPED_GROUP_SIGNS)
@@ -393,17 +394,34 @@ def _rank_markings(fam_area, fam_height):
 
 
 def _band_start(band, families, see_through=False):
-    """The offset of a band's lowest family, where X-Plane's own pavement has to stay underneath.
-    'airports' is the group around all airport layers: a negative offset draws before shoulders, taxiways and runways, so
-    KPDX's markings at 'airports -1' were under the pavement (owner 2026-12-18). Only 0..+5 is on top; with more families
-    than that the lowest ones (dirt) share 0, so the painted legends keep their order.
-    X-Plane's runways draw at 'runways 0': wear goes above them when all of it is see-through (grime, puddles). A band with
-    solid sheets in it (ESSA's asphalt atlases) stays below, or they would cover the runway."""
-    if band == _DRAPED_GROUP_SIGNS:
-        return min(0, 6 - families)
+    """The offset of a band's lowest family. X-Plane's runways draw at 'runways 0': wear goes above them when all of it is
+    see-through (grime, puddles). A band with solid sheets in it (ESSA's asphalt atlases) stays below, or they would
+    cover the runway."""
     if band == _DRAPED_GROUP_WEAR and see_through:
         return max(-5, min(1, 6 - families))
     return -5
+
+
+def _stack_top(levels, cover):
+    """The painted lines and the signs as ONE stack inside X-Plane's 'markings' group.
+
+    The signs band used to be written as the 'airports' group. X-Plane draws that group under its own pavement whatever
+    the offset (owner 2026-12-18/19: KPDX's taxiway lines were hidden at 'airports -1' and again at +4), though
+    WorldEditor's preview puts positive offsets on top. 'markings' is known to draw over pavement, with 11 slots for both
+    bands: levels that nowhere touch share a slot, and if that isn't enough the lowest ones do.
+
+    levels: [(band index, offset)] keys, lowest first; cover: {key: bool mask}. Returns {key: offset}."""
+    depth = {}
+    for i, k in enumerate(levels):
+        depth[k] = max((depth[j] + 1 for j in levels[:i] if (cover[j] & cover[k]).any()), default=0)
+    n = max(depth.values(), default=0) + 1
+    over = max(0, n - 11)
+    out = {}
+    for k, d in depth.items():
+        d = max(0, d - over)
+        # signs and glyphs count down from +5, the rest up from -5: the order is the same either way
+        out[k] = 5 - (n - over - 1 - d) if k[0] or k[1] >= 4 else -5 + d
+    return out
 
 
 def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=(), draw_order_by_stem=None,
@@ -453,9 +471,8 @@ def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=(), dra
     else:
         key = lambda f: (fam_order[f], fam_cutout[f], -fam_area[f])
     start = _band_start(band, len(fam_area), see_through)
-    low = 0 if band == _DRAPED_GROUP_SIGNS else -5
     for slot_i, fam in enumerate(sorted(fam_area, key=key)):
-        offset = max(low, min(5, start + slot_i))
+        offset = min(5, start + slot_i)
         for stem in fam_members[fam]:
             out[stem] = offset
     return out
@@ -1686,11 +1703,11 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
             continue
         band_areas = {k: areas_by_stem[k] for k in band_stems}
         band_families = {family_by_stem.get(k, k) for k in band_stems}
-        _slots = 6 if band == _DRAPED_GROUP_SIGNS else 11
+        _slots = 11
         if len(band_families) > _slots and not use_polygons:
             _log(f"Tile {tile_lat},{tile_lon}: {len(band_families)} distinct draped ranking families "
                  f"routed to the '{band}' draw band -- more than its {_slots} ({5 - _slots + 1:+d}..+5) offset slots, so the "
-                 f"{'lowest' if _slots == 6 else 'top'} ones share one slot. Still far better than the whole "
+                 f"top ones share one slot. Still far better than the whole "
                  f"tile's layers fighting for one band.", "warning")
         texel = None
         if band == _DRAPED_GROUP_GROUND:
@@ -1720,6 +1737,41 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
             pos[k, 1] = ir.positions[k, 1]
             pos[k, 2] = pz
         return pos
+
+    # Lines and signs -> one stack in X-Plane's 'markings' group (_stack_top). Their footprints are drawn at 1 m.
+    _top = [k for k in offsets_by_stem if group_by_stem.get(k, _DRAPED_GROUP_LINES) in (_DRAPED_GROUP_LINES, _DRAPED_GROUP_SIGNS)]
+    if any(group_by_stem.get(k) == _DRAPED_GROUP_SIGNS for k in _top):
+        from PIL import Image, ImageDraw
+        _parts = {}
+        for k in _top:
+            m = merge_by_stem.get(k)
+            if m is not None:
+                _p, _i = np.asarray(m["positions"]), m["indices"]
+            else:
+                _e, _ir = singles[int(k.rsplit("_", 1)[1])]
+                _p, _i = _to_tile_frame(_ir, _e["lat"], _e["lon"], _e["hdg"]) if len(_ir.positions) else np.zeros((0, 3)), _ir.indices
+            if len(_p) and len(_i):
+                _lv = (int(group_by_stem.get(k) == _DRAPED_GROUP_SIGNS), offsets_by_stem[k])
+                _parts.setdefault(_lv, []).append(_p[np.asarray(_i, np.int64)][:, [0, 2]].reshape(-1, 3, 2))
+        _all = np.concatenate([q.reshape(-1, 2) for v in _parts.values() for q in v])
+        _lo = _all.min(0)
+        _res = max(1.0, float(np.ptp(_all, axis=0).max()) / 8000)
+        _w, _h = (int(x) + 2 for x in np.ptp(_all, axis=0) / _res)
+        _cover = {}
+        for _lv, _v in _parts.items():
+            _im = Image.new("1", (_w, _h))
+            _dr = ImageDraw.Draw(_im)
+            for _t in np.concatenate(_v):
+                _dr.polygon([tuple(x) for x in (_t - _lo) / _res], fill=1, outline=1)
+            _cover[_lv] = np.asarray(_im)
+        _slot = _stack_top(sorted(_cover), _cover)
+        for k in _top:
+            _lv = (int(group_by_stem.get(k) == _DRAPED_GROUP_SIGNS), offsets_by_stem[k])
+            offsets_by_stem[k] = _slot.get(_lv, 5)
+            if k in merge_by_stem:
+                merge_by_stem[k]["group"] = _DRAPED_GROUP_LINES
+            else:
+                single_groups[k] = _DRAPED_GROUP_LINES
 
     # ONE recenter centre + ONE placement anchor for EVERY merged draped
     # .obj in this tile (bbox centre of all merged geometry, in the tile

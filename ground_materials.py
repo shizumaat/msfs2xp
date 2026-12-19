@@ -80,6 +80,46 @@ def asphalt_shade(lum):
     return 1
 
 
+# X-Plane 12's own pavement textures: {mean luminance: apt.dat code}
+XP_ASPHALT = {129: 20, 110: 1, 91: 27, 64: 31, 47: 35}             # Asphalt L, Asphalt, D, D2, D3
+XP_CONCRETE = {180: 50, 145: 2, 125: 55, 101: 56}                  # Concrete L, Concrete, D, D Dirty
+CLEAR_ALPHA = 200                                                  # a texture see-through on average is painted on, not pavement
+
+
+def _texture_mean(mat):
+    """mean (r, g, b, a) of a package material's texture, or None; kept on the material"""
+    if 'mean' not in mat:
+        mat['mean'] = None
+        if mat.get('texture'):
+            import tempfile
+            try:
+                from PIL import Image
+                src = Path(mat['texture'])
+                with tempfile.TemporaryDirectory() as d:
+                    if src.suffix.lower() == '.ktx2':
+                        from pipeline import decode_ktx2_to_png          # lazily: pipeline imports this module
+                        if decode_ktx2_to_png(src, Path(d) / 't.png') is not True:
+                            return None
+                        src = Path(d) / 't.png'
+                    with Image.open(src) as im:
+                        mat['mean'] = im.convert('RGBA').resize((1, 1), Image.BOX).getpixel((0, 0))
+            except (OSError, ValueError):
+                pass
+    return mat['mean']
+
+
+def graded(surface, mat, tint):
+    """asphalt (1) or concrete (2) -> the X-Plane shade nearest to the material's texture times its tint"""
+    mean = _texture_mean(mat)
+    if mean is None or surface not in (1, 2):
+        return surface
+    r, g, b, a = _bgra(tint)
+    t = (r, g, b) if a else (255, 255, 255)
+    lum = sum(w * m * k / 255 for w, m, k in zip((0.2126, 0.7152, 0.0722), mean, t))
+    table = XP_ASPHALT if surface == 1 else XP_CONCRETE
+    return table[min(table, key=lambda x: abs(x - lum))]
+
+
 def _bgra(tint):
     b, g, r, a = tint if len(tint) == 4 else (0, 0, 0, 0)
     return r, g, b, a
@@ -96,7 +136,10 @@ def classify(poly, mats, majority):
     if m is not None:
         s = _SURFACE_TYPE.get(m['surface'])
         if s is not None:
-            return 'pavement', s
+            mean = _texture_mean(m) if s in (1, 2) else None
+            if mean is not None and mean[3] < CLEAR_ALPHA:
+                return 'decal', None
+            return 'pavement', graded(s, m, poly.tint)
         return ('decal', None) if m['texture'] else (None, None)
     r, g, b, a = _bgra(poly.tint)
     stock = STOCK_SURFACE.get(poly.material)
@@ -179,10 +222,10 @@ def colored_area(r, g, b):
 
 
 def decal_polygons(aprons, mats, tex_dir, polygons_dir, log=print):
-    """{(tile_lat, tile_lon): [DSF polygon dicts]} for the decal aprons, one dict per triangle, drawn in record order."""
+    """{(tile_lat, tile_lon): [DSF polygon dicts]} for the decal aprons, one dict per triangle, drawn by priority."""
     maj = majority_surface(aprons, mats)
     out, done, n = {}, set(), 0
-    for poly in aprons:
+    for poly in sorted(aprons, key=lambda p: getattr(p, 'priority', 0)):
         kind, _ = classify(poly, mats, maj)
         if kind != 'decal' or not poly.triangles:
             continue

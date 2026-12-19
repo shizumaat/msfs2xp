@@ -775,7 +775,8 @@ def _simple_rings(verts):
 
 def _pavement_rows(layout, report, apron_surface=None):
     rows = []
-    for poly in layout.aprons:
+    # X-Plane draws the first 110 of the file on top (KPDX, owner screenshot 2026-12-19); MSFS the highest priority
+    for poly in sorted(layout.aprons, key=lambda p: -getattr(p, "priority", 0)):
         verts, _ = _closed(list(poly.vertices))
         if len(verts) < 3:
             continue
@@ -1700,7 +1701,8 @@ def _ramp_rows(layout, report):
     rows = []
     by_name = _gate_airlines(getattr(layout, "ident", ""))
     names = {}
-    for p in layout.parkings:
+    other, other_name = getattr(layout, "other_pack_airlines", None) or ({}, "")      # xplane_gate_airlines.py
+    for k, p in enumerate(layout.parkings):
         if not is_aircraft_stand(p.kind):
             continue
         base = p.display_name or "Stand"
@@ -1728,11 +1730,16 @@ def _ramp_rows(layout, report):
         else:
             types = "props|helos"
         rows.append(f"1300 {p.lat:.8f} {p.lon:.8f} {p.heading % 360.0:.2f} {location} {types} {_text(name)}")
-        airlines = " ".join(a.lower() for a in p.airlines if len(a) == 3 and a.isalpha() and a.isascii())
+        # XXX: MSFS authors' "any airline" (mkstudios EFHK)
+        airlines = " ".join(a.lower() for a in p.airlines if len(a) == 3 and a.isalpha() and a.isascii() and a.upper() != "XXX")
         if not airlines and ops == "airline":
             airlines = next((" ".join(c.lower() for c in codes) for rx, codes in by_name if rx.search(name)), "")
             if airlines:
                 report["gates given airlines"] = report.get("gates given airlines", 0) + 1
+        if not airlines and ops in ("airline", "cargo") and other.get(k):
+            airlines = " ".join(other[k])
+            _r = f"gates given the airlines of {other_name}"
+            report[_r] = report.get(_r, 0) + 1
         rows.append(f"1301 {_width_class_from_span(r * 2.0)} {ops} {airlines}".rstrip())
         report["ramp starts"] = report.get("ramp starts", 0) + 1
     return rows
