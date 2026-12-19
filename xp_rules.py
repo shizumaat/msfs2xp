@@ -1229,6 +1229,7 @@ def _piece_placements(pack):
 
 
 SEAT_MIN_M, SEAT_MAX_M, SEAT_FRONT_M, SEAT_MOUNT_M = 0.15, 1.2, 0.05, 6.0
+TWIN_M = 4.0      # a light with no fixture of its own this near another model's real lamp is a second copy of it
 
 
 def _closest_on_tris(p, T):
@@ -1273,9 +1274,10 @@ def _obj_tris(path):
 
 
 def _other_surfaces(pack, obj_dir):
-    """f(light stem, (x, y, z) strings) -> whether another placed model has a surface within SEAT_MAX_M of that light (a terminal's
-    lamps can be one model and its canopy another: ESSA's EXT / INT pairs). Heights are above ground, near enough between
-    neighbours on one apron."""
+    """(to_world, nearest) over the placed models. to_world(light stem, (x, y, z)) -> [(placement number, east, north, up)];
+    nearest(light stem, (x, y, z)) -> that light's position on another placed model's surface within SEAT_MAX_M (in the light's
+    own frame), or None: a terminal's lamps can be one model and its canopy another (ESSA's EXT / INT pairs). Heights are above
+    ground, near enough between neighbours on one apron."""
     from geo_transform import metres_per_degree
     boxes, where, tris = {}, {}, {}
     rows = []
@@ -1292,14 +1294,14 @@ def _other_surfaces(pack, obj_dir):
                         lift = float(lift or 0)
                     except ValueError:
                         lift = 0.0
-                    if re.search(r'_lights(_L\d+)?$', s):
-                        where.setdefault(s, (n, at, lift))
+                    if re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', s):
+                        where.setdefault(s, []).append((n, at, lift))
                     else:
                         rows.append((n, s, at, lift))
     except OSError:
         pass
     if not rows:
-        return lambda stem, at: False
+        return (lambda stem, pos: []), (lambda stem, pos: None)
     la0, lo0 = rows[0][2][:2]; m_lat, m_lon = metres_per_degree(la0)
 
     def local(at):
@@ -1313,11 +1315,17 @@ def _other_surfaces(pack, obj_dir):
         return tris[s]
     at_xy = np.array([local(r[2]) for r in rows])
 
-    def found(stem, pos):
+    def to_world(stem, pos):
+        out = []; x, y, z = (float(v) for v in pos)
+        for n, at, lift in where.get(stem, []):
+            c, si = math.cos(at[2]), math.sin(at[2]); e, nn = local(at)
+            out.append((n, e + x * c - z * si, nn - x * si - z * c, y + lift))
+        return out
+
+    def nearest(stem, pos):
         if stem not in where:
-            return False
-        n, at, lift = where[stem]; x, y, z = (float(v) for v in pos); c, si = math.cos(at[2]), math.sin(at[2])
-        e, nn = local(at); e += x * c - z * si; nn -= x * si + z * c; up = y + lift
+            return None
+        n, e, nn, up = to_world(stem, pos)[0]; best = None
         d = np.hypot(at_xy[:, 0] - e, at_xy[:, 1] - nn)
         for i in np.nonzero(d < 600.0)[0]:
             rn, s, rat, rl = rows[i]
@@ -1329,10 +1337,16 @@ def _other_surfaces(pack, obj_dir):
             c2, s2 = math.cos(rat[2]), math.sin(rat[2]); de, dn = e - at_xy[i, 0], nn - at_xy[i, 1]
             q = np.array([de * c2 - dn * s2, up - rl, -de * s2 - dn * c2])
             k = t[((q >= t.min(1) - SEAT_MAX_M) & (q <= t.max(1) + SEAT_MAX_M)).all(1)]
-            if len(k) and np.linalg.norm(_closest_on_tris(q, k) - q, axis=1).min() <= SEAT_MAX_M:
-                return True
-        return False
-    return found
+            if not len(k):
+                continue
+            C = _closest_on_tris(q, k); dist = np.linalg.norm(C - q, axis=1); j = int(dist.argmin())
+            if dist[j] <= SEAT_MAX_M and (best is None or dist[j] < best[0]):
+                v = C[j] - q                                  # the step onto the surface: that model's frame -> world -> the light's
+                ve, vn = v[0] * c2 - v[2] * s2, -v[0] * s2 - v[2] * c2
+                c, si = math.cos(where[stem][0][1][2]), math.sin(where[stem][0][1][2])
+                best = (dist[j], np.array([float(a) for a in pos]) + [ve * c - vn * si, v[1], -ve * si - vn * c])
+        return None if best is None else best[1]
+    return to_world, nearest
 
 
 def _seat_lights_in_fixtures(pack, obj_dir):
@@ -1344,7 +1358,9 @@ def _seat_lights_in_fixtures(pack, obj_dir):
     of it. Each glow (bb) is seated by itself, since a merged flood leaves glows without a spill of their own (LSGG's apron
     masts: 4 lamps, 1 flood). A glow further than SEAT_MAX_M from every surface, of its own model and of the other placed
     models, marks no fixture: it is a fill light MSFS never draws (LSGG's GVA Center, 2.2 m off the facade), so the glow
-    goes and the spill stays (owner 2026-12-18). Returns (seated, hidden)."""
+    goes and the spill stays (owner 2026-12-18). When another model's real lamp is within TWIN_M it is a second copy of that lamp
+    and goes altogether: ESSA's terminals repeat the three lights of every mast beside them, ~1 m off, and X-Plane showed three
+    orbs in the air next to each correct mast (owner's screenshot 2026-12-18). Returns (seated, hidden)."""
     groups = {}
     try:
         with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
@@ -1356,15 +1372,16 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                         parts.append((stem, float(lift or 0)))
                     except ValueError:
                         parts.append((stem, 0.0))
-                lights = [(s, l) for s, l in parts if re.search(r'_lights(_L\d+)?$', s)]
-                mesh = [(s, l) for s, l in parts if not re.search(r'_lights(_L\d+)?$', s)]
+                lights = [(s, l) for s, l in parts if re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', s)]
+                mesh = [(s, l) for s, l in parts if not re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', s)]
                 for s, l in lights:
-                    if mesh and s not in groups:
+                    if s not in groups:
                         groups[s] = (l, mesh)
     except OSError:
         return 0, 0
     seated = hidden = 0
-    _on_other_model = _other_surfaces(pack, obj_dir)
+    to_world, nearest = _other_surfaces(pack, obj_dir)
+    orphans, housed = {}, []
     tri_cache = {}
     for stem, (lift, mesh) in sorted(groups.items()):
         p = obj_dir / f'{stem}.obj'
@@ -1387,10 +1404,16 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                 tri_cache[s] = _obj_tris(obj_dir / f'{s}.obj')
             if len(tri_cache[s]):
                 T.append(tri_cache[s] + np.array([0.0, ml - lift, 0.0]))
-        if not T:
+        if not T:                                         # lights placed by themselves: the rest of a split building (ESSA's
+            for i, w, di, glow in lamps:                  # hangar area), an overlay on another model's terminal (CYYC)
+                try:
+                    if float(w[3]) >= BARE_LAMP_MIN_M:
+                        orphans.setdefault(stem, []).append((i, w, di, glow))
+                except ValueError:
+                    pass
             continue
         T = np.vstack(T); lo, hi = T.min(1) - SEAT_MAX_M, T.max(1) + SEAT_MAX_M
-        changed, gone, done = False, set(), {}
+        changed, done = False, {}
         for i, w, di, glow in lamps:
             at = tuple(w[2:5])
             if at not in done:
@@ -1412,12 +1435,30 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                     done[at] = tuple(f'{x:.5f}' for x in new)
             to = done[at]
             if to is None:
-                if glow and not _on_other_model(stem, at):
-                    gone.add(i); hidden += 1
-            elif to != at and (glow or float(at[1]) >= SEAT_MOUNT_M):
+                orphans.setdefault(stem, []).append((i, w, di, glow))
+                continue
+            if glow:
+                housed.extend(to_world(stem, to))
+            if to != at and (glow or float(at[1]) >= SEAT_MOUNT_M):
                 w[2:5] = to; L[i] = ' '.join(w); seated += 1; changed = True
-        if changed or gone:
-            p.write_text('\n'.join(l for i, l in enumerate(L) if i not in gone))
+        if changed:
+            p.write_text('\n'.join(L))
+    H = np.array(housed) if housed else np.zeros((0, 4))
+    for stem, lamps in orphans.items():
+        p = obj_dir / f'{stem}.obj'; L = p.read_text(errors='replace').split('\n'); gone = set()
+        for i, w, di, glow in lamps:
+            at = to_world(stem, w[2:5])
+            if at and len(H) and all(((np.linalg.norm(H[:, 1:] - a[1:], axis=1) < TWIN_M) & (H[:, 0] != a[0])).any() for a in at):
+                gone.add(i); hidden += glow; continue      # a second copy of a real lamp, spill and all
+            if not glow:
+                continue
+            on = nearest(stem, w[2:5]) if at else None
+            if on is None:
+                gone.add(i); hidden += 1
+            elif len(at) == 1:                              # placed more than once: one seat can't suit every copy
+                d = np.array([float(x) for x in w[di:di + 3]]); on = on + SEAT_FRONT_M * d / (np.linalg.norm(d) + 1e-12)
+                w[2:5] = [f'{x:.5f}' for x in on]; L[i] = ' '.join(w); seated += 1
+        p.write_text('\n'.join(l for i, l in enumerate(L) if i not in gone))
     return seated, hidden
 
 
@@ -1448,8 +1489,8 @@ def _hide_bare_lamps(pack, obj_dir):
         with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
             for row in csv.DictReader(f):
                 parts = [x.split('@')[0] for x in (row.get('final_parts') or '').split()]
-                if parts and all(re.search(r'_lights(_L\d+)?$', x) or helper(x) for x in parts):
-                    stems.update(x for x in parts if re.search(r'_lights(_L\d+)?$', x))
+                if parts and all(re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', x) or helper(x) for x in parts):
+                    stems.update(x for x in parts if re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', x))
     except OSError:
         return 0
     hidden = 0

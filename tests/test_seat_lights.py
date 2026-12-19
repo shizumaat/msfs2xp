@@ -55,16 +55,44 @@ class SeatTest(unittest.TestCase):
         p.write_text('\n'.join(l for l in p.read_text().split('\n') if '_sp_pm' not in l))
         self.assertEqual(R._seat_lights_in_fixtures(d, d / 'objects'), (1, 0))
 
-    def test_glow_on_a_neighbouring_model_stays(self):
+    def test_glow_moves_onto_a_neighbouring_model(self):
         # the light model at heading 90, its lamp 10 m along local x = 10 m south; a canopy model stands exactly there
         d = self._pack(17.0); o = d / 'objects'
         (o / 'm_lights.obj').write_text(LIGHTS.format(y=17.0).replace('pm 0 17.0 0', 'pm 10 17.0 0'))
         (o / 'c_mesh.obj').write_text(BOX.replace(' 20 -0.5', ' 17.5 -0.5').replace('0.5 20 0.5', '0.5 18 0.5'))
-        for dlat, want in ((-10 / 111200, (0, 0)), (10 / 111200, (0, 1))):
+        for dlat, want in ((-10 / 111412, (1, 0)), (10 / 111412, (0, 1))):
             (o / 'm_lights.obj').write_text(LIGHTS.format(y=17.0).replace('pm 0 17.0 0', 'pm 10 17.0 0'))
             (d / 'msfs2xp_placements.csv').write_text('model,lat,lon,heading,final_parts\nm,46,6,90,m_mesh@+0.00 m_lights@+0.00\n'
                                                       f'c,{46 + dlat:.8f},6,0,c_mesh@+0.00\n')
             self.assertEqual(R._seat_lights_in_fixtures(d, o), want)
+            if want[0]:
+                w = next(l for l in (o / 'm_lights.obj').read_text().split('\n') if 'bb_pm' in l).split()
+                self.assertAlmostEqual(float(w[2]), 10, delta=.6); self.assertAlmostEqual(float(w[4]), 0, delta=.6)
+                self.assertGreater(float(w[3]), 17.3)
+
+    def test_second_copy_of_a_masts_lamp_goes_with_its_spill(self):
+        # a mast with its own lamp, and a terminal 30 m away that repeats that light 1.5 m off it
+        d = self._pack(19.9); o = d / 'objects'
+        (o / 't_mesh.obj').write_text(BOX); (o / 't_lights.obj').write_text(LIGHTS.format(y=19.0).replace('pm 0 19.0 0', 'pm 31.5 19.0 0'))
+        (d / 'msfs2xp_placements.csv').write_text('model,lat,lon,heading,final_parts\nm,46,6,0,m_mesh@+0.00 m_lights@+0.00\n'
+                                                  f't,46,{6 - 30 / (111320 * 0.69466):.8f},0,t_mesh@+0.00 t_lights@+0.00\n')
+        self.assertEqual(R._seat_lights_in_fixtures(d, o), (0, 1))
+        self.assertNotIn('spot_params', (o / 't_lights.obj').read_text())
+        self.assertEqual((o / 'm_lights.obj').read_text().count('spot_params'), 2)
+
+    def test_lights_placed_by_themselves_beside_a_mast_go(self):
+        d = self._pack(19.9); o = d / 'objects'
+        (o / 'r_lights_Lrest.obj').write_text(LIGHTS.format(y=19.0).replace('pm 0 19.0 0', 'pm 1.5 19.0 0'))
+        (d / 'msfs2xp_placements.csv').write_text('model,lat,lon,heading,final_parts\nm,46,6,0,m_mesh@+0.00 m_lights@+0.00\n'
+                                                  'r,46,6,0,r_lights_Lrest@+0.00\n')
+        self.assertEqual(R._seat_lights_in_fixtures(d, o), (0, 1))
+        self.assertNotIn('spot_params', (o / 'r_lights_Lrest.obj').read_text())
+
+    def test_every_split_lights_piece_is_seen(self):        # a big model's lights are split into _L0, _L1, ... and _Lrest
+        for tail in ('_L0', '_L12', '_Lrest'):
+            d = self._pack(17.0); o = d / 'objects'; (o / 'm_lights.obj').rename(o / f'm_lights{tail}.obj')
+            (d / 'msfs2xp_placements.csv').write_text(f'model,final_parts\nm,m_mesh@+0.00 m_lights{tail}@+0.00\n')
+            self.assertEqual(R._seat_lights_in_fixtures(d, o), (0, 1), tail)
 
 
 if __name__ == '__main__':
