@@ -96,6 +96,8 @@ class MeshIR:
     is_glass: bool = False
     # ATTR_shiny_rat for a surface with no normal map to carry its gloss: 1 - the material's roughness; None = 0.5
     shiny: float | None = None
+    # ASOBO_material_shadow_options noCastShadow: ATTR_no_shadow
+    no_shadow: bool = False
     # Draw distance (ATTR_LOD 0 <lod_far>) for small props; None = always drawn.
     lod_far: float | None = None
     footprint_area_m2: float | None = None
@@ -120,8 +122,12 @@ def sidecar_path_for(obj_path: Path) -> Path:
     return obj_path.with_suffix(".meshir.pkl")
 
 
-def shiny_rat(shiny) -> str:
-    return "0.5" if shiny is None else f"{shiny:.2f}"
+def shiny_rat(shiny, normal_metalness=False) -> str:
+    """X-Plane multiplies the normal map's gloss (its alpha) by ATTR_shiny_rat, so a map that carries the material's own
+    gloss needs 1.0; at 0.5 every such surface was half as smooth as authored."""
+    if shiny is None:
+        return "1.00" if normal_metalness else "0.5"
+    return f"{shiny:.2f}"
 
 
 def write_obj8(ir: MeshIR, obj_path: Path) -> None:
@@ -164,14 +170,16 @@ def write_obj8(ir: MeshIR, obj_path: Path) -> None:
             lines.append("ATTR_no_cull\n")
         if ir.alpha_mode == "BLEND":
             lines.append("ATTR_blend\n")
-            lines.append(f"ATTR_shiny_rat {'1.0' if ir.is_glass else shiny_rat(ir.shiny)}\n")
+            lines.append(f"ATTR_shiny_rat {'1.0' if ir.is_glass else shiny_rat(ir.shiny, ir.normal_metalness and not ir.draped)}\n")
         elif ir.alpha_mode == "MASK":
             lines.append(f"ATTR_no_blend {ir.alpha_cutoff:.3f}\n")
-            lines.append(f"ATTR_shiny_rat {shiny_rat(ir.shiny)}\n")
+            lines.append(f"ATTR_shiny_rat {shiny_rat(ir.shiny, ir.normal_metalness and not ir.draped)}\n")
         else:
             lines.append("ATTR_no_blend 0.5\n")
-            lines.append(f"ATTR_shiny_rat {shiny_rat(ir.shiny)}\n")
+            lines.append(f"ATTR_shiny_rat {shiny_rat(ir.shiny, ir.normal_metalness and not ir.draped)}\n")
 
+        if ir.no_shadow and not ir.draped:
+            lines.append("ATTR_no_shadow\n")
         if ir.draped:
             lines.append("ATTR_draped\n")
             if ir.draped_layer_offset is not None:

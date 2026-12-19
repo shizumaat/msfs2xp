@@ -3333,6 +3333,15 @@ def _run_pipeline(opts, hooks):
             for _k, _polys in baked_polygons.items():          # under every merged layer: first in the stream
                 tile_polygons[_k] = _polys + tile_polygons.get(_k, [])
                 dsf_tiles.setdefault(_k, [])
+            # fork: stains and covers the package lays one by one (placed_decals.py), over the paint: last in the stream
+            try:
+                import ground_materials
+                import placed_decals
+                _dm = ground_materials.load_libraries([pkg] + ([Path(msfs_install_root)] if msfs_install_root else []))
+                for _k, _polys in placed_decals.polygons(pkg, _dm, tex_dir, polygons_dir, hooks.log).items():
+                    tile_polygons[_k] = tile_polygons.get(_k, []) + _polys
+            except Exception as e:
+                hooks.log(f"Placed ground decals skipped ({e}).", "warning")
             if tile_polygons:
                 total_polys = sum(len(p) for p in tile_polygons.values())
                 hooks.log(f"Converted {total_polys} draped triangle(s) across {len(tile_polygons)} "

@@ -138,6 +138,7 @@ class MatBuilder:
         self.double_sided = False
         self.is_glass = False
         self.normal_metalness = False
+        self.no_shadow = False                # fork: ASOBO_material_shadow_options noCastShadow
         self.shiny = None                     # fork: gloss without a normal map (mesh_ir.MeshIR.shiny)
         self.is_decal = False
         self.is_dropped_elevated_decal = False  # decal-named/tagged but elevation-disqualified -- see convert()
@@ -1189,19 +1190,22 @@ _REAL_TRANSPARENCY_ALPHA_THRESHOLD = 250
 # doesn't draw -- its albedo alpha is often ~0.01 -- so drawn at its own
 # alpha (or the old 24/255 floor multiplied onto it) it all but vanished.
 # At 100 glass is drawn opaque, which also sidesteps blending entirely.
-DEFAULT_GLASS_OPACITY = 50
+DEFAULT_GLASS_OPACITY = 30
 
 
 def glass_alpha_255(opacity_pct):
     return int(round(max(1, min(100, opacity_pct)) * 255 / 100))
 
 
-def apply_glass_alpha(png_path, alpha_255):
+PARALLAX_TAG = "_parallax"      # in a glass texture's name: a fake room on a flat pane, nothing is modelled behind (xp_rules)
+
+
+def apply_glass_alpha(png_path, alpha_255, tag=""):
     """Copy of a glass texture where every texel is at least `alpha_255`
     opaque: panes the author left near-invisible read as glass at the
     chosen opacity, while opaque texels (frames, mullions painted into the
     same texture) stay opaque. The colour is untouched."""
-    new_name = f"{png_path.stem}_glass{alpha_255}.png"
+    new_name = f"{png_path.stem}{tag}_glass{alpha_255}.png"
     new_path = png_path.with_name(new_name)
     with _TEXTURE_LOCK:
         if new_path.exists() and new_path.stat().st_size > 100 and _is_valid_image(new_path):
@@ -1439,6 +1443,32 @@ def _mean_green(path):
             return im.convert("RGB").resize((1, 1), Image.BOX).getpixel((0, 0))[1] / 255.0
     except Exception:
         return 1.0
+
+
+FLAT_NORMAL_MAX = 1024          # px: gloss/metal maps without a normal map are kept at most this large
+COMP_VARIES, COMP_METAL = 0.06, 0.08
+
+
+def flat_normal_for(textures_dir, comp_name, metallic, rough):
+    """Name of a flat normal map to carry comp_name's gloss and metal, or None when the map is even and not metal."""
+    try:
+        with Image.open(Path(textures_dir) / comp_name) as im:
+            w, h = im.size
+            a = np.asarray(im.convert("RGB").resize((min(w, 128), min(h, 128)), Image.BOX)).astype(np.float32) / 255.0
+        if a[..., 1].std() * rough < COMP_VARIES and (a[..., 2] * metallic).mean() < COMP_METAL:
+            return None
+        k = max(1.0, max(w, h) / FLAT_NORMAL_MAX)
+        size = (max(1, int(w / k)), max(1, int(h / k)))
+        name = f"xpflat_{size[0]}x{size[1]}.png"
+        path = Path(textures_dir) / name
+        with _TEXTURE_LOCK:
+            if not path.exists():
+                tmp = path.with_name(f"{name}.tmp_{_unique_suffix()}")
+                Image.new("RGB", size, (128, 128, 255)).save(tmp, "PNG", compress_level=PNG_LEVEL)
+                _atomic_replace(tmp, path)
+        return name
+    except Exception:
+        return None
 
 
 def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor, roughness_factor,
@@ -2860,6 +2890,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                         except (TypeError, ValueError, AttributeError):
                             builder.draw_order = 0
                         builder.alpha_cutoff = mat.get("alphaCutoff", 0.5)
+                        builder.no_shadow = bool(((mat.get("extensions") or {}).get("ASOBO_material_shadow_options") or {}).get("noCastShadow"))
                         builder.double_sided = bool(mat.get("doubleSided", False))
 
                         # Name-based signal only here -- the real verdict
@@ -3108,9 +3139,12 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                 builder.alpha_mode = "OPAQUE"
                                 _blended_glass = False
                             else:
+                                # the author's own opacity, at least glass_opacity (owner 2026-12-19: "if they have
+                                # details for their glass, like tint, or transparency that should inform our conversion")
+                                _glass_factor_alpha = builder.base_color_factor[3]
                                 builder.base_color_factor = (
                                     builder.base_color_factor[0], builder.base_color_factor[1],
-                                    builder.base_color_factor[2], glass_alpha_255(glass_opacity))
+                                    builder.base_color_factor[2], max(_glass_factor_alpha, glass_alpha_255(glass_opacity)))
 
                         # MSFS glass/alpha-blended surfaces are often
                         # authored single-sided (doubleSided: false) and
@@ -3159,8 +3193,11 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                         textures_dir / builder.texture_name, builder.base_color_factor[:3])
 
                                 if _blended_glass:
+                                    if _glass_factor_alpha < 250:
+                                        builder.texture_name = apply_alpha_factor(textures_dir / builder.texture_name, _glass_factor_alpha)
                                     builder.texture_name = apply_glass_alpha(
-                                        textures_dir / builder.texture_name, glass_alpha_255(glass_opacity))
+                                        textures_dir / builder.texture_name, glass_alpha_255(glass_opacity),
+                                        tag=PARALLAX_TAG if has_parallax_window else "")
                                 elif builder.alpha_mode == "BLEND" and builder.base_color_factor[3] < 255:
                                     builder.texture_name = apply_alpha_factor(textures_dir / builder.texture_name, builder.base_color_factor[3])
 
@@ -3217,7 +3254,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                             # No normal map to carry the gloss: the material's own roughness (glTF default 1, fully
                             # rough). At a flat 0.5 KPDX's concrete garage decks mirrored the sun.
                             _pbr = mat.get("pbrMetallicRoughness", {}) or {}
-                            _rough = float(_pbr.get("roughnessFactor", 1.0))
+                            # glass that states no roughness is smooth, not glTF's fully rough default
+                            _rough = float(_pbr.get("roughnessFactor", 0.05 if builder.is_glass and not _pbr.get("metallicRoughnessTexture") else 1.0))
                             _mr_tex = _pbr.get("metallicRoughnessTexture")
                             if _mr_tex and "index" in _mr_tex:
                                 _mr_idx, _ = texture_image_index(gltf, _mr_tex["index"])
@@ -3225,8 +3263,18 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                     gltf, buffers, _mr_idx, glb_path, textures_dir, external_textures_dir, image_cache,
                                     (255, 255, 0, 255), allow_dds_passthrough=False) if _mr_idx is not None else None
                                 if _comp:
+                                    # A map that varies, or is partly metal, goes on a flat normal map: X-Plane reads
+                                    # gloss and metal per texel only there. An even one is a single number.
+                                    _flat = flat_normal_for(textures_dir, _comp, float(_pbr.get("metallicFactor", 1.0)), _rough)
+                                    if _flat:
+                                        builder.normal_texture_name = make_normal_metalness(
+                                            textures_dir, _flat, _comp, float(_pbr.get("metallicFactor", 1.0)), _rough)
+                                        builder.normal_metalness = builder.normal_texture_name != _flat
+                                        if not builder.normal_metalness:
+                                            builder.normal_texture_name = None
                                     _rough *= _mean_green(textures_dir / _comp)
-                            builder.shiny = max(0.0, min(1.0, 1.0 - _rough))
+                            if not builder.normal_texture_name:
+                                builder.shiny = max(0.0, min(1.0, 1.0 - _rough))
 
                         if not builder.texture_name:
                             guess_stem = clean_texture_stem(raw_mat_name)
@@ -4090,6 +4138,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
 
         if builder.alpha_mode == "OPAQUE" and builder.texture_name and not builder_is_draped:
             builder.texture_name = make_opaque_copy(textures_dir, builder.texture_name)
+        if builder_is_draped and (builder.normal_texture_name or "").startswith("xpflat_"):
+            builder.normal_texture_name, builder.normal_metalness = None, False     # ground keeps X-Plane's even gloss
 
         with obj_path.open("w", encoding="utf-8") as f:
             f.write("I\n800\nOBJ\n\n")
@@ -4151,7 +4201,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
             # is_glass by itself. is_glass now only bumps shininess higher
             # for the BLEND case, matching real glass's extra reflectivity,
             # without affecting whether blending happens at all.
-            _shiny = mesh_ir_module.shiny_rat(None if builder_is_draped else builder.shiny)
+            _shiny = (mesh_ir_module.shiny_rat(None) if builder_is_draped
+                      else mesh_ir_module.shiny_rat(builder.shiny, getattr(builder, "normal_metalness", False)))
             if builder.alpha_mode == "BLEND":
                 f.write("ATTR_blend\n")
                 f.write(f"ATTR_shiny_rat {'1.0' if getattr(builder, 'is_glass', False) else _shiny}\n")
@@ -4164,6 +4215,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
 
             if getattr(builder, "poly_os", 0) and not builder_is_draped:
                 f.write(f"ATTR_poly_os {builder.poly_os}\n")   # fork: deck paint over the deck it lies on
+            if builder.no_shadow and not builder_is_draped:
+                f.write("ATTR_no_shadow\n")
             if builder_is_draped:
                 # ATTR_draped is a geometry-stream state command (it has to
                 # sit right before the TRIS it applies to, not up in the
@@ -4323,6 +4376,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 texture_normal=(f"../textures/{builder.normal_texture_name}" if builder.normal_texture_name else None),
                 is_glass=bool(getattr(builder, "is_glass", False)),
                 shiny=None if builder_is_draped else builder.shiny,
+                no_shadow=builder.no_shadow,
                 normal_metalness=bool(getattr(builder, "normal_metalness", False)),
                 lod_far=(model_draw_distance if model_draw_distance and not builder_is_draped else None),
             )

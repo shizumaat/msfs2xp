@@ -2,6 +2,9 @@
 XPAirportBuilder night and glass rules, applied to a finished pack (shizumaat fork).
 
 The owner's standing rules for every airport (XP3DModelBuilder, kit/night_glass.py, kit/pbr.py):
+  * Glass the package authors as solid (OPAQUE, or a blended pane with no see-through texel) stays as authored: there is
+    often nothing behind it (Flightbeam NZWN cargo, tower; owner 2026-12-19). See-through glass takes the author's tint and
+    opacity (glass_look); the preset below is for glass that gives neither.
   * Day glass is the kit default preset 'K' (owner, KRDM 2026-12-15; as KMCO draws its glass): 70 % opaque, metal 1.0,
     gloss .98, (81, 89, 97), in the blended layer; HIDDEN when the sun is below -2 deg, so at night the glass is
     see-through and lit interiors show through it.
@@ -227,12 +230,13 @@ def _shell_panes(V, tris, kind='hotel'):
     return always, early, late
 
 
-def _inner_panes(lines, centre=None, cover=None, furnished=None, kind='hotel'):
+def _inner_panes(lines, centre=None, cover=None, furnished=None, kind='hotel', shell=False):
     """Glass object lines (after _glass_obj): every pane gets one copy facing into the building (toward centre, the model's plan
     centre (x, z); skylights face down), drawn culled at night only. cover(V, tri, (nx, nz)): True if the pane's normal side is
     the building's inside, False if the other side is, None if it can't tell (then the plan centre decides). MSFS glass is often modelled twice, back to back: such twins
     get a single inner pane. furnished(c, inward (nx, nz), y): False where nothing is modelled behind the pane; such panes are
-    kept at night as lit or dark rooms (_shell_panes) and get no inner pane. Returns (lines, panes)."""
+    kept at night as lit or dark rooms (_shell_panes) and get no inner pane. shell: no wall pane has a room behind it (MSFS's
+    parallax windows paint one on the pane). Returns (lines, panes)."""
     V, I, head, body = [], [], [], []
     for l in lines:
         w = l.split()
@@ -290,6 +294,9 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None, kind='hotel'):
             nx, ny, nz = (sum(V[i][3 + j] for i in t) / 3 for j in range(3))
             inward = inward_of(t)
             c = [sum(V[i][j] for i in t) / 3 for j in range(3)]
+            if shell and abs(ny) <= 0.5:
+                solid_t.append(t)
+                continue
             if (int(np.floor(c[0] / SHELL_CELL_M)), int(np.floor(c[2] / SHELL_CELL_M))) in shell_cells and abs(ny) <= 0.5 and \
                     furnished(c, (nx, nz) if inward else (-nx, -nz), c[1]) is False:
                 solid_t.append(t)
@@ -321,14 +328,68 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None, kind='hotel'):
     return res, n
 
 
-def _glass_obj(lines):
+TINT_LUM, ALPHA_MIN = (64, 130), 77       # a tint's brightest channel is kept in this range: darker mirrors nothing, lighter is milk
+PARALLAX_TAG = '_parallax_glass'
+_looks = {}
+
+
+def glass_look(tex, uv):
+    """(r, g, b, a) of the pane texels of a see-through glass texture, sampled at uv (n, 2) (v up); None when all are solid.
+    A colourless bright pane (clear glass) gets the kit's colour with the author's opacity."""
+    try:
+        if tex not in _looks:
+            with Image.open(tex) as im: _looks[tex] = np.asarray(im.convert('RGBA'))
+        a = _looks[tex]
+    except Exception:
+        return DAY_RGBA
+    h, w = a.shape[:2]
+    px = a[(np.floor((1 - uv[:, 1] % 1) * h).astype(int)) % h, (np.floor(uv[:, 0] % 1 * w).astype(int)) % w].astype(float)
+    pane = px[px[:, 3] < 250]
+    if len(pane) < max(1, 0.05 * len(px)): return None
+    c = np.median(pane, 0); top = c[:3].max()
+    if top < 1 or (c[:3].min() > 160 and top - c[:3].min() < 12): rgb = np.array(DAY_RGBA[:3], float)
+    else: rgb = c[:3] * min(max(top, TINT_LUM[0]), TINT_LUM[1]) / top
+    q = lambda v: int(min(255, round(v / 8) * 8))                        # few distinct looks, so few textures
+    return (q(rgb[0]), q(rgb[1]), q(rgb[2]), int(min(242, max(ALPHA_MIN, q(c[3])))))
+
+
+def _pane_uv(L):
+    """texture coordinates at the centre and near the corners of every triangle"""
+    V = np.array([[float(x) for x in l.split()[7:9]] for l in L if l.startswith('VT ')])
+    I = np.array(_tris(L)[2], int)
+    I = I[:len(I) // 3 * 3].reshape(-1, 3)
+    if not len(V) or not len(I) or I.max() >= len(V): return np.zeros((0, 2))
+    T = V[I]
+    W = np.array([[1, 1, 1], [.7, .15, .15], [.15, .7, .15], [.15, .15, .7]], float); W /= W.sum(1, keepdims=True)
+    return np.einsum('kc,tcd->tkd', W, T).reshape(-1, 2)
+
+
+def _look_of(p, L):
+    """the author's look for glass object lines L: an RGBA, or None when the glass is solid"""
+    if not any(l.strip() == 'ATTR_blend' for l in L): return None
+    tex = next((l.split(None, 1)[1].strip() for l in L if l.startswith('TEXTURE ') and len(l.split()) > 1), '')
+    uv = _pane_uv(L)
+    if not tex or not len(uv): return DAY_RGBA
+    return glass_look(p.parent / tex, uv)
+
+
+def _look_texture(tex_dir, look):
+    """the glass texture with the day pane in this look"""
+    if look == DAY_RGBA: return GLASS_TEX
+    name = GLASS_TEX.replace('.png', '_%02x%02x%02x%02x.png' % look)
+    if not (tex_dir / name).exists():
+        im = Image.open(tex_dir / GLASS_TEX).convert('RGBA'); im.paste(look, (0, 0, 32, GLASS_H)); im.save(tex_dir / name)
+    return name
+
+
+def _glass_obj(lines, tex=GLASS_TEX):
     out, n = [], 0
     for l in lines:
         w = l.split()
         if not w:
             out.append(l); continue
         if w[0] == 'TEXTURE':
-            out += [f'TEXTURE ../textures/{GLASS_TEX}', f'TEXTURE_LIT ../textures/{GLASS_LIT}',
+            out += [f'TEXTURE ../textures/{tex}', f'TEXTURE_LIT ../textures/{GLASS_LIT}',
                     f'TEXTURE_NORMAL ../textures/{GLASS_NML}', 'NORMAL_METALNESS', 'GLOBAL_specular 1.0',
                     f'GLOBAL_luminance {GLASS_LUMINANCE}']; continue
         if w[0] in ('TEXTURE_LIT', 'TEXTURE_NORMAL', 'NORMAL_METALNESS', 'ATTR_shiny_rat', 'GLOBAL_specular', 'BLEND_GLASS',
@@ -336,11 +397,6 @@ def _glass_obj(lines):
             continue
         if w[0] == 'ATTR_layer_group':
             out.append('ATTR_layer_group blended'); continue
-        if w[0] == 'ATTR_no_blend':                  # fork: opaque glass materials (SDG's M_Glass) become kit glass too
-            out.append('ATTR_blend')
-            if not any(x.startswith('ATTR_layer_group') for x in lines):
-                out.append('ATTR_layer_group blended')
-            continue
         if w[0] == 'TRIS':
             out += ['ANIM_begin', f'ANIM_hide -90 {DUSK} {DREF}', l, 'ANIM_end']; n += 1; continue
         out.append(l)
@@ -658,7 +714,8 @@ def _hard_decks(path):
 
 def _is_glass(p, L):
     tex = next((l.split(None, 1)[1] for l in L if l.startswith('TEXTURE ') and len(l.split()) > 1), '')
-    return (any(l.strip() == 'ATTR_blend' for l in L) and GLASS_RE.search(tex)) or GLASS_NAME_RE.search(p.name)
+    if not any(l.strip() == 'ATTR_blend' for l in L): return False          # authored solid: stays as it is
+    return bool(GLASS_RE.search(tex) or GLASS_NAME_RE.search(p.name))
 
 
 def _tris(L):
@@ -2022,14 +2079,19 @@ def _merge_floods(obj_dir):
 
 def apply(pack, log=lambda m, lvl='info': print(m)):
     pack = Path(pack); obj_dir, tex_dir = pack / 'objects', pack / 'textures'
-    _write_glass_textures(tex_dir); _covers.clear(); _furnished.clear(); _centres.clear()
-    glass = inner = 0; lit_used = {}
+    _write_glass_textures(tex_dir); _covers.clear(); _furnished.clear(); _centres.clear(); _looks.clear()
+    glass = inner = solid = 0; lit_used = {}; looks = {}
     # panes two glass objects of one model both draw: kept once (before the day/night glass rewrite below)
     fresh = {}
     for p in sorted(obj_dir.glob('*.obj')):
         L = p.read_text(errors='replace').splitlines()
+        solid += bool(GLASS_NAME_RE.search(p.name)) and not any(l.strip() == 'ATTR_blend' for l in L)
         if not any(l.startswith(MARK) for l in L[:6]) and _is_glass(p, L):
-            fresh[p] = L
+            parallax = any(l.startswith('TEXTURE ') and PARALLAX_TAG in l for l in L)
+            look = DAY_RGBA if parallax else _look_of(p, L)
+            if look is None: solid += 1; continue
+            fresh[p] = L; looks[p] = (look, parallax)
+    _looks.clear()
     overlaps = _drop_glass_overlaps(fresh, log)
     separated = _separate_from_opaque(fresh, obj_dir)
     for p, L in fresh.items():
@@ -2043,10 +2105,11 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
                 lit_used.setdefault(l.split(None, 1)[1].split('/')[-1], []).append((p, 0))
         if any(l.startswith(MARK) for l in L[:6]):
             continue
-        if _is_glass(p, L):
-            L, n = _glass_obj(L)
+        if p in looks:
+            look, parallax = looks[p]
+            L, n = _glass_obj(L, _look_texture(tex_dir, look))
             L, k = _inner_panes(L, _model_centre(p), _model_cover(p, glass_files), _model_furnished(p, glass_files),
-                                 _building_kind(p.name))
+                                 _building_kind(p.name), shell=parallax)
             glass += 1; inner += k
         L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules')
         p.write_text('\n'.join(L) + '\n')
@@ -2079,7 +2142,8 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
     seated, unhoused = _seat_lights_in_fixtures(Path(pack), obj_dir)
     lenses, lens_glows, strays = _light_lenses(Path(pack), obj_dir)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
-    log(f'XP rules: {glass} glass object(s) -> kit day glass, hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
+    log(f'XP rules: {glass} see-through glass object(s) -> kit day glass in {len({k for k, _ in looks.values()})} tint(s) of the package, '
+        f'{solid} solid one(s) left as authored; hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
         f'they lay on (z-fighting); '
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '

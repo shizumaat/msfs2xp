@@ -28,7 +28,7 @@ def clear_cache():
     _POL_CACHE.clear()
 
 
-def write_pol_for_texture(polygons_dir: Path, texture_name: str, layer_group: str = "markings") -> str:
+def write_pol_for_texture(polygons_dir: Path, texture_name: str, layer_group: str = "markings", layer_offset: int = 0) -> str:
     """Writes (once) a minimal .pol file referencing texture_name, under
     polygons_dir (a sibling of the run's objects/ and textures/ folders).
     Returns the .pol's own path relative to the output package root (e.g.
@@ -43,12 +43,12 @@ def write_pol_for_texture(polygons_dir: Path, texture_name: str, layer_group: st
     polygons_dir = Path(polygons_dir)
     # the pack folder is part of the key: one long-lived process (the XPAirportBuilder engine) builds pack after pack, and a key
     # without it skipped writing the .pol into every later pack that used the same texture name (its DSF then named a missing file)
-    key = (str(polygons_dir.resolve()), texture_name, layer_group)
+    key = (str(polygons_dir.resolve()), texture_name, layer_group, layer_offset)
     cached = _POL_CACHE.get(key)
     if cached is not None:
         return cached
 
-    pol_name = f"{Path(texture_name).stem}.pol"
+    pol_name = f"{Path(texture_name).stem}{f'_{layer_offset:+d}' if layer_offset else ''}.pol"
     pol_path = polygons_dir / pol_name
     if not pol_path.exists():
         polygons_dir.mkdir(parents=True, exist_ok=True)
@@ -58,7 +58,7 @@ def write_pol_for_texture(polygons_dir: Path, texture_name: str, layer_group: st
             "DRAPED_POLYGON",
             "",
             f"TEXTURE ../textures/{texture_name}",
-            f"LAYER_GROUP {layer_group} 0",
+            f"LAYER_GROUP {layer_group} {layer_offset}",
             # SCALE is spec-ignored whenever a polygon instance's own param
             # is 65535 (this module's whole reason for existing), but real
             # .pol files still declare it -- 1 1 is an inert placeholder,
