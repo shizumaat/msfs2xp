@@ -348,7 +348,8 @@ def glass_look(tex, uv):
     if len(pane) < max(1, 0.05 * len(px)): return None
     c = np.median(pane, 0); top = c[:3].max()
     if top < 1 or (c[:3].min() > 160 and top - c[:3].min() < 12): rgb = np.array(DAY_RGBA[:3], float)
-    else: rgb = c[:3] * min(max(top, TINT_LUM[0]), TINT_LUM[1]) / top
+    elif top < TINT_LUM[0]: rgb = c[:3] + TINT_LUM[0] - top              # lifted, not scaled: scaling a near-black blows up its hue
+    else: rgb = c[:3] * min(top, TINT_LUM[1]) / top
     q = lambda v: int(min(255, round(v / 8) * 8))                        # few distinct looks, so few textures
     return (q(rgb[0]), q(rgb[1]), q(rgb[2]), int(min(242, max(ALPHA_MIN, q(c[3])))))
 
@@ -2116,19 +2117,23 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
     decks = sum(_hard_decks(p) for p in sorted(obj_dir.glob('*.obj')) if BRIDGE_RE.search(p.name))
     giants = _drop_giant_sheets_all(sorted(obj_dir.glob('*.obj')))
     kept = dimmed = dropped = 0
+    def soften(f):                              # a dimmed copy: re-running never dims twice
+        soft = f.with_name(f.stem + SOFT_SUFFIX)
+        if not soft.exists() or soft.stat().st_mtime < f.stat().st_mtime:
+            a = np.asarray(Image.open(f).convert('RGBA')).astype(np.float32)
+            a[..., :3] *= SOFT
+            Image.fromarray(a.round().astype(np.uint8), 'RGBA').save(soft)
+        return soft.name
     for name, refs in lit_used.items():
         if LAMP_RE.search(name) or name.endswith(SOFT_SUFFIX) or name.startswith('xpab_') or name.endswith(GLOW_SUFFIX):
             kept += not name.endswith(SOFT_SUFFIX); continue
         f = tex_dir / name
         if f.suffix.lower() == '.png' and f.exists() and _sparse(f):
+            panes = [x for x in refs if x[0] not in glass_files and GLASS_NAME_RE.search(x[0].name)]
+            if panes: _relit(panes, name, soften(f)); dimmed += 1        # a few lit windows on solid glass are no lamps
             kept += 1; continue                  # lamp lenses and signs on a dark map (FSS *_LM): the fixtures glow themselves
         if f.suffix.lower() == '.png' and f.exists():
-            soft = f.with_name(f.stem + SOFT_SUFFIX)        # a dimmed copy: re-running never dims twice
-            if not soft.exists() or soft.stat().st_mtime < f.stat().st_mtime:
-                a = np.asarray(Image.open(f).convert('RGBA')).astype(np.float32)
-                a[..., :3] *= SOFT
-                Image.fromarray(a.round().astype(np.uint8), 'RGBA').save(soft)
-            _relit(refs, name, soft.name); dimmed += 1
+            _relit(refs, name, soften(f)); dimmed += 1
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
             _relit(refs, name, None); dropped += 1
     own_lights = _light_lines(obj_dir)
