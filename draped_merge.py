@@ -337,6 +337,19 @@ def _median_height(members):
     return float(np.median(h)) if h else None
 
 
+_PAVEMENT_DETAIL_RE = re.compile(r"(?:^|_)(?:grd|gnd)(?=_|\d|$)|asphalt|concrete", re.I)
+_PAINT_NAME_RE = re.compile(r"mark|line|paint|stripe|sign|logo|letter|number|text", re.I)
+
+
+def _is_pavement_detail(texture, name=""):
+    """A pavement overlay that only its material or texture name tells from paint (ESSA: 'ESSA_V2_GRD_Concrete2', a half-opaque
+    concrete film over 3.2 km2, 'GRD_6_edges'). It falls to the markings band, so there it goes under every marking: the red
+    stand lines, pinned to the bottom as a coloured bed, were drawn under it and came out faint (owner 2026-12-18)."""
+    t, n = Path(texture or "").stem, str(name or "")
+    return bool((_PAVEMENT_DETAIL_RE.search(t) or _PAVEMENT_DETAIL_RE.search(n)) and not _PAINT_NAME_RE.search(t)
+                and not _is_marking_model([n]))
+
+
 def _rank_markings(fam_area, fam_height):
     """Marking families, bottom first. Coplanar paint that the package stacks by millimetres keeps that stacking
     (LSGG: stand numbers authored 1 mm over their yellow boxes; by area alone the numbers went under the boxes and
@@ -1571,8 +1584,18 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                    or _marking_colour_role(texture_by_stem.get(k, "")) == _MARKING_ROLE_BED]
             glyph = [k for k in band_stems if k not in bed and _is_glyph(k)]
             rest = [k for k in band_stems if k not in bed and k not in glyph]
+            name_of = lambda k: "" if k not in single_ir else single_ir[k].name
+            under = {}                                    # pavement detail in this band: below the beds and all paint
+            for k in rest:
+                if _is_pavement_detail(texture_by_stem.get(k, ""), name_of(k)):
+                    under.setdefault(family_by_stem.get(k, k), []).append(k)
+            rest = [k for k in rest if not any(k in ms for ms in under.values())]
+            for i, fam in enumerate(sorted(under, key=lambda f: -sum(areas_by_stem[k] for k in under[f]))):
+                for k in under[fam]:
+                    offsets_by_stem[k] = min(-5 + i, -2)
+            base = min(-5 + len(under), -1)               # -5 when the band holds paint only, as before
             for k in bed:
-                offsets_by_stem[k] = -5
+                offsets_by_stem[k] = base
             for k in glyph:
                 offsets_by_stem[k] = 5
             rest_fam_area = {}
@@ -1588,7 +1611,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                 if hs:
                     rest_fam_height[fam] = float(np.median(hs))
             for i, fam in enumerate(_rank_markings(rest_fam_area, rest_fam_height)):
-                off = max(-4, min(4, -4 + i))
+                off = min(4, base + 1 + i)
                 for k in rest_fam_members[fam]:
                     offsets_by_stem[k] = off
             if len(rest_fam_area) > 9 and not use_polygons:

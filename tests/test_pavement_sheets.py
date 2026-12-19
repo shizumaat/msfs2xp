@@ -74,6 +74,15 @@ class TestBuriedHelper(unittest.TestCase):
         self.assertFalse(D._buried_helper(ir(authored_alpha_mode='OPAQUE')))
 
 
+class TestPavementDetail(unittest.TestCase):
+    def test_names(self):
+        for tex, name in (('essa_v2_grd_6_edges.png', ''), ('essa_v2_grd_4_2_transp.png', 'x_ESSA_V2_GRD_Concrete2'),
+                          ('cyxy_gp_overlay2.dds', 'CYXY_Asphalt_Overlay_3')): self.assertTrue(D._is_pavement_detail(tex, name), tex)
+        for tex, name in (('jsd_essa_redlines_albd.png', 'jsd_essa_gr_layer_7_redlines'), ('jsd_lsgg_ground_lines.png', ''),
+                          ('cyxy_gp_white_2.dds', 'CYXY_RedMarkings_5'), ('grd_markings.png', ''), ('gridmap.png', '')):
+            self.assertFalse(D._is_pavement_detail(tex, name), tex)
+
+
 class TestSlabJoints(unittest.TestCase):
     def test_only_the_names_of_joint_layers_match(self):
         for n in ('jsd_lsgg_concr_tiles_1_albd.dds', 'ConcreteJoints.dds', 'slab_concrete.png'): self.assertTrue(G.JOINT_RE.search(n))
