@@ -33,6 +33,11 @@ class Rooms(unittest.TestCase):
         top = V[back][:, 1] > 1.75; self.assertLess(U[back][top, 1].max(), U[back][~top, 1].min())          # picture upright
         self.assertEqual(len(I) // 3, 26)
 
+    def test_backing(self):
+        near, far, side = self.T - [0, 0, .05], self.T - [0, 0, 1.0], self.T + [20, 0, -.05]
+        self.assertEqual(R.backing(np.concatenate([near, far, side]), self.T).tolist(), [True] * 2 + [False] * 4)
+        self.assertTrue(R._blank({"name": "x"})); self.assertFalse(R._blank({"emissiveTexture": {"index": 0}}))
+
     def test_depth(self):
         A = np.array([[-5, -5, -3.0]]); E1, E2 = np.array([[20, 0, 0.0]]), np.array([[0, 20, 0.0]])
         self.assertAlmostEqual(R._free(np.zeros(3), np.array([0, 0, -1.0]), A, E1, E2), 3)

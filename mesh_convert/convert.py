@@ -1199,6 +1199,7 @@ def glass_alpha_255(opacity_pct):
 
 
 PARALLAX_TAG = "_parallax"      # in a glass texture's name: a fake room on a flat pane, nothing is modelled behind (xp_rules)
+ROOMED_TAG = "_roomed"          # the same, with a room built behind it (rooms.py): always see-through
 
 
 def apply_glass_alpha(png_path, alpha_255, tag=""):
@@ -3265,7 +3266,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                         builder.texture_name = apply_alpha_factor(textures_dir / builder.texture_name, _glass_factor_alpha)
                                     builder.texture_name = apply_glass_alpha(
                                         textures_dir / builder.texture_name, glass_alpha_255(glass_opacity),
-                                        tag=PARALLAX_TAG if has_parallax_window and not exts[rooms.EXT].get("rooms") else "")
+                                        tag=(ROOMED_TAG if exts[rooms.EXT].get("rooms") else PARALLAX_TAG) if has_parallax_window else "")
                                 elif builder.alpha_mode == "BLEND" and builder.base_color_factor[3] < 255:
                                     builder.texture_name = apply_alpha_factor(textures_dir / builder.texture_name, builder.base_color_factor[3])
 

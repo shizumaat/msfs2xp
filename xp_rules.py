@@ -331,6 +331,7 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None, kind='hotel', s
 
 TINT_LUM, ALPHA_MIN = (64, 130), 77       # a tint's brightest channel is kept in this range: darker mirrors nothing, lighter is milk
 PARALLAX_TAG = '_parallax_glass'
+ROOMED_TAG = '_roomed_glass'                    # a painted window that has a built room: opaque in the package, glass here
 _looks = {}
 
 
@@ -2128,6 +2129,7 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         if not any(l.startswith(MARK) for l in L[:6]) and _is_glass(p, L):
             parallax = any(l.startswith('TEXTURE ') and PARALLAX_TAG in l for l in L)
             look = DAY_RGBA if parallax else _look_of(p, L)
+            if look is None and any(l.startswith('TEXTURE ') and ROOMED_TAG in l for l in L): look = DAY_RGBA
             if look is None: solid += 1; continue
             fresh[p] = L; looks[p] = (look, parallax)
     _looks.clear()

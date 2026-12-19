@@ -10,7 +10,7 @@ from .lod_sheet import _add, _prims
 EXT, NAME = "ASOBO_material_parallax_window", "parallax_interior_rooms"
 BACK = 0.5                         # the far wall's size in these pictures
 STEPS = (0.0, 0.15, 0.4, 1.0)      # rings the side walls are cut at: the picture bends inside a longer piece
-RECESS_M, MAX_DEPTH_M, LEAST_DEPTH_M, LEAST_SIDE_M, SAME_CELL_M, MAX_ROOMS = 0.05, 4.0, 0.2, 0.6, 0.5, 4000
+RECESS_M, MAX_DEPTH_M, LEAST_DEPTH_M, LEAST_SIDE_M, SAME_CELL_M, BACKING_M, MAX_ROOMS = 0.05, 4.0, 0.2, 0.6, 0.5, 0.12, 4000
 
 
 def _half(gltf, buffers, read, i):
@@ -82,6 +82,26 @@ def _free(origin, way, A, E1, E2):
     return float(t[hit].min()) if hit.any() else 1e9
 
 
+def _blank(mat):
+    """a material with no picture of its own"""
+    return not ((mat.get("pbrMetallicRoughness") or {}).get("baseColorTexture") or mat.get("emissiveTexture") or mat.get("extensions", {}).get(EXT))
+
+
+def backing(T, glass):
+    """mask of the triangles that lie flat right behind a pane of glass (n, 3, 3): hidden in MSFS, where such a pane is opaque"""
+    out = np.zeros(len(T), bool); C = T.mean(1); m = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    m /= np.maximum(np.linalg.norm(m, axis=1), 1e-9)[:, None]
+    for g in glass:
+        n = -np.cross(g[1] - g[0], g[2] - g[0]); l = np.linalg.norm(n)
+        if l < 1e-8:
+            continue
+        n /= l; back = (g[0] - C) @ n; near = (back > -0.005) & (back < BACKING_M) & (np.abs(m @ n) > 0.98)
+        if near.any():
+            e, f = g[1] - g[0], g[2] - g[0]; A = np.stack([e, f, n], 1); w = np.linalg.solve(A, (C[near] - g[0]).T).T
+            out[np.where(near)[0][(w[:, 0] > -.01) & (w[:, 1] > -.01) & (w[:, 0] + w[:, 1] < 1.01)]] = True
+    return out
+
+
 def box(points, n, depth, cell, of):
     """(vertices, normals, uvs, triangles) of the room behind the glass at points; cell of an of x of sheet"""
     P = np.asarray(points); up = np.array([0, 1.0, 0]); n = np.array([n[0], 0, n[2]]); n /= np.linalg.norm(n); right = np.cross(-n, up)
@@ -108,7 +128,7 @@ def box(points, n, depth, cell, of):
 
 def add(gltf, buffers, world, read):
     """Build the rooms in place; returns how many. Materials that got them are marked (their glass is then plain glass)."""
-    mats = gltf.get("materials") or []; parts, solid = {}, []
+    mats = gltf.get("materials") or []; parts, solid, blank = {}, [], []
     ext = lambda m: ((mats[m].get("extensions") or {}).get(EXT) if m is not None and m < len(mats) else None)
     if not any(ext(m) for m in range(len(mats))):
         return 0
@@ -120,6 +140,8 @@ def add(gltf, buffers, world, read):
         if not len(I) or I.max() >= len(pos):
             continue
         T = (pos[I] @ W[:3, :3].T + W[:3, 3]).reshape(-1, 3, 3); x = ext(m); solid.append(T)
+        if m is not None and _blank(mats[m]):
+            blank.append((p, T, I[:len(T) * 3]))
         if not x or x.get("corridor") or "index" not in (x.get("behindWindowMapTexture") or {}):
             continue
         size = np.array([abs(x.get("roomSizeXScale", 1.0)) or 1.0, abs(x.get("roomSizeYScale", 1.0)) or 1.0]); best = None
@@ -164,6 +186,15 @@ def add(gltf, buffers, world, read):
             e["componentType"] = 5125 if kind == "SCALAR" else 5126; gltf["accessors"].append(e); acc.append(len(gltf["accessors"]) - 1)
         prims.append(dict(attributes=dict(POSITION=acc[0], NORMAL=acc[1], TEXCOORD_0=acc[2]), indices=acc[3], material=len(mats) - 1, mode=4))
     if prims:
+        glass = np.concatenate([g[0] for group in parts.values() for g in group])
+        for p, T, I in blank:
+            hide = backing(T, glass)
+            if hide.any() and not hide.all():
+                e = _add(gltf, buffers, I.reshape(-1, 3)[~hide].reshape(-1, 1).astype("<u4"), "SCALAR"); gltf["accessors"].append(e)
+                p["indices"] = len(gltf["accessors"]) - 1; (p.get("extras") or {}).pop("ASOBO_primitive", None)
+            elif hide.all():
+                for me in gltf["meshes"]:
+                    me["primitives"] = [q for q in me.get("primitives", []) if q is not p]
         gltf["meshes"].append({"name": NAME, "primitives": prims}); gltf["nodes"].append({"name": NAME, "mesh": len(gltf["meshes"]) - 1})
         world[len(gltf["nodes"]) - 1] = np.eye(4)
         for sc in gltf.get("scenes") or []:
