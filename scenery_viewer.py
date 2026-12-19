@@ -22,6 +22,7 @@ Usage:
     python scenery_viewer.py <path to a Custom Scenery pack> [-o out.html]
 """
 import argparse
+import re
 import struct
 import webbrowser
 from pathlib import Path
@@ -249,11 +250,10 @@ def parse_obj8(path: Path):
     tilted = False
     layer_offset = None
     texture = ""
-    for line in text.splitlines():
-        if line.startswith("VT "):
-            parts = line.split()
-            positions.append((float(parts[1]), float(parts[2]), float(parts[3])))
-        elif line.startswith("LIGHT_SPILL_CUSTOM"):
+    import obj_numbers
+    positions = list(map(tuple, obj_numbers.vt(text)[:, :3].tolist()))
+    for line in re.findall(r"^[ALT].*$", text, re.M):          # not the thousands of vertex and index lines
+        if line.startswith("LIGHT_SPILL_CUSTOM"):
             parts = line.split()
             lights.append((float(parts[1]), float(parts[2]), float(parts[3])))
         elif line.startswith("ATTR_draped"):

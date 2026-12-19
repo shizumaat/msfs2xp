@@ -5,6 +5,9 @@ import collections
 import csv
 import re
 
+import finish_pool
+import obj_numbers
+
 # the per-part line and the header line that says the same for a whole object
 SAME = {'ATTR_no_blend': 'GLOBAL_no_blend', 'ATTR_shiny_rat': 'GLOBAL_specular', 'ATTR_no_shadow': 'GLOBAL_no_shadow'}
 PLAIN = {'ATTR_LOD', 'ATTR_layer_group'}                    # neither is a state of the material
@@ -55,13 +58,10 @@ def fade(lines):
     """the lines with a last distance that fits the part's size, or None where it has a nearer one, lights or moving parts"""
     if any(l.startswith(('LIGHT', 'ANIM_', 'ATTR_draped', 'TEXTURE_LIT', 'TEXTURE_DRAPED')) for l in lines):
         return None
-    lo, hi = [9e9] * 3, [-9e9] * 3
-    for l in lines:
-        if l.startswith('VT '):
-            for k, v in enumerate(map(float, l.split()[1:4])):
-                lo[k] = min(lo[k], v); hi[k] = max(hi[k], v)
-    if lo[0] > hi[0]:
+    V = obj_numbers.vt('\n'.join(l for l in lines if l.startswith('VT ')))[:, :3]
+    if not len(V):
         return None
+    lo, hi = V.min(0).tolist(), V.max(0).tolist()
     far = max(FADE_LEAST_M, round(sum((b - a) ** 2 for a, b in zip(lo, hi)) ** .5 / FADE_SHARE, -1))
     at = [i for i, l in enumerate(lines) if l.startswith('ATTR_LOD ')]
     if at:
@@ -75,19 +75,23 @@ def fade(lines):
     return None if first is None else lines[:first] + [f'ATTR_LOD 0 {far:.0f}'] + lines[first:]
 
 
+def _once(p, n):
+    """One object, placed n times: (faded out when small, material set once, varied in brightness)"""
+    L = p.read_text(errors='replace').splitlines(); near = fade(L); varied = False
+    if near:
+        L = near
+    out = rewrite(L) if n > 1 else None
+    if out and n > 2 and VARIED_RE.search(p.name):
+        out.insert(next(i for i, l in enumerate(out) if l.startswith('POINT_COUNTS')), f'GLOBAL_tint {VARIETY} 0'); varied = True
+    if near or out:
+        p.write_text('\n'.join(out or L) + '\n')
+    return bool(near), bool(out), varied
+
+
 def apply(pack, placed, log=lambda m, lvl='info': print(m)):
     """placed: {object file name: how often the scenery places it}. Returns (files rewritten, their placements)"""
-    files = copies = faded = varied = 0
-    for p in sorted((pack / 'objects').glob('*.obj')):
-        n = placed.get(p.name, 0); L = p.read_text(errors='replace').splitlines()
-        near = fade(L)
-        if near:
-            faded += 1; L = near; p.write_text('\n'.join(L) + '\n')
-        out = rewrite(L) if n > 1 else None
-        if out:
-            if n > 2 and VARIED_RE.search(p.name):
-                out.insert(next(i for i, l in enumerate(out) if l.startswith('POINT_COUNTS')), f'GLOBAL_tint {VARIETY} 0'); varied += 1
-            p.write_text('\n'.join(out) + '\n'); files += 1; copies += n
+    P = sorted((pack / 'objects').glob('*.obj')); done = finish_pool.each(_once, [(p, placed.get(p.name, 0)) for p in P])
+    faded, files, varied = (sum(d[k] for d in done) for k in range(3)); copies = sum(placed.get(p.name, 0) for p, d in zip(P, done) if d[1])
     if files:
         log(f"Repeated objects: {files} model part(s) placed {copies} time(s) now set their material once, so X-Plane can draw "
             f"the copies together; {varied} kind(s) of vehicle and cargo part vary a little in brightness.")

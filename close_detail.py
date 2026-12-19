@@ -4,10 +4,14 @@ A package's wall texture often holds under 50 pixels a metre (85 % of the big su
 by it. X-Plane 12.1 lays a fine grey pattern over an object's texture in the shader (DECAL_PARAMS, as its own hangars and terminals
 do), which keeps the author's colours: mid-grey leaves them as they are. Each object's scale comes from how many metres its
 texture covers, so the grain is the same size everywhere."""
+import functools
 import re
 
 import numpy as np
 from PIL import Image
+
+import finish_pool
+import obj_numbers
 
 NAME, SIDE, TILE_M = 'xpab_close_detail.png', 1024, 2.5
 STRENGTH = 0.7                               # what X-Plane's own hangar walls use
@@ -29,8 +33,7 @@ def grain():
 
 def scale_of(lines, width):
     """detail repeats per repeat of the object's texture, or None where it's sharp, small or too unevenly mapped"""
-    V = np.array([l.split()[1:9] for l in lines if l.startswith('VT ')], dtype=float)
-    I = np.array([int(x) for l in lines if l.startswith('IDX') for x in l.split()[1:]])
+    text = '\n'.join(lines); V = obj_numbers.vt(text); I = obj_numbers.idx(text)
     if len(V) == 0 or len(I) < 3 or np.linalg.norm(np.ptp(V[:, :3], 0)) < LEAST_SIZE_M:
         return None
     T = V[I[:len(I) // 3 * 3].reshape(-1, 3)]; a, b = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
@@ -43,33 +46,39 @@ def scale_of(lines, width):
     return None if width / mid >= SHARP_PX_M or hi / lo > UNEVEN else max(1, mid / TILE_M)
 
 
+@functools.lru_cache(maxsize=None)
+def _width(f):
+    try:
+        with Image.open(f) as im:
+            return im.width
+    except OSError:
+        return None
+
+
+def _detail(p, tex):
+    """1 if this object got the detail"""
+    L = p.read_text(errors='replace').splitlines()
+    # 0.5: an opaque material; a cut-out one (fence, leaves) is written with three decimals
+    if 'ATTR_no_blend 0.5' not in L or any(l.startswith(('ATTR_draped', 'ATTR_blend', 'ATTR_light_level', 'ANIM_begin',
+                                                         'GLOBAL_luminance')) or NAME in l for l in L) \
+            or sum(l.startswith('DECAL') for l in L) > 1:          # X-Plane has room for two
+        return 0
+    t = next((i for i, l in enumerate(L) if l.startswith('TEXTURE ') and len(l.split()) > 1), None)
+    if t is None:
+        return 0
+    width = _width(tex / L[t].split()[1].split('/')[-1]); s = scale_of(L, width) if width else None
+    if s:
+        at = next(i for i, l in enumerate(L) if l.startswith('POINT_COUNTS'))
+        L.insert(at, f"DECAL_PARAMS {s:.2f} 0 0 0 0 0 0 0 0 0 0 0 0 {STRENGTH} ../textures/{NAME}")
+        p.write_text('\n'.join(L) + '\n')
+    return int(bool(s))
+
+
 def apply(pack, log=lambda m, lvl='info': print(m)):
     """number of objects given the detail"""
-    n, width, tex = 0, {}, pack / 'textures'
-    for p in sorted((pack / 'objects').glob('*.obj')):
-        if '_FAR_' in p.name or SKIP_RE.search(p.name):
-            continue
-        L = p.read_text(errors='replace').splitlines()
-        # 0.5: an opaque material; a cut-out one (fence, leaves) is written with three decimals
-        if 'ATTR_no_blend 0.5' not in L or any(l.startswith(('ATTR_draped', 'ATTR_blend', 'ATTR_light_level', 'ANIM_begin',
-                                                             'GLOBAL_luminance')) or NAME in l for l in L) \
-                or sum(l.startswith('DECAL') for l in L) > 1:          # X-Plane has room for two
-            continue
-        t = next((i for i, l in enumerate(L) if l.startswith('TEXTURE ') and len(l.split()) > 1), None)
-        if t is None:
-            continue
-        f = L[t].split()[1].split('/')[-1]
-        if f not in width:
-            try:
-                with Image.open(tex / f) as im:
-                    width[f] = im.width
-            except OSError:
-                width[f] = None
-        s = scale_of(L, width[f]) if width[f] else None
-        if s:
-            at = next(i for i, l in enumerate(L) if l.startswith('POINT_COUNTS'))
-            L.insert(at, f"DECAL_PARAMS {s:.2f} 0 0 0 0 0 0 0 0 0 0 0 0 {STRENGTH} ../textures/{NAME}")
-            p.write_text('\n'.join(L) + '\n'); n += 1
+    tex = pack / 'textures'
+    n = sum(finish_pool.each(_detail, [(p, tex) for p in sorted((pack / 'objects').glob('*.obj'))
+                                       if '_FAR_' not in p.name and not SKIP_RE.search(p.name)]))
     if n:
         grain().save(tex / NAME)
         log(f"Close-up detail: {n} big wall and roof part(s) with a coarse texture given X-Plane's fine grain.")

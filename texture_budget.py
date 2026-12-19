@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+import finish_pool
 from mesh_convert import mesh_ir
 
 _TEXTURE_LINE = re.compile(r"^(TEXTURE|TEXTURE_LIT|TEXTURE_NORMAL|DECAL_PARAMS)\s+(?:[-\d.]+\s+)*\.\./textures/(\S+)\s*$", re.MULTILINE)
@@ -65,6 +66,16 @@ def _obj_radius(obj_path, text):
     return math.dist(lo, hi) / 2.0
 
 
+def _obj_uses(obj_path):
+    """(the radius an object draws its textures on, its texture lines), or None without any"""
+    try:
+        text = obj_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    refs = _TEXTURE_LINE.findall(text)
+    return (math.inf if "\nATTR_draped" in text else _obj_radius(obj_path, text), refs) if refs else None
+
+
 def collect_texture_radii(out_dir):
     """{texture file name: (largest radius it's drawn on, is a normal map)}
     across every .obj and .pol in the pack. Draped/polygon use counts as
@@ -79,15 +90,10 @@ def collect_texture_radii(out_dir):
         else:
             radii[name] = (max(prev[0], radius), prev[1] and normal)
 
-    for obj_path in (out_dir / "objects").glob("*.obj"):
-        try:
-            text = obj_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+    for use in finish_pool.each(_obj_uses, [(p,) for p in (out_dir / "objects").glob("*.obj")]):
+        if use is None:
             continue
-        refs = _TEXTURE_LINE.findall(text)
-        if not refs:
-            continue
-        radius = math.inf if "\nATTR_draped" in text else _obj_radius(obj_path, text)
+        radius, refs = use
         for kind, name in refs:
             # Night textures need less detail than the day texture.
             note(name, math.inf if kind == "DECAL_PARAMS" else radius / 4.0 if kind == "TEXTURE_LIT" else radius, kind == "TEXTURE_NORMAL")
@@ -130,21 +136,33 @@ def _shrink_png(path, cap):
     return True
 
 
+def _fitted(path, cap):
+    """(whether the texture was made smaller, what went wrong)"""
+    try:
+        if path.suffix.lower() == ".dds":
+            return bool(cap) and bool(_shrink_dds(path, cap)), None
+        return _shrink_png(path, cap), None
+    except Exception as e:
+        return False, str(e)
+
+
+def _fit_all(jobs, log):
+    n = 0
+    for (path, _), (changed, error) in zip(jobs, finish_pool.each(_fitted, jobs)):
+        n += int(changed)
+        if error and log:
+            log(f"Could not resize {path.name}: {error}", "warning")
+    return n
+
+
 def apply_pow2(out_dir, log=None):
     """Every non-DDS texture in out_dir/textures to power-of-two sides (passes after the budget, such as xp_rules'
     soft emissive copies, write new files). DDS is already power of two (the converter falls back to PNG otherwise)."""
     textures_dir = Path(out_dir) / "textures"
-    n = 0
     if not textures_dir.is_dir():
         return 0
-    for path in textures_dir.iterdir():
-        if path.is_file() and path.suffix.lower() in _IMAGE_SUFFIXES and path.suffix.lower() != ".dds":
-            try:
-                n += int(_shrink_png(path, None))
-            except Exception as e:
-                if log:
-                    log(f"Could not resize {path.name}: {e}", "warning")
-    return n
+    return _fit_all([(p, None) for p in textures_dir.iterdir()
+                     if p.is_file() and p.suffix.lower() in _IMAGE_SUFFIXES and p.suffix.lower() != ".dds"], log)
 
 
 _DXT_BLOCK = {b"DXT1": 8, b"DXT3": 16, b"DXT5": 16}
@@ -185,8 +203,8 @@ def apply_texture_budget(out_dir, max_side=2048, delete_unused=True, log=None):
     if not textures_dir.is_dir():
         return 0, 0
     radii = collect_texture_radii(out_dir)
-    shrunk = deleted = 0
-    for path in textures_dir.iterdir():
+    deleted = 0; jobs = []
+    for path in list(textures_dir.iterdir()):
         if not path.is_file() or path.suffix.lower() not in _IMAGE_SUFFIXES:
             continue
         use = radii.get(path.name)
@@ -202,14 +220,5 @@ def apply_texture_budget(out_dir, max_side=2048, delete_unused=True, log=None):
         cap = None if not max_side else max_side if radius == math.inf else texture_cap(radius, max_side)
         if normal and cap:
             cap = max(cap // 2, min(_MIN_SIDE, cap))
-        try:
-            if path.suffix.lower() == ".dds":
-                changed = bool(cap) and _shrink_dds(path, cap)
-            else:
-                changed = _shrink_png(path, cap)
-        except Exception as e:
-            if log:
-                log(f"Could not resize {path.name}: {e}", "warning")
-            continue
-        shrunk += int(changed)
-    return shrunk, deleted
+        jobs.append((path, cap))
+    return _fit_all(jobs, log), deleted

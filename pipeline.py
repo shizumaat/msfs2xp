@@ -5,6 +5,8 @@ main.py (the Tk GUI) and cli.py (headless) both call run_pipeline() with a
 PipelineOptions and a PipelineHooks; nothing in here imports tkinter, so
 the pipeline and its helpers can be imported and tested anywhere.
 """
+import contextlib
+import functools
 import os
 import sys
 import re
@@ -878,8 +880,10 @@ def _per_object_exclusion_rects(obj_dir, footprint_candidates, pad_m=0.5, cell_m
             px = (pts[:, 0] - origin_e) / cell_m
             py = (pts[:, 1] - origin_s) / cell_m
             if tris is not None and len(tris):
-                for a, b, c in tris:
-                    draw.polygon([(px[a], py[a]), (px[b], py[b]), (px[c], py[c])], fill=255)
+                t = np.asarray(tris); X, Y = px[t], py[t]
+                here = (X.max(1) >= -2) & (X.min(1) <= size + 2) & (Y.max(1) >= -2) & (Y.min(1) <= size + 2)     # the others draw nothing
+                for xy in np.stack([X[here], Y[here]], 2).reshape(-1, 6).tolist():
+                    draw.polygon(xy, fill=255)
             else:
                 hull = _convex_hull_2d(np.column_stack((px, py)))
                 if len(hull) >= 3:
@@ -2601,6 +2605,7 @@ def _run_pipeline(opts, hooks):
             _jw_stems = sorted(converted_stems_map)
             hooks.log(f"Looking for jetway models among {len(_jw_stems)} converted model(s)...", "info")
             _jw_t0 = time.monotonic()
+            _jw_jobs = {}
             for _jw_i, _stem in enumerate(_jw_stems, 1):
                 if _jw_i % 200 == 0 or time.monotonic() - _jw_t0 > 20:
                     _jw_t0 = time.monotonic()
@@ -2615,14 +2620,12 @@ def _run_pipeline(opts, hooks):
                     _xml_text = ""
                 if not jetway_rig.is_jetway_xml(_xml_text):
                     continue
-                hooks.log(f"Jetway {len(jetway_models) + 1}: converting {_stem} "
-                          f"(model {_jw_i}/{len(_jw_stems)})...", "info")
-                try:
-                    _jw = jetway_rig.build(_src, _xml_text, obj_dir, tex_dir, _ext_roots, f"{_stem}_jetway",
-                                           opts.glass_opacity)
-                except Exception as e:
-                    _jw = None
-                    hooks.log(f"Jetway {_stem}: rig not converted ({e}) -- placed as a static object.", "warning")
+                _jw_jobs[_stem] = (_src, _xml_text, obj_dir, tex_dir, _ext_roots, f"{_stem}_jetway", opts.glass_opacity)
+            if _jw_jobs:
+                hooks.log(f"Converting {len(_jw_jobs)} jetway model(s)...", "info")
+            for _stem, (_jw, _jw_error) in zip(_jw_jobs, jetway_rig.build_all(_jw_jobs.values())):
+                if _jw_error:
+                    hooks.log(f"Jetway {_stem}: rig not converted ({_jw_error}) -- placed as a static object.", "warning")
                 if _jw is None:
                     hooks.log(f"Jetway {_stem}: its rig couldn't be read -- placed as a static object.", "warning")
                     continue
@@ -2794,11 +2797,18 @@ def _run_pipeline(opts, hooks):
                     if _authored is not None:
                         # objects keep their MSFS heights on the author's ground: no fitted copies
                         _jobs = {}
+                    @functools.lru_cache(maxsize=None)
+                    def _size(stem):
+                        try:
+                            return (obj_dir / f"{stem}.obj").stat().st_size
+                        except OSError:
+                            return 0
                     with ProcessPoolExecutor(max_workers=_workers) as _ex:
                         _futs = [
                             _ex.submit(_terrain_fit_group_worker, _st, _la, _lo, _hd, _skip_d, _obj_dir_s, _xp_s,
                                        _flat_z, _area, str(_grid_path), skirt_levels.get(_gk), _agl)
-                            for _gk, (_st, _la, _lo, _hd, _agl) in _jobs.items()
+                            for _gk, (_st, _la, _lo, _hd, _agl) in sorted(      # the biggest first: none is left running alone at the end
+                                _jobs.items(), key=lambda j: -sum(_size(s) for s in j[1][0]))
                         ]
                         for _f in as_completed(_futs):
                             _k, _r, _lift = _f.result()
@@ -3998,6 +4008,8 @@ def _run_pipeline(opts, hooks):
                 hooks.log("apt.dat: legacy X-Plane 11 (pre-11.50) variant active, per the selected target "
                           "version.", "info")
 
+        import finish_pool                         # fork: one set of worker processes for the passes below
+        _finish = contextlib.ExitStack(); _finish.enter_context(finish_pool.open_pool())
         # Textures held to what they're drawn on (see texture_budget), and
         # the ones nothing references any more removed. Before the sidecar
         # sweep below: the MeshIR sidecars make measuring objects fast.
@@ -4049,6 +4061,7 @@ def _run_pipeline(opts, hooks):
                 hooks.log(f"Textures: {_pot} resampled to power-of-two sides (X-Plane draws other sizes with holes).", "info")
         except Exception as e:
             hooks.log(f"Power-of-two texture pass skipped ({e}).", "warning")
+        _finish.close()
 
         # objects/ picked up pipeline-internal scratch sidecars along the
         # way (.meshir.pkl for terrain_fit/draped_merge, .footprint.json/

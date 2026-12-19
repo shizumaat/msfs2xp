@@ -20,6 +20,8 @@ import math
 import random
 from pathlib import Path
 
+import obj_numbers
+
 RE = "lib/airport/Ramp_Equipment/"
 CE = "lib/airport/Common_Elements/"
 K = {
@@ -122,18 +124,7 @@ def _obj_box(path, cache):
     """(x0, x1, z0, z1, ymax) of an OBJ8's vertices, or None"""
     if path in cache:
         return cache[path]
-    box = None
-    try:
-        xs, zs, ys = [], [], []
-        with open(path, errors="replace") as f:
-            for line in f:
-                if line.startswith("VT "):
-                    v = line.split()
-                    xs.append(float(v[1])); ys.append(float(v[2])); zs.append(float(v[3]))
-        if xs:
-            box = (min(xs), max(xs), min(zs), max(zs), max(ys))
-    except OSError:
-        pass
+    box = obj_numbers.boxes([path])[path]; box = box and (box[0], box[1], box[4], box[5], box[3])
     cache[path] = box
     return box
 
@@ -210,6 +201,7 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
     cars = _Grid(40.0)
     buildings = []
     cache = {}
+    obj_numbers.boxes([Path(obj_dir) / f"{o['name']}.obj" for objs in dsf_tiles.values() for o in objs if o.get("name") and not o.get("library_path")])
     for (_tl, _tn), objs in dsf_tiles.items():
         for o in objs:
             x, y = plane.xy(o["lat"], o["lon"])

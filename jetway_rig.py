@@ -41,6 +41,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+
+import finish_pool
 from PIL import Image
 
 import geo_transform
@@ -482,6 +484,29 @@ def build(model_path, xml_text, objects_dir, textures_dir, external_textures, ob
     return Jetway(obj_name=obj_name, rotunda_xz=(float(rotunda[0]), float(rotunda[2])),
                   tunnel_bearing=bearing, parked_length=parked, shortest=shortest, longest=longest,
                   size=size, cab_offset=cab_offset, style=_style(model_path.stem), parts=parts)
+
+
+def _try_builds(jobs):
+    out = []
+    for args in jobs:
+        try:
+            out.append((build(*args), None))
+        except Exception as e:
+            out.append((None, str(e)))
+    return out
+
+
+def build_all(jobs):
+    """[(build(*job), None), or (None, what went wrong)], side by side. Names that differ only in case (KDFW's sim.cfg says both
+    Type1_Short and Type1_short) are the same files on a Mac or Windows disk: those go one after the other, the last one stays."""
+    jobs = list(jobs); same = {}
+    for k, job in enumerate(jobs):
+        same.setdefault(job[5].lower(), []).append(k)
+    out = [None] * len(jobs)
+    for ks, got in zip(same.values(), finish_pool.each(_try_builds, [([jobs[k] for k in ks],) for ks in same.values()], least=2)):
+        for k, g in zip(ks, got):
+            out[k] = g
+    return out
 
 
 def _material_image(gltf, buffers, model_path, mat, textures_dir, external_textures, key):

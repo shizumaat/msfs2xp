@@ -22,6 +22,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import obj_numbers
+
 FENCE_PREFIX = "lib/airport/Common_Elements/Fence_Facades/"
 # Painted ground markings the gateway drapes on the pavement: its painted stand numbers and location signs
 # (DrapedLocSigns.pol, KMFR: at the head of each stand's lead-in), which MSFS paints from the parking records.
@@ -35,18 +37,7 @@ BUILDING_MIN_H_M, BUILDING_MIN_AREA_M2 = 2.5, 25.0
 
 def _obj_box(path, cache):
     if path not in cache:
-        box = None
-        try:
-            xs, ys, zs = [], [], []
-            with open(path, errors="replace") as f:
-                for line in f:
-                    if line.startswith("VT "):
-                        v = line.split()
-                        xs.append(float(v[1])); ys.append(float(v[2])); zs.append(float(v[3]))
-            if xs:
-                box = (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
-        except OSError:
-            pass
+        box = obj_numbers.boxes([path])[path]
         cache[path] = box
     return cache[path]
 
@@ -56,6 +47,7 @@ def features(dsf_tiles, obj_dir):
     A sign: a whole placement (all its parts at one point) under SIGN_MAX_M across and tall, AGL SIGN_MIN_AGL_M up.
     A footprint: one part's box at least BUILDING_MIN_H_M tall and BUILDING_MIN_AREA_M2 in plan."""
     cache, groups, feet = {}, {}, []
+    obj_numbers.boxes([Path(obj_dir) / f"{o['name']}.obj" for objs in dsf_tiles.values() for o in objs if o.get("name")])      # all at once
     for objs in dsf_tiles.values():
         for o in objs:
             if o.get("library_path") or not o.get("name"):

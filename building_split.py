@@ -26,6 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
+import finish_pool
+
 from mesh_convert import mesh_ir
 
 MIN_SPAN_M = 300.0       # models smaller than this stay one object (terrain_fit._SKIRT_MAX_SPAN_M)
@@ -263,17 +265,24 @@ def _rigid_box(obj_dir, stems):
     return b
 
 
+def _try_split(*args):
+    try:
+        return split_model(*args), None
+    except Exception as e:
+        return None, str(e)
+
+
 def split_placements(obj_dir, converted_stems_map, offsets, placements, resolve, log=print,
                      skip=(), min_span=MIN_SPAN_M):
     """Split every placed model wider than min_span; rewrites placements in place. Returns how many models split.
     Models always placed together at the same anchors are split together (see split_model's guests)."""
-    anchors, box = {}, {}
+    anchors = {}
+    placed = [st for st in dict.fromkeys(map(resolve, placements)) if st and st in converted_stems_map and st not in skip]
+    box = dict(zip(placed, finish_pool.each(_rigid_box, [(obj_dir, converted_stems_map[st]) for st in placed])))
     for p in placements:
         st = resolve(p)
         if not st or st not in converted_stems_map or st in skip:
             continue
-        if st not in box:
-            box[st] = _rigid_box(obj_dir, converted_stems_map[st])
         b = box[st]
         if b is None or max(b[1] - b[0], b[3] - b[2]) <= min_span:
             continue                       # only models big enough to split are split, alone or together
@@ -281,22 +290,22 @@ def split_placements(obj_dir, converted_stems_map, offsets, placements, resolve,
     by_set = {}
     for st, a in anchors.items():
         by_set.setdefault(frozenset(a), []).append(st)
-    done, dropped = {}, set()
+    done, dropped, jobs = {}, set(), []
     for group in by_set.values():
         if len(group) > 1:
             group = sorted(group, key=lambda st: -(box[st][1] - box[st][0]) * (box[st][3] - box[st][2]))
-        host, guests = group[0], group[1:]
-        try:
-            g = [(converted_stems_map[st], offsets.get(st.lower(), (0.0, 0.0, 0.0))) for st in guests]
-            done[host] = split_model(obj_dir, host, converted_stems_map[host],
-                                     offsets.get(host.lower(), (0.0, 0.0, 0.0)), min_span, g)
-            if done[host] and guests:
-                dropped |= set(guests)
-                log(f"{host}: split together with {len(guests)} model(s) placed with it "
-                    f"({', '.join(guests[:3])}{'...' if len(guests) > 3 else ''}).", "info")
-        except Exception as e:
-            log(f"Building split of {host} failed ({e}); it stays one object.", "warning")
-            done[host] = None
+        jobs.append((group[0], group[1:]))
+    off = lambda st: offsets.get(st.lower(), (0.0, 0.0, 0.0))
+    results = finish_pool.each(_try_split, [(obj_dir, host, converted_stems_map[host], off(host), min_span,
+                                             [(converted_stems_map[st], off(st)) for st in guests]) for host, guests in jobs], least=2)
+    for (host, guests), (parts, error) in zip(jobs, results):
+        done[host] = parts
+        if error:
+            log(f"Building split of {host} failed ({error}); it stays one object.", "warning")
+        elif parts and guests:
+            dropped |= set(guests)
+            log(f"{host}: split together with {len(guests)} model(s) placed with it "
+                f"({', '.join(guests[:3])}{'...' if len(guests) > 3 else ''}).", "info")
     split = {k: v for k, v in done.items() if v}
     if not split:
         return 0

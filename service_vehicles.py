@@ -11,7 +11,9 @@ import re
 
 import numpy as np
 
+import finish_pool
 import geo_transform
+import obj_numbers
 
 # what the package calls its vehicles -> X-Plane's truck type and how many baggage carts it pulls
 KINDS = ((re.compile(r'cater|food', re.I), 'food', 0), (re.compile(r'fuel|tanker|refuel|bowser', re.I), 'fuel_liners', 0),
@@ -62,10 +64,14 @@ def _near(p, A, B):
 class Ground:
     """where something stands, in half-metre cells, around the places asked about"""
     def __init__(self, origin):
-        self.lat, self.lon = origin; self.ky, self.kx = geo_transform.metres_per_degree(self.lat); self.full = set()
+        self.lat, self.lon = origin; self.ky, self.kx = geo_transform.metres_per_degree(self.lat); self.full = set()       # cells as single numbers: see cell()
 
     def xy(self, lat, lon):
         return np.array([(lon - self.lon) * self.kx, (lat - self.lat) * self.ky])
+
+    @staticmethod
+    def cell(p):
+        c = np.floor(p / CELL).astype(np.int64); return c[..., 0] * (1 << 32) + c[..., 1]
 
     def put(self, segments, at, heading, busy=None):
         """model-frame wall pieces (n, 2, 2: x east, z south at heading 0) of an object"""
@@ -75,25 +81,39 @@ class Ground:
             c = np.floor(s.mean(1) / 20).astype(int); long = np.linalg.norm(s[:, 1] - s[:, 0], axis=1) > 20
             u, inv = np.unique(c, axis=0, return_inverse=True); s = s[np.array([tuple(x) in busy for x in u])[inv.reshape(-1)] | long]
         n = int(min(400, np.linalg.norm(s[:, 1] - s[:, 0], axis=1).max() / CELL + 2)) if len(s) else 0
-        for t in np.linspace(0, 1, n) if n else ():
-            self.full.update(map(tuple, np.unique(np.floor((s[:, 0] + (s[:, 1] - s[:, 0]) * t) / CELL).astype(int), axis=0)))
+        if n:
+            self.full.update(np.unique(np.concatenate([np.unique(self.cell(s[:, 0] + (s[:, 1] - s[:, 0]) * t))
+                                                       for t in np.linspace(0, 1, n)])).tolist())
 
     def free(self, at, heading, size, gap=0.6):
         h = math.radians(heading); f, r = np.array([math.sin(h), math.cos(h)]), np.array([math.cos(h), -math.sin(h)])
         a, b = size[0] / 2 + gap, size[1] / 2 + gap
-        return not any(tuple(np.floor((at + f * x + r * y) / CELL).astype(int)) in self.full
+        return not any(int(self.cell(at + f * x + r * y)) in self.full
                        for x in np.arange(-a, a + .01, CELL) for y in np.arange(-b, b + .01, CELL))
 
 
 def outline(text):
     """(n, 2, 2) edges of what an object has between LOW_M and HIGH_M over the ground"""
-    V = np.array([l.split()[1:4] for l in text.splitlines() if l.startswith('VT ')], dtype=float)
-    I = np.array([int(x) for l in text.splitlines() if l.startswith('IDX') for x in l.split()[1:]], dtype=int); I = I[:len(I) // 3 * 3].reshape(-1, 3)
-    if not len(V) or not len(I) or I.max() >= len(V) or 'ATTR_draped' in text:
+    if 'ATTR_draped' in text:
+        return np.zeros((0, 2, 2))
+    V = obj_numbers.vt(text)[:, :3]; I = obj_numbers.idx(text); I = I[:len(I) // 3 * 3].reshape(-1, 3)
+    if not len(V) or not len(I) or I.max() >= len(V):
         return np.zeros((0, 2, 2))
     T = V[I]; T = T[(T[:, :, 1].max(1) > LOW_M) & (T[:, :, 1].min(1) < HIGH_M)]
     E = np.concatenate([T[:, [a, b]][:, :, [0, 2]] for a, b in ((0, 1), (1, 2), (2, 0))]) if len(T) else np.zeros((0, 2, 2))
     return np.unique(E.round(2), axis=0)
+
+
+def _stands_on(path, places, origin, busy):
+    """the cells an object fills at each of its places [(place, heading)]"""
+    try:
+        s = outline(path.read_text(errors='replace'))
+    except OSError:
+        return []
+    g = Ground(origin)
+    for at, hdg in places if len(s) else ():
+        g.put(s, at, hdg, busy)
+    return np.fromiter(g.full, np.int64, len(g.full))
 
 
 def spots(lines, placed, ground, stock=()):
@@ -157,22 +177,14 @@ def apply(pack, stock_block=(), log=lambda m, lvl='info': print(m)):
     near += [g.xy(*map(float, l.split()[1:3])) for l in stock]
     if not near:
         return 0
-    busy = {tuple(np.floor(p / 20).astype(int) + (i, j)) for p in near for i in (-1, 0, 1) for j in (-1, 0, 1)}; shape = {}
+    busy = {tuple(np.floor(p / 20).astype(int) + (i, j)) for p in near for i in (-1, 0, 1) for j in (-1, 0, 1)}
+    places = collections.defaultdict(list)
     for m, lat, lon, hdg, parts in rows:
-        at = g.xy(lat, lon)
-        if '_FAR_' in m:
-            continue
-        for part in parts:
-            n = part.split('@')[0]
-            if n not in shape:
-                try:
-                    shape[n] = outline((pack / 'objects' / (n + '.obj')).read_text(errors='replace'))
-                except OSError:
-                    shape[n] = np.zeros((0, 2, 2))
-            s = shape[n]
-            if not len(s):
-                continue
-            g.put(s, at, hdg, busy)
+        for part in parts if '_FAR_' not in m else ():
+            places[part.split('@')[0]].append((g.xy(lat, lon), hdg))
+    jobs = [(pack / 'objects' / (n + '.obj'), P[k:k + 50], stands[0], busy) for n, P in sorted(places.items()) for k in range(0, len(P), 50)]
+    for cells in finish_pool.each(_stands_on, jobs):
+        g.full.update(cells if isinstance(cells, list) else cells.tolist())
     new = spots(lines, [r[:4] for r in rows], g, stock)
     if new:
         end = max(i for i, l in enumerate(lines) if l.split()[:1] and l.split()[0] == '1206') + 1

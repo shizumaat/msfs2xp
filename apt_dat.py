@@ -110,14 +110,19 @@ def _build_airport_index(apt_dat_path):
     current_lon = None
     current_offset = None
 
+    wanted = {c.encode() for c in (*_HEADER_ROW_CODES, "99", "1302")}
+
     def _finalize():
         if current_ident is not None and current_lat is not None and current_lon is not None:
             index.append((current_ident, current_lat, current_lon, current_offset))
 
     with open(apt_dat_path, "rb") as f:
-        offset = f.tell()
-        raw = f.readline()
-        while raw:
+        at = 0
+        for raw in f:
+            offset = at; at += len(raw)
+            first = raw.split(None, 1)[:1]
+            if not first or first[0] not in wanted:            # nearly every line of the file
+                continue
             stripped = raw.decode("utf-8", errors="replace").rstrip("\n").rstrip("\r")
             parts = stripped.split()
             if parts:
@@ -143,8 +148,6 @@ def _build_airport_index(apt_dat_path):
                             pass
                     elif parts[1] == "icao_code" and parts[2]:
                         current_ident = parts[2]
-            offset = f.tell()
-            raw = f.readline()
         _finalize()
 
     return index

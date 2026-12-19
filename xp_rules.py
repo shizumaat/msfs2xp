@@ -20,11 +20,14 @@ X-Plane shows as glowing walls. This pass:
 
 Run on a pack: python xp_rules.py "<pack folder>"   (the pipeline also calls apply() at the end of a build).
 """
-import contextlib, csv, functools, math, re, sys
+import bisect, contextlib, csv, functools, math, re, sys
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+import finish_pool
+import obj_numbers
 
 DUSK, DREF = -2.0, 'sim/graphics/scenery/sun_pitch_degrees'
 DAY_RGBA = (81, 89, 97, 178)
@@ -418,9 +421,19 @@ def _piece(p):
     return (m.group(1), SPLIT_RE.search(p.name).group(1) or '') if m else None
 
 
+@functools.lru_cache(maxsize=4)
+def _listing(obj_dir, _mtime):
+    """the folder's object names, sorted (a folder's time changes when a file comes or goes, not when one is written)"""
+    import os
+    return sorted(n for n in os.listdir(obj_dir) if n.endswith('.obj'))
+
+
 def _piece_files(obj_dir, piece):
     model, suf = piece
-    for q in obj_dir.glob(model + '_*.obj'):
+    names = _listing(str(obj_dir), obj_dir.stat().st_mtime_ns); start = model + '_'
+    for k in range(bisect.bisect_left(names, start), len(names)):
+        if not names[k].startswith(start): break
+        q = obj_dir / names[k]
         if '__t' in q.name or 'dlrank' in q.name:
             continue
         if (SPLIT_RE.search(q.name).group(1) or '') == suf:
@@ -645,34 +658,11 @@ def _drop_giant_sheets(path):
     return n
 
 
-def _giants_worker(paths):
-    return sum(_drop_giant_sheets(Path(p)) for p in paths)
-
-
 def _drop_giant_sheets_all(paths):
     """_drop_giant_sheets on every file, spread over processes. Order does not matter: a file only loses triangles with an edge
     over GIANT_EDGE_M, which _ordinary_extent (the model sizes) already leaves out, so no file's result depends on another's."""
-    def one_by_one():
-        _sizes.clear()
-        return sum(_drop_giant_sheets(p) for p in paths)
-    return _pooled(_giants_worker, [str(p) for p in paths], one_by_one, chunked=False)
-
-
-def _pooled(worker, jobs, serial, chunked=True):
-    """sum(worker(chunk)) over jobs split across processes (jobs interleaved, so big ones spread); serial() where there is no
-    pool or too little to share. Every job must touch only its own files."""
-    import os
-    workers = min(8, os.cpu_count() or 1)
-    if workers < 2 or len(jobs) < 16:
-        return serial()
-    n = workers * 4
-    chunks = [jobs[k::n] for k in range(n)]
-    try:
-        from concurrent.futures import ProcessPoolExecutor
-        with ProcessPoolExecutor(max_workers=workers) as ex:
-            return sum(ex.map(worker, chunks))
-    except Exception:                                                   # noqa: BLE001  no pool (frozen, sandboxed): one by one
-        return serial()
+    _sizes.clear()
+    return sum(finish_pool.each(_drop_giant_sheets, [(p,) for p in paths]))
 
 
 BRIDGE_RE = re.compile(r'(?<!jet)bridge(?!beam)', re.I)
@@ -735,18 +725,15 @@ def _tris(L):
 
 
 def _vt_xyz(lines):
-    """the x y z of VT lines, (n, 3): the same floats as float() on each, read in one pass (speed)"""
+    """the x y z of VT lines, (n, 3)"""
     if not lines: return np.zeros((0, 3))
-    w = ' '.join(lines).split()
-    per = len(w) // len(lines)
-    if per * len(lines) == len(w) and all(x == 'VT' for x in w[0::per]):   # every VT line the same width (our OBJs)
-        return np.array(list(map(float, [x for k in range(1, 4) for x in w[k::per]])), np.float64).reshape(3, -1).T.copy()
-    return np.array([[float(x) for x in l.split()[1:4]] for l in lines], np.float64).reshape(-1, 3)
+    a = obj_numbers.floats([l[3:].strip() for l in lines])
+    return a[:, :3].copy() if a is not None else np.array([[float(x) for x in l.split()[1:4]] for l in lines], np.float64).reshape(-1, 3)
 
 
 def _idx(lines):
     """the indices of IDX / IDX10 lines, in order, as a list of ints"""
-    return [int(x) for x in ' '.join(lines).split() if x[0] != 'I']
+    return obj_numbers.ints([l.split(None, 1)[1] for l in lines if len(l.split(None, 1)) > 1]).tolist()
 
 
 def _drop_tris(L, drop):
@@ -945,11 +932,20 @@ GLOW_FILL, GLOW_FILL_CEILING = 0.10, 0.15
 _BARY = [(1 / 3, 1 / 3, 1 / 3), (.6, .2, .2), (.2, .6, .2), (.2, .2, .6), (.8, .1, .1), (.1, .8, .1), (.1, .1, .8)]
 
 
-def _fixture_lights(obj_dir, tex_dir, glass_files):
-    """Spill lights under the lamp-map fixtures of each glazed piece's ceilings. Returns (lights, pieces lit)."""
-    pieces = {_piece(p) for p in glass_files if _piece(p)}
-    total, lit_pieces, maps = 0, set(), {}
-    for key in sorted(pieces):
+def _fixture_lights(obj_dir, tex_dir, glass_files, sparse):
+    """Spill lights under the lamp-map fixtures of each glazed piece's ceilings. sparse: names of the lamp maps that are dark
+    but for small spots. Returns (lights, pieces lit)."""
+    by = {}
+    for p in glass_files:
+        if _piece(p): by.setdefault(_piece(p), set()).add(p)
+    got = finish_pool.each(_piece_fixtures, [(key, obj_dir, tex_dir, by[key], sparse) for key in sorted(by)], least=4)
+    return sum(got), {key for key, n in zip(sorted(by), got) if n}
+
+
+def _piece_fixtures(key, obj_dir, tex_dir, glass_files, sparse):
+    """_fixture_lights for one piece: the number of lights"""
+    total, maps = 0, {}
+    for key in (key,):
         found = []                                       # (obj path, (x, y, z))
         for q in sorted(_piece_files(obj_dir, key)):
             if q in glass_files: continue
@@ -957,7 +953,7 @@ def _fixture_lights(obj_dir, tex_dir, glass_files):
             lit = next((l.split(None, 1)[1].strip() for l in L if l.startswith('TEXTURE_LIT ')), None)
             if not lit: continue
             f = tex_dir / lit.split('/')[-1]
-            if f.suffix.lower() != '.png' or not f.exists() or not _sparse(f): continue
+            if f.suffix.lower() != '.png' or not f.exists() or f.name not in sparse: continue
             if f.name not in maps:
                 A = np.asarray(Image.open(f).convert('RGB')).max(2) >= FIXTURE_LIT_MIN
                 ys, xs = np.nonzero(A)
@@ -1018,8 +1014,7 @@ def _fixture_lights(obj_dir, tex_dir, glass_files):
                   f'{FIXTURE_RGB[0]:.3f} {FIXTURE_RGB[1]:.3f} {FIXTURE_RGB[2]:.3f} 1.0 {FIXTURE_REACH_M:.2f} '
                   f'0.00000 -1.00000 0.00000 {FIXTURE_SEMI:.4f}' for x, y, z in pts]
             q.write_text('\n'.join(L) + '\n'); total += len(pts)
-        lit_pieces.add(key)
-    return total, lit_pieces
+    return total
 
 
 # Mast lenses (owner 2026-12-18, CYYC: "zero visible change to the ramp lights"): FSimStudios' apron masts carry no
@@ -1035,18 +1030,25 @@ LENS_BB_WIDTH = 0.5            # the glow faces along the flood, as X-Plane's st
 BULB_OPEN, BULB_M2 = 0.3, 0.03           # a small ball's faces cancel out: its net area is under this share of the whole
 
 
-def _lens_floods(obj_dir, tex_dir):
+@functools.lru_cache(maxsize=16)
+def _lens_map(f, _mtime):
+    return np.asarray(Image.open(f).convert('RGB')).max(2) >= FIXTURE_LIT_MIN
+
+
+def _lens_floods(obj_dir, tex_dir, sparse):
     """Apron floods at the lit lamp-map lenses of mast heads, appended to the OBJ that draws them. Returns the count."""
-    total, maps = 0, {}
-    for q in sorted(obj_dir.glob('*.obj')):
+    return sum(finish_pool.each(_obj_lens_floods, [(q, tex_dir, sparse) for q in sorted(obj_dir.glob('*.obj'))]))
+
+
+def _obj_lens_floods(q, tex_dir, sparse):
+    total = 0
+    for q in (q,):
         L = q.read_text(errors='replace').splitlines()
         lit = next((l.split(None, 1)[1].strip() for l in L if l.startswith('TEXTURE_LIT ')), None)
         if not lit or any(l.startswith('LIGHT_PARAM spot_params_sp_pm') for l in L): continue
         f = tex_dir / lit.split('/')[-1]
-        if f.suffix.lower() != '.png' or not f.exists() or not _sparse(f): continue
-        if f.name not in maps:
-            maps[f.name] = np.asarray(Image.open(f).convert('RGB')).max(2) >= FIXTURE_LIT_MIN
-        A = maps[f.name]; H, W = A.shape
+        if f.suffix.lower() != '.png' or not f.exists() or f.name not in sparse: continue
+        A = _lens_map(str(f), f.stat().st_mtime_ns); H, W = A.shape
         rows = [l.split() for l in L if l.startswith('VT ')]
         if not rows: continue
         V = np.array([[float(x) for x in r[1:9]] for r in rows])
@@ -1193,10 +1195,6 @@ def _mast_piece(files):
     return total
 
 
-def _mast_chunk(chunk):
-    return sum(_mast_piece(fs) for fs in chunk)
-
-
 def _mast_heads(obj_dir):
     """Apron floods under the housings of unlit lamp masts. Returns the count."""
     pieces = {}
@@ -1204,8 +1202,7 @@ def _mast_heads(obj_dir):
         if '_lights' in q.name or '__t' in q.name or 'dlrank' in q.name: continue
         k = _piece(q)
         if k and not MAST_NOT_RE.search(k[0]): pieces.setdefault(k, []).append(q)
-    jobs = [[str(q) for q in files] for _, files in sorted(pieces.items())]
-    return _pooled(_mast_chunk, jobs, lambda: sum(_mast_piece(fs) for fs in jobs))
+    return sum(finish_pool.each(_mast_piece, [([str(q) for q in files],) for _, files in sorted(pieces.items())]))
 
 
 def _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces=()):
@@ -1328,29 +1325,46 @@ def _closest_on_tris(p, T):
     return out
 
 
-def _obj_tris(path):
-    V, I = [], []
+def _read_mesh(path):
+    """(text, VT numbers (n, 8), triangles (m, 3) whose corners all exist), or None for an object without any"""
     try:
-        for l in path.read_text(errors='replace').split('\n'):
-            if l.startswith('VT '):
-                V.append([float(x) for x in l.split()[1:4]])
-            elif l.startswith('IDX10 ') or l.startswith('IDX '):
-                I.extend(int(x) for x in l.split()[1:])
+        txt = path.read_text(errors='replace'); V = obj_numbers.vt(txt); I = obj_numbers.idx(txt)
     except (OSError, ValueError):
-        return np.zeros((0, 3, 3))
-    if not V or len(I) < 3:
-        return np.zeros((0, 3, 3))
-    V = np.array(V); I = np.array(I[:len(I) // 3 * 3]).reshape(-1, 3)
-    return V[I[(I < len(V)).all(1)]]
+        return None
+    if not len(V) or len(I) < 3:
+        return None
+    I = I[:len(I) // 3 * 3].reshape(-1, 3)
+    return txt, V, I[(I < len(V)).all(1)]
 
 
-def _other_surfaces(pack, obj_dir):
+def _obj_tris(path):
+    m = _read_mesh(path)
+    return np.zeros((0, 3, 3)) if m is None else m[1][:, :3][m[2]]
+
+
+def _shape(path):
+    """(low corner, high corner, plan reach) of an OBJ: the corners of all its vertices (None without any), and how far its triangles
+    go from its origin (-1 for a flat ground sheet or none)"""
+    try:
+        txt = path.read_text(errors='replace'); V = obj_numbers.vt(txt)[:, :3]
+    except (OSError, ValueError):
+        return None, None, -1.0
+    if not len(V):
+        return None, None, -1.0
+    I = obj_numbers.idx(txt); reach = -1.0
+    if len(I) >= 3:
+        I = I[:len(I) // 3 * 3].reshape(-1, 3); t = V[I[(I < len(V)).all(1)]]
+        if len(t) and np.ptp(t[..., 1]) > 0.05: reach = float(np.hypot(t[..., 0], t[..., 2]).max())
+    return V.min(0), V.max(0), reach
+
+
+def _other_surfaces(pack, obj_dir, shapes):
     """(to_world, nearest) over the placed models. to_world(light stem, (x, y, z)) -> [(placement number, east, north, up)];
     nearest(light stem, (x, y, z)) -> that light's position on another placed model's surface within SEAT_MAX_M (in the light's
     own frame), or None: a terminal's lamps can be one model and its canopy another (ESSA's EXT / INT pairs). Heights are above
     ground, near enough between neighbours on one apron."""
     from geo_transform import metres_per_degree
-    boxes, where, tris = {}, {}, {}
+    where, tris = {}, {}
     rows = []
     try:
         with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
@@ -1380,10 +1394,9 @@ def _other_surfaces(pack, obj_dir):
 
     def piece(s):
         if s not in tris:
-            t = _obj_tris(obj_dir / f'{s}.obj')
-            tris[s] = t if len(t) and np.ptp(t[..., 1]) > 0.05 else np.zeros((0, 3, 3))     # flat ground sheets are no fixture
-            boxes[s] = float(np.hypot(t[..., 0], t[..., 2]).max()) if len(tris[s]) else -1.0
+            t = _obj_tris(obj_dir / f'{s}.obj'); tris[s] = t, t.min(1) - SEAT_MAX_M, t.max(1) + SEAT_MAX_M
         return tris[s]
+    reach = np.array([shapes[r[1]][2] for r in rows])               # flat ground sheets (-1) are no fixture
     at_xy = np.array([local(r[2]) for r in rows])
 
     def to_world(stem, pos):
@@ -1398,16 +1411,14 @@ def _other_surfaces(pack, obj_dir):
             return None
         n, e, nn, up = to_world(stem, pos)[0]; best = None
         d = np.hypot(at_xy[:, 0] - e, at_xy[:, 1] - nn)
-        for i in np.nonzero(d < 600.0)[0]:
+        for i in np.nonzero((d < 600.0) & (reach >= 0) & (d <= reach + SEAT_MAX_M))[0]:
             rn, s, rat, rl = rows[i]
             if rn == n:
                 continue
-            t = piece(s)
-            if not len(t) or d[i] > boxes[s] + SEAT_MAX_M:
-                continue
+            t, t_lo, t_hi = piece(s)
             c2, s2 = math.cos(rat[2]), math.sin(rat[2]); de, dn = e - at_xy[i, 0], nn - at_xy[i, 1]
             q = np.array([de * c2 - dn * s2, up - rl, -de * s2 - dn * c2])
-            k = t[((q >= t.min(1) - SEAT_MAX_M) & (q <= t.max(1) + SEAT_MAX_M)).all(1)]
+            k = t[((q >= t_lo) & (q <= t_hi)).all(1)]
             if not len(k):
                 continue
             C = _closest_on_tris(q, k); dist = np.linalg.norm(C - q, axis=1); j = int(dist.argmin())
@@ -1427,22 +1438,16 @@ FIXTURE_MAX_M, FIXTURE_REACH_M = 1.6, 0.6     # an unlit lamp housing's size, an
 def _obj_lens_data(path):
     """(T, lit): an OBJ's triangles as _obj_tris gives them, and each one's mean brightness (0..1) in its night texture, or None
     when it has none."""
-    T = _obj_tris(path)
-    if not len(T):
-        return T, None
-    txt = path.read_text(errors='replace'); m = re.search(r'^TEXTURE_LIT\s+(\S+)', txt, re.M)
+    mesh = _read_mesh(path)
+    if mesh is None or not len(mesh[2]):
+        return np.zeros((0, 3, 3)), None
+    txt, V, I = mesh; T = V[:, :3][I]; m = re.search(r'^TEXTURE_LIT\s+(\S+)', txt, re.M)
     if not m:
         return T, None
     try:
         from PIL import Image
         im = np.asarray(Image.open(path.parent / m.group(1)).convert('L'), dtype=np.float32) / 255
-        V, I = [], []
-        for l in txt.split('\n'):
-            if l.startswith('VT '):
-                V.append([float(x) for x in l.split()[7:9]])
-            elif l.startswith('IDX10 ') or l.startswith('IDX '):
-                I.extend(int(x) for x in l.split()[1:])
-        V = np.array(V); I = np.array(I[:len(I) // 3 * 3]).reshape(-1, 3); UV = V[I[(I < len(V)).all(1)]]
+        UV = V[:, 6:8][I]
     except Exception:
         return T, None
     H, W = im.shape; n = 5; tot = np.zeros(len(UV)); k = 0
@@ -1525,7 +1530,20 @@ MAST_LENS_AT, STRAY_M = 0.2, 1.5        # a glow this near a lens is its own; on
 LIGHTS_ON = 'sim/graphics/scenery/percent_lights_on'
 
 
-def _light_lenses(pack, obj_dir):
+def _lens_scan(path, whole):
+    """(glows [(line, place, colour words)], whether the file could be read, lenses): what _light_lenses needs of one object"""
+    glows = []
+    try:
+        for i, l in enumerate(path.read_text(errors='replace').split('\n')):
+            if l.startswith('LIGHT_PARAM spot_params_bb_pm'):
+                w = l.split(); glows.append((i, [float(x) for x in w[2:5]], w[5:9]))
+    except (OSError, ValueError):
+        return glows, False, None
+    found = _tilted_lenses(path, whole)
+    return glows, True, found if found[0] else ([], None, None, None)
+
+
+def _light_lenses(pack, obj_dir, shapes=None):
     """Every tilted, lit lamp lens on a mast shines like X-Plane's own floods and has its own glow (owner 2026-12-18, LSGG: two
     orbs between a mast's four lamps, and lenses like dim painted panels: they "should be basically invisible at night because
     they would appear so bright"). The lens triangles draw at MAST_LENS_NITS: for the whole OBJ when nothing else in it is lit
@@ -1554,22 +1572,17 @@ def _light_lenses(pack, obj_dir):
         P = np.asarray(P, float).reshape(-1, 3); c, s = math.cos(r[2]), math.sin(r[2])
         return np.c_[(r[1] - lo0) * per_lon + P[:, 0] * c - P[:, 2] * s,
                      (la0 - r[0]) * per_lat + P[:, 0] * s + P[:, 2] * c, P[:, 1] + lift]
-    own, found = {}, {}
+    sizes = {}; shapes = shapes or _placed_shapes(pack, obj_dir)
     for r in rows:
         whole = None                                      # the model's size, over all its parts
         for stem, _ in r[3]:
-            if stem not in own:
-                own[stem], path = [], obj_dir / f'{stem}.obj'
-                try:
-                    for i, l in enumerate(path.read_text(errors='replace').split('\n')):
-                        if l.startswith('LIGHT_PARAM spot_params_bb_pm'):
-                            w = l.split(); own[stem].append((i, [float(x) for x in w[2:5]], w[5:9]))
-                except (OSError, ValueError):
-                    continue
+            if stem not in sizes:
                 if whole is None:
-                    B = [b for b in (_box(obj_dir / f'{q}.obj') for q, _ in r[3]) if b is not None]
+                    B = [b for b in (shapes[q] for q, _ in r[3]) if b[0] is not None]
                     whole = np.max([b[1] for b in B], 0) - np.min([b[0] for b in B], 0) if B else np.zeros(3)
-                found[stem] = _tilted_lenses(path, whole)
+                sizes[stem] = whole
+    scans = dict(zip(sizes, finish_pool.each(_lens_scan, [(obj_dir / f'{s}.obj', w) for s, w in sizes.items()])))
+    own = {s: x[0] for s, x in scans.items()}; found = {s: x[2] for s, x in scans.items() if x[1]}
     at, of, lens_at = [], [], []                          # every glow and every lens on the airport
     for r in rows:
         for stem, lift in r[3]:
@@ -1620,23 +1633,6 @@ def _light_lenses(pack, obj_dir):
         gone = {own[stem][n][0] for (q, n), x in stray.items() if x and q == stem}
         path.write_text('\n'.join(l for i, l in enumerate(L) if i not in gone))
     return bright, added, dropped
-
-
-@functools.lru_cache(maxsize=None)
-def _mesh_box(path, _mtime):
-    """(low, high) corner of an OBJ's vertices, or None"""
-    try:
-        V = np.array([l.split()[1:4] for l in Path(path).read_text(errors='replace').split('\n') if l.startswith('VT ')], float)
-    except (OSError, ValueError):
-        return None
-    return (V.min(0), V.max(0)) if len(V) else None
-
-
-def _box(path):
-    try:
-        return _mesh_box(str(path), path.stat().st_mtime_ns)
-    except OSError:
-        return None
 
 
 def _tilted_lenses(path, whole=None):
@@ -1718,7 +1714,49 @@ def _has_mesh(path, _mtime):
         return any(l.startswith('TRIS') for l in f)
 
 
-def _seat_lights_in_fixtures(pack, obj_dir):
+def _near_lamps(path, lift, mesh):
+    """What _seat_lights_in_fixtures needs of the model a light belongs to: (whether it has any triangles, those within reach of one of
+    the lamps, their brightness at night or None)"""
+    try:
+        Q = [[float(x) for x in l.split()[2:5]] for l in path.read_text(errors='replace').split('\n') if _seated(l)]
+    except (OSError, ValueError):
+        Q = None
+    T, lits, some = [], [], False
+    for q, ml in mesh:
+        t, shine = _obj_lens_data(q)
+        if not len(t):
+            continue
+        some = True; t = t + np.array([0.0, ml - lift, 0.0])
+        if Q is not None:
+            lo, hi = t.min(1) - LENS_REACH_M - 0.1, t.max(1) + LENS_REACH_M + 0.1; k = np.zeros(len(t), bool)
+            for at in {tuple(x) for x in Q}:
+                k |= ((at >= lo) & (at <= hi)).all(1)
+            t = t[k]; shine = None if shine is None else shine[k]
+        T.append(t); lits.append((len(t), shine))
+    shine = None                                          # any part's night texture marks the lenses; a part without one is dark
+    if any(x is not None for _, x in lits):
+        shine = np.concatenate([x if x is not None else np.zeros(n) for n, x in lits])
+    return some, np.vstack(T) if T else None, shine
+
+
+def _seated(l):
+    return l.startswith('LIGHT_PARAM spot_params_sp_pm') and len(l.split()) >= 14 or \
+        l.startswith('LIGHT_PARAM spot_params_bb_pm') and len(l.split()) >= 12
+
+
+def _placed_shapes(pack, obj_dir):
+    """{stem: _shape} of every object the scenery places"""
+    stems = {}
+    try:
+        with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
+            for row in csv.DictReader(f):
+                stems.update((part.partition('@')[0], 0) for part in (row.get('final_parts') or '').split())
+    except OSError:
+        pass
+    return dict(zip(stems, finish_pool.each(_shape, [(obj_dir / f'{s}.obj',) for s in stems])))
+
+
+def _seat_lights_in_fixtures(pack, obj_dir, shapes=None):
     """Move each mounted flood (SEAT_MOUNT_M+ up) of a placed model onto its own fixture's surface when it hangs
     SEAT_MIN_M..SEAT_MAX_M off it. MSFS draws a node with a non-uniform scale differently from what the converter can
     reproduce (Orbx ESSA's apron masts, scale 0.41/0.73/0.41: no single scale rule seats all their lamps), so the lamp
@@ -1749,9 +1787,11 @@ def _seat_lights_in_fixtures(pack, obj_dir):
     except OSError:
         return 0, 0
     seated = hidden = 0
-    to_world, nearest = _other_surfaces(pack, obj_dir)
+    to_world, nearest = _other_surfaces(pack, obj_dir, shapes or _placed_shapes(pack, obj_dir))
     orphans, housed = {}, []
-    tri_cache = {}
+    lit_up = [s for s in sorted(groups) if any(map(_seated, _lamp_lines([obj_dir / f'{s}.obj']).get(obj_dir / f'{s}.obj', ())))]
+    near_by = dict(zip(lit_up, finish_pool.each(_near_lamps, [
+        (obj_dir / f'{s}.obj', groups[s][0], [(obj_dir / f'{q}.obj', ml) for q, ml in groups[s][1]]) for s in lit_up])))
     for stem, (lift, mesh) in sorted(groups.items()):
         p = obj_dir / f'{stem}.obj'
         try:
@@ -1767,14 +1807,8 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                 lamps.append((i, w, 9, True))
         if not lamps:
             continue
-        T, lits = [], []
-        for s, ml in mesh:
-            if s not in tri_cache:
-                tri_cache[s] = _obj_lens_data(obj_dir / f'{s}.obj')
-            t, shine = tri_cache[s]
-            if len(t):
-                T.append(t + np.array([0.0, ml - lift, 0.0])); lits.append((len(t), shine))
-        if not T:                                         # lights placed by themselves: the rest of a split building (ESSA's
+        some, T, shine = near_by[stem]
+        if not some:                                      # lights placed by themselves: the rest of a split building (ESSA's
             for i, w, di, glow in lamps:                  # hangar area), an overlay on another model's terminal (CYYC)
                 try:
                     if float(w[3]) >= BARE_LAMP_MIN_M:
@@ -1782,10 +1816,7 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                 except ValueError:
                     pass
             continue
-        shine = None                                      # any part's night texture marks the lenses; a part without one is dark
-        if any(x is not None for _, x in lits):
-            shine = np.concatenate([x if x is not None else np.zeros(n) for n, x in lits])
-        T = np.vstack(T); lo, hi = T.min(1) - SEAT_MAX_M, T.max(1) + SEAT_MAX_M
+        lo, hi = T.min(1) - SEAT_MAX_M, T.max(1) + SEAT_MAX_M
         changed, done, used = False, {}, []
         glow_at = {tuple(w[2:5]) for _, w, _, g in lamps if g}
         for i, w, di, glow in lamps:
@@ -1899,8 +1930,10 @@ def _aim_at_stands(pack, obj_dir):
         return 0
     places = _piece_placements(pack)
     lo_t, hi_t = (np.radians(a) for a in STAND_TILT_DEG)
-    aimed = 0
-    for p in sorted(obj_dir.glob('*.obj')):
+    aimed = 0; files = sorted(obj_dir.glob('*.obj')); lamps = _lamp_lines(files)
+    for p in files:
+        if not any(l.startswith('LIGHT_PARAM spot_params_sp_pm') for l in lamps.get(p, ())):
+            continue
         at = places.get(p.stem)
         if not at or len({(round(a, 6), round(b, 6), round(h, 1)) for a, b, h in at}) != 1:
             continue                              # not placed, or placed more than once: one aim can't suit every copy
@@ -1969,13 +2002,31 @@ OWN_LIGHT_M = 3.0
 
 def _light_lines(obj_dir):
     """{obj path: set of its LIGHT_PARAM lines}, the lights before the passes above add any."""
-    out = {}
-    for q in obj_dir.glob('*.obj'):
+    _lamps.clear()
+    return {q: {l.strip() for l in L} for q, L in _lamp_lines(sorted(obj_dir.glob('*.obj'))).items()}
+
+
+_lamps = {}
+
+
+def _read_lamps(path):
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size), [l for l in path.read_text(errors='replace').split('\n') if l.startswith('LIGHT_PARAM')]
+    except OSError:
+        return None, None
+
+
+def _lamp_lines(paths):
+    """{path: its LIGHT_PARAM lines}; only files written since the last time are read again"""
+    def now(p):
         try:
-            out[q] = {l.strip() for l in q.read_text(errors='replace').splitlines() if l.startswith('LIGHT_PARAM')}
+            st = p.stat(); return st.st_mtime_ns, st.st_size
         except OSError:
-            pass
-    return out
+            return None
+    old = [p for p in paths if p not in _lamps or _lamps[p][0] != now(p)]
+    _lamps.update(zip(old, finish_pool.each(_read_lamps, [(p,) for p in old], least=200)))
+    return {p: _lamps[p][1] for p in paths if _lamps[p][1] is not None}
 
 
 def _xyz(line):
@@ -2033,10 +2084,10 @@ def _drop_doubled_lights(pack, obj_dir, before):
         return any((a - e) ** 2 + (b - n) ** 2 + (c - y) ** 2 < OWN_LIGHT_M ** 2
                    for di in (-1, 0, 1) for dj in (-1, 0, 1) for a, b, c in grid.get((ci + di, cj + dj), ()))
 
-    dropped = 0
-    for q in sorted(obj_dir.glob('*.obj')):
+    dropped = 0; files = sorted(obj_dir.glob('*.obj')); lamps = _lamp_lines(files)
+    for q in files:
         at = places.get(q.stem)
-        if not at:
+        if not at or all(l.strip() in before.get(q, ()) for l in lamps.get(q, ())):
             continue
         L = q.read_text(errors='replace').split('\n')
         old = before.get(q, set())
@@ -2066,8 +2117,10 @@ FLOOD_MERGE_M, FLOOD_MERGE_DY_M, FLOOD_MERGE_COS, FLOOD_MERGE_MAX_CD = 4.0, 2.0,
 
 def _merge_floods(obj_dir):
     """Merge each OBJ's close spot_params_sp_pm floods into one. Returns the number of spills removed."""
-    removed = 0
-    for q in sorted(obj_dir.glob('*.obj')):
+    removed = 0; files = sorted(obj_dir.glob('*.obj')); lamps = _lamp_lines(files)
+    for q in files:
+        if sum(l.startswith('LIGHT_PARAM spot_params_sp_pm') for l in lamps.get(q, ())) < 2:
+            continue
         L = q.read_text(errors='replace').split('\n')
         F = []                                                        # (line index, pos, cd, dir)
         for i, l in enumerate(L):
@@ -2117,53 +2170,79 @@ def _far_models_aside(obj_dir):
         away.rmdir()
 
 
+def _first_look(p):
+    """(a solid pane object?, the names of its night textures, (look, painted room) of a see-through glass object not done yet)"""
+    _looks.clear()
+    L = p.read_text(errors='replace').splitlines()
+    solid = bool(GLASS_NAME_RE.search(p.name)) and not any(l.strip() == 'ATTR_blend' for l in L); found = None
+    if not any(l.startswith(MARK) for l in L[:6]) and _is_glass(p, L):
+        parallax = any(l.startswith('TEXTURE ') and PARALLAX_TAG in l for l in L)
+        look = DAY_RGBA if parallax else _look_of(p, L)
+        if look is None and any(l.startswith('TEXTURE ') and ROOMED_TAG in l for l in L): look = DAY_RGBA
+        if look is None: solid += 1
+        else: found = look, parallax
+    return int(solid), [l.split(None, 1)[1].split('/')[-1] for l in L if l.startswith('TEXTURE_LIT ')], found
+
+
+def _mark(p):
+    L = p.read_text(errors='replace').splitlines()
+    if not any(l.startswith(MARK) for l in L[:6]):
+        L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules'); p.write_text('\n'.join(L) + '\n')
+
+
+def _glaze(todo):
+    """The glass objects [(path, texture, painted room)] of one building piece: panes two of them both draw kept once, those in an
+    opaque surface's plane moved off it, then the day and night glass. Returns (dropped, moved, objects, night panes, the piece's roofs)."""
+    files = {p: p.read_text(errors='replace').splitlines() for p, _, _ in todo}; glass = set(files); inner = 0
+    dropped = _drop_glass_overlaps(files, None); moved = _separate_from_opaque(files, todo[0][0].parent)
+    if dropped or moved:                                  # the measuring below reads them from the folder
+        for p, L in files.items():
+            p.write_text('\n'.join(L) + '\n')
+    for p, tex, parallax in todo:
+        L, _ = _glass_obj(files[p], tex)
+        L, k = _inner_panes(L, _model_centre(p), _model_cover(p, glass), _model_furnished(p, glass), _building_kind(p.name), shell=parallax)
+        inner += k; L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules'); p.write_text('\n'.join(L) + '\n')
+    key = _piece(todo[0][0])
+    return dropped, moved, len(todo), inner, {key: _covers[key]} if key in _covers else {}
+
+
+def _soften(f):
+    """(the name of a dimmed copy of a night texture, whether that one is dark but for small spots); re-running never dims twice"""
+    soft = f.with_name(f.stem + SOFT_SUFFIX)
+    if not soft.exists() or soft.stat().st_mtime < f.stat().st_mtime:
+        a = np.asarray(Image.open(f).convert('RGBA')).astype(np.float32)
+        a[..., :3] *= SOFT
+        Image.fromarray(a.round().astype(np.uint8), 'RGBA').save(soft)
+    return soft.name, _sparse(soft)
+
+
 def apply(pack, log=lambda m, lvl='info': print(m)):
+    with finish_pool.open_pool():
+        return _apply(pack, log)
+
+
+def _apply(pack, log):
     pack = Path(pack); obj_dir, tex_dir = pack / 'objects', pack / 'textures'
     _write_glass_textures(tex_dir); _covers.clear(); _furnished.clear(); _centres.clear(); _looks.clear()
-    glass = inner = solid = 0; lit_used = {}; looks = {}
-    # panes two glass objects of one model both draw: kept once (before the day/night glass rewrite below)
-    fresh = {}
-    for p in sorted(obj_dir.glob('*.obj')):
-        L = p.read_text(errors='replace').splitlines()
-        solid += bool(GLASS_NAME_RE.search(p.name)) and not any(l.strip() == 'ATTR_blend' for l in L)
-        if not any(l.startswith(MARK) for l in L[:6]) and _is_glass(p, L):
-            parallax = any(l.startswith('TEXTURE ') and PARALLAX_TAG in l for l in L)
-            look = DAY_RGBA if parallax else _look_of(p, L)
-            if look is None and any(l.startswith('TEXTURE ') and ROOMED_TAG in l for l in L): look = DAY_RGBA
-            if look is None: solid += 1; continue
-            fresh[p] = L; looks[p] = (look, parallax)
-    _looks.clear()
-    overlaps = _drop_glass_overlaps(fresh, log)
-    separated = _separate_from_opaque(fresh, obj_dir)
-    for p, L in fresh.items():
-        if overlaps or separated:
-            p.write_text('\n'.join(L) + '\n')
-    glass_files = set(fresh)
-    for p in sorted(obj_dir.glob('*.obj')):
-        L = p.read_text(errors='replace').splitlines()
-        for l in L:
-            if l.startswith('TEXTURE_LIT '):
-                lit_used.setdefault(l.split(None, 1)[1].split('/')[-1], []).append((p, 0))
-        if any(l.startswith(MARK) for l in L[:6]):
-            continue
-        if p in looks:
-            look, parallax = looks[p]
-            L, n = _glass_obj(L, _look_texture(tex_dir, look))
-            L, k = _inner_panes(L, _model_centre(p), _model_cover(p, glass_files), _model_furnished(p, glass_files),
-                                 _building_kind(p.name), shell=parallax)
-            glass += 1; inner += k
-        L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules')
-        p.write_text('\n'.join(L) + '\n')
-    decks = sum(_hard_decks(p) for p in sorted(obj_dir.glob('*.obj')) if BRIDGE_RE.search(p.name))
-    giants = _drop_giant_sheets_all(sorted(obj_dir.glob('*.obj')))
+    glass = inner = solid = 0; lit_used = {}; looks = {}; pieces = {}
+    files = sorted(obj_dir.glob('*.obj'))
+    for p, (is_solid, lits, look) in zip(files, finish_pool.each(_first_look, [(p,) for p in files])):
+        solid += is_solid
+        for l in lits: lit_used.setdefault(l, []).append((p, 0))
+        if look:
+            looks[p] = look; pieces.setdefault(_piece(p) or p, []).append(p)
+    glass_files = set(looks)
+    jobs = [([(p, _look_texture(tex_dir, looks[p][0]), looks[p][1]) for p in ps],) for ps in pieces.values()]
+    overlaps = separated = 0
+    for key, (o, m, n, k, top) in zip(pieces, finish_pool.each(_glaze, jobs, least=4)):
+        overlaps += o; separated += m; glass += n; inner += k; _covers.update(top)
+    finish_pool.each(_mark, [(p,) for p in files if p not in glass_files])
+    decks = sum(finish_pool.each(_hard_decks, [(p,) for p in files if BRIDGE_RE.search(p.name)]))
+    giants = _drop_giant_sheets_all(files)
     kept = dimmed = dropped = 0
-    def soften(f):                              # a dimmed copy: re-running never dims twice
-        soft = f.with_name(f.stem + SOFT_SUFFIX)
-        if not soft.exists() or soft.stat().st_mtime < f.stat().st_mtime:
-            a = np.asarray(Image.open(f).convert('RGBA')).astype(np.float32)
-            a[..., :3] *= SOFT
-            Image.fromarray(a.round().astype(np.uint8), 'RGBA').save(soft)
-        return soft.name
+    maps = [f for f in (tex_dir / n for n in {**lit_used, GLASS_LIT: 0}) if f.suffix.lower() == '.png' and f.exists()]
+    sparse = {f.name for f, x in zip(maps, finish_pool.each(_sparse, [(f,) for f in maps])) if x}
+    soften, relit = {}, []                      # {texture: None}, [(objects, its name, a dimmed copy instead or none)]
     for p in sorted(obj_dir.glob('*parallax_interior_rooms*.obj')):             # mesh_convert/rooms.py: lit by its own picture
         L = p.read_text(errors='replace').splitlines()
         k = next((i for i, l in enumerate(L) if l.startswith('TEXTURE_LIT ')), None)
@@ -2176,25 +2255,29 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         if LAMP_RE.search(name) or name.endswith(SOFT_SUFFIX) or name.startswith('xpab_') or name.endswith(GLOW_SUFFIX):
             kept += not name.endswith(SOFT_SUFFIX); continue
         f = tex_dir / name
-        if f.suffix.lower() == '.png' and f.exists() and _sparse(f):
+        if f.suffix.lower() == '.png' and f.exists() and name in sparse:
             panes = [x for x in refs if x[0] not in glass_files and GLASS_NAME_RE.search(x[0].name)]
-            if panes: _relit(panes, name, soften(f)); dimmed += 1        # a few lit windows on solid glass are no lamps
+            if panes: soften[f] = 1; relit.append((panes, name, True)); dimmed += 1        # a few lit windows on solid glass are no lamps
             kept += 1; continue                  # lamp lenses and signs on a dark map (FSS *_LM): the fixtures glow themselves
         if f.suffix.lower() == '.png' and f.exists():
-            _relit(refs, name, soften(f)); dimmed += 1
+            soften[f] = 1; relit.append((refs, name, True)); dimmed += 1
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
-            _relit(refs, name, None); dropped += 1
+            relit.append((refs, name, False)); dropped += 1
+    soft = dict(zip((f.name for f in soften), finish_pool.each(_soften, [(f,) for f in soften], least=4)))
+    finish_pool.each(_relit, [([r], n, soft[n][0] if dim else None) for refs, n, dim in relit for r in refs])
+    sparse |= {n for n, x in soft.values() if x}
     with _far_models_aside(obj_dir):
         own_lights = _light_lines(obj_dir)
-        fixtures, lit_pieces = _fixture_lights(obj_dir, tex_dir, glass_files)
-        floods = _lens_floods(obj_dir, tex_dir)
+        fixtures, lit_pieces = _fixture_lights(obj_dir, tex_dir, glass_files, sparse)
+        floods = _lens_floods(obj_dir, tex_dir, sparse)
         masts = _mast_heads(obj_dir)
         doubled = _drop_doubled_lights(Path(pack), obj_dir, own_lights)
         merged = _merge_floods(obj_dir)
         aimed = _aim_at_stands(Path(pack), obj_dir)
         bare = _hide_bare_lamps(Path(pack), obj_dir)
-        seated, unhoused = _seat_lights_in_fixtures(Path(pack), obj_dir)
-        lenses, lens_glows, strays = _light_lenses(Path(pack), obj_dir)
+        shapes = _placed_shapes(pack, obj_dir)
+        seated, unhoused = _seat_lights_in_fixtures(Path(pack), obj_dir, shapes)
+        lenses, lens_glows, strays = _light_lenses(Path(pack), obj_dir, shapes)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     log(f'XP rules: {glass} see-through glass object(s) -> kit day glass in {len({k for k, _ in looks.values()})} tint(s) of the package, '
         f'{solid} solid one(s) left as authored; hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '

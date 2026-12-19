@@ -20,12 +20,13 @@ everything past the tile edge.
 
 Added in the shizumaat fork (XPAirportBuilder), MIT like the rest.
 """
-import json, math, os, re, struct
+import functools, json, math, os, pickle, re, struct
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
+import finish_pool
 import geo_transform
 import pol_writer
 from mesh_convert import mesh_ir
@@ -256,7 +257,9 @@ def _sample(tex, u, v):
     x = (u % 1.0) * w - 0.5; y = (v % 1.0) * h - 0.5
     x0 = np.floor(x).astype(np.int64); y0 = np.floor(y).astype(np.int64); fx = (x - x0)[:, None]; fy = (y - y0)[:, None]
     x0 %= w; y0 %= h; x1 = (x0 + 1) % w; y1 = (y0 + 1) % h
-    return (tex[y0, x0] * (1 - fx) + tex[y0, x1] * fx) * (1 - fy) + (tex[y1, x0] * (1 - fx) + tex[y1, x1] * fx) * fy
+    if tex.dtype == np.uint8: at = lambda b, a: tex[b, a].astype(np.float32) / 255.0      # a worker's: see _store
+    else: at = lambda b, a: tex[b, a]
+    return (at(y0, x0) * (1 - fx) + at(y0, x1) * fx) * (1 - fy) + (at(y1, x0) * (1 - fx) + at(y1, x1) * fx) * fy
 
 
 def _raster(cv, X, Y, mi, tex, UV, C, T):
@@ -299,6 +302,37 @@ def _to_tile(P, lat, lon, hdg, tile_lat, tile_lon, m_lat, m_lon):
     return (lon + rx / pm_lon - tile_lon) * m_lon, (lat - rz / pm_lat - tile_lat) * m_lat
 
 
+def _store(tex, path):
+    """a texture as bytes in a file the worker processes map, so they all share one copy of it"""
+    np.save(path, (tex * 255).round().astype(np.uint8)); return str(path)
+
+
+@functools.lru_cache(maxsize=1)
+def _load_tile(path):
+    with open(path, 'rb') as f:
+        placed, files = pickle.load(f)
+    # each layer's triangles' boxes once, not for every square
+    return [(E, N, mi, files.get(mi['albedo']), UV, C, T, E[T].min(1), E[T].max(1), N[T].min(1), N[T].max(1)) for E, N, mi, UV, C, T in placed]
+
+
+@functools.lru_cache(maxsize=None)
+def _mapped(path):
+    return np.load(path, mmap_mode='r')
+
+
+def _bake_square(tile_file, qe0, qn0, res, px, out):
+    """Paint one square of the ground (its south-west corner, m) into out; False when nothing is there"""
+    S = res * px; cv = None
+    for E, N, mi, tex, UV, C, T, e_lo, e_hi, n_lo, n_hi in _load_tile(tile_file):
+        keep = (e_hi >= qe0) & (e_lo <= qe0 + S) & (n_hi >= qn0) & (n_lo <= qn0 + S)
+        if keep.any():
+            if cv is None: cv = np.zeros((px, px, 4), np.float32)
+            _raster(cv, (E - qe0) / res, (qn0 + S - N) / res, mi, _mapped(tex) if tex else None, UV, C, T[keep])
+    if cv is None or cv[..., 3].max() <= 0.004: return False
+    Image.fromarray((np.clip(cv, 0, 1) * 255 + .5).astype(np.uint8), 'RGBA').save(out, compress_level=3)
+    return True
+
+
 def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15, px=2048, log=print, skip=None):
     """ground: {model stem: primitives}; placements: [(stem, lat, lon, hdg)].
     Writes textures and .pol files; returns {(tile_lat, tile_lon): [DSF polygon dicts]}"""
@@ -319,7 +353,7 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
         lat, lon = it[0], it[1]
         for tl in {(math.floor(lat), math.floor(lon))} | {(math.floor(lat) + a, math.floor(lon) + b) for a in (-1, 0, 1) for b in (-1, 0, 1)}:
             tiles.setdefault(tl, None)
-    n_tex = 0
+    n_tex = 0; stored = {}
     for (tl_lat, tl_lon) in sorted(tiles):
         m_lat, m_lon = geo_transform.metres_per_degree(tl_lat + 0.5)
         placed = []
@@ -331,26 +365,28 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
         e0, e1 = max(0.0, min(p[0].min() for p in placed)), min(m_lon, max(p[0].max() for p in placed))
         n0, n1 = max(0.0, min(p[1].min() for p in placed)), min(m_lat, max(p[1].max() for p in placed))
         polys = []
-        for kx in range(int(e0 // S), int(e1 // S) + 1):
-            for kn in range(int(n0 // S), int(n1 // S) + 1):
-                qe0, qn0 = kx * S, kn * S
-                cv = np.zeros((px, px, 4), np.float32)
-                for E, N, mi, UV, C, T in placed:
-                    TE, TN = E[T], N[T]
-                    keep = (TE.max(1) >= qe0) & (TE.min(1) <= qe0 + S) & (TN.max(1) >= qn0) & (TN.min(1) <= qn0 + S)
-                    if keep.any():
-                        _raster(cv, (E - qe0) / res, (qn0 + S - N) / res, mi, texs.get(mi['albedo']), UV, C, T[keep])
-                if cv[..., 3].max() <= 0.004: continue
-                name = f'ground_bake_{tl_lat:+03d}{tl_lon:+04d}_{kx}_{kn}.png'
-                Image.fromarray((np.clip(cv, 0, 1) * 255 + .5).astype(np.uint8), 'RGBA').save(tex_dir / name, compress_level=3)
-                pol = pol_writer.write_pol_for_texture(polygons_dir, name, layer_group='taxiways')
-                # the square, clipped to the tile (squares are aligned with it, so clipping is a rectangle)
-                ce0, ce1 = max(qe0, 0.0), min(qe0 + S, m_lon); cn0, cn1 = max(qn0, 0.0), min(qn0 + S, m_lat)
-                def pt(e, n):
-                    return (tl_lon + e / m_lon, tl_lat + n / m_lat, (e - qe0) / S, (n - qn0) / S)
-                a, b, c, d = pt(ce0, cn0), pt(ce1, cn0), pt(ce1, cn1), pt(ce0, cn1)
-                polys += [{'pol_path': pol, 'points': [a, b, c]}, {'pol_path': pol, 'points': [a, c, d]}]
-                n_tex += 1
+        Path(scratch).mkdir(parents=True, exist_ok=True)
+        for n in sorted({p[2]['albedo'] or '' for p in placed} - stored.keys()):
+            tex = texs.get(n or None)
+            stored[n] = None if tex is None else _store(tex, Path(scratch) / f'bake_{len(stored)}.npy')
+        tile_file = Path(scratch) / f'bake_{tl_lat}_{tl_lon}.pkl'
+        with open(tile_file, 'wb') as f:
+            pickle.dump((placed, {n or None: q for n, q in stored.items()}), f, pickle.HIGHEST_PROTOCOL)
+        squares = [(kx, kn) for kx in range(int(e0 // S), int(e1 // S) + 1) for kn in range(int(n0 // S), int(n1 // S) + 1)]
+        names = [f'ground_bake_{tl_lat:+03d}{tl_lon:+04d}_{kx}_{kn}.png' for kx, kn in squares]
+        drawn = finish_pool.each(_bake_square, [(str(tile_file), kx * S, kn * S, res, px, str(tex_dir / name))
+                                                for (kx, kn), name in zip(squares, names)], least=4)
+        for (kx, kn), name, there in zip(squares, names, drawn):
+            if not there: continue
+            qe0, qn0 = kx * S, kn * S
+            pol = pol_writer.write_pol_for_texture(polygons_dir, name, layer_group='taxiways')
+            # the square, clipped to the tile (squares are aligned with it, so clipping is a rectangle)
+            ce0, ce1 = max(qe0, 0.0), min(qe0 + S, m_lon); cn0, cn1 = max(qn0, 0.0), min(qn0 + S, m_lat)
+            def pt(e, n):
+                return (tl_lon + e / m_lon, tl_lat + n / m_lat, (e - qe0) / S, (n - qn0) / S)
+            a, b, c, d = pt(ce0, cn0), pt(ce1, cn0), pt(ce1, cn1), pt(ce0, cn1)
+            polys += [{'pol_path': pol, 'points': [a, b, c]}, {'pol_path': pol, 'points': [a, c, d]}]
+            n_tex += 1
         if polys:
             out[(tl_lat, tl_lon)] = polys
             log(f'Ground bake: tile {tl_lat:+03d}{tl_lon:+04d}: {len(polys) // 2} texture(s) at {res:g} m/px', 'info')

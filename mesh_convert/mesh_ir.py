@@ -161,11 +161,15 @@ def write_obj8(ir: MeshIR, obj_path: Path) -> None:
             lines.append(ir.decal + "\n")
         lines.append("\n")
         lines.append(f"POINT_COUNTS {len(ir.positions)} 0 0 {len(ir.indices)}\n\n")
-        for (x, y, z), (nx, ny, nz), (u, v) in zip(ir.positions, ir.normals, ir.uvs):
-            lines.append(f"VT {x:.5f} {y:.5f} {z:.5f} {nx:.5f} {ny:.5f} {nz:.5f} {u:.5f} {v:.5f}\n")
+        n = min(len(ir.positions), len(ir.normals), len(ir.uvs))
+        rows = np.concatenate([np.asarray(a, dtype=np.float64).reshape(len(a), w)[:n]
+                               for a, w in ((ir.positions, 3), (ir.normals, 3), (ir.uvs, 2))], axis=1)
+        for k in range(0, n, 50_000):                            # in blocks: one format call for many lines is several times faster
+            part = rows[k:k + 50_000]
+            lines.append(("VT" + " %.5f" * 8 + "\n") * len(part) % tuple(part.ravel().tolist()))
         lines.append("\n")
-        for i in ir.indices:
-            lines.append(f"IDX {int(i)}\n")
+        idx = np.asarray(ir.indices).astype(np.int64).ravel().tolist()
+        lines.append("IDX %d\n" * len(idx) % tuple(idx))
         lines.append("\n")
 
         if ir.lod_far and not ir.draped:

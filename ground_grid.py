@@ -202,8 +202,9 @@ class Grid:
         with np.load(path) as f:
             lat0, lon0, dlat, dlon = (float(v) for v in f["meta"])
             keys = [tuple(int(v) for v in k) for k in f["keys"]]
-            blocks = {k: f["z"][n].copy() for n, k in enumerate(keys)}
-            levelled = {k: f["lev"][n].copy() for n, k in enumerate(keys)}
+            z, lev = f["z"], f["lev"]      # once: every f[...] reads the whole array from the file again
+            blocks = {k: z[n].copy() for n, k in enumerate(keys)}
+            levelled = {k: lev[n].copy() for n, k in enumerate(keys)}
         return cls(lat0, lon0, dlat, dlon, blocks, levelled)
 
 
