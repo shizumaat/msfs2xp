@@ -8,7 +8,7 @@ being converted -- ASOBO taxiway/runway edge lights, the PAPI, generic
 apron clutter linked only by GUID. The converter (main.py) writes every
 such still-unresolved object to
 
-    <package>/unresolved_objects.json
+    <msfs2xp data folder>/_unresolved/<package>/unresolved_objects.json
 
 (with a friendly name where it can resolve one, a use-count, and a set of
 [lat,lon] sample positions). This tool reads that file, shows each object
@@ -38,6 +38,8 @@ import sys
 import threading
 from pathlib import Path
 
+import app_paths
+
 # Map preview is optional -- the picker still works fully without it.
 try:
     from PIL import Image, ImageTk, ImageDraw  # noqa: F401
@@ -64,13 +66,22 @@ def obj_key(title, guid):
 # --------------------------------------------------------------------------
 # data files
 # --------------------------------------------------------------------------
+def _read_note(pkg, name):
+    """A list the converter left for this package; conversions before 2026-12-19 wrote it into the package itself"""
+    for folder in (app_paths.unresolved_dir(pkg), Path(pkg)):
+        try:
+            return json.loads((folder / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def load_unresolved(pkg: Path):
     """[{key,title,guid,count,positions}], newest conversion's list,
     most-used first. `positions` is a list of [lat,lon] (may be empty on
     an older file that predates the field)."""
-    try:
-        raw = json.loads((pkg / "unresolved_objects.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    raw = _read_note(pkg, "unresolved_objects.json")
+    if raw is None:
         return []
     objs = raw.get("objects", raw) if isinstance(raw, dict) else raw
     out = []
@@ -98,13 +109,8 @@ def load_map_base(pkg: Path):
      marker per placed object, in world coords, so the picker draws a
     top-down airport map without re-parsing the DSF. None if the file
     isn't there (older conversion)."""
-    try:
-        raw = json.loads((pkg / "unresolved_map.json").read_text(encoding="utf-8"))
-        if isinstance(raw, dict) and raw.get("bounds"):
-            return raw
-    except (OSError, ValueError):
-        pass
-    return None
+    raw = _read_note(pkg, "unresolved_map.json")
+    return raw if isinstance(raw, dict) and raw.get("bounds") else None
 
 
 def load_existing(pkg: Path):
@@ -576,7 +582,7 @@ def run_list(pkg: Path, xp_root: Path):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Pick X-Plane library replacements for unresolved MSFS objects.")
     ap.add_argument("package", nargs="?", default=os.environ.get("MSFS2XP_PKG", _DEFAULT_PKG),
-                    help="MSFS package dir (contains unresolved_objects.json)")
+                    help="MSFS package dir")
     ap.add_argument("--xplane", default=None, help="X-Plane install root (else $MSFS2XP_XPLANE_ROOT)")
     ap.add_argument("--list", action="store_true", help="print and exit, no GUI")
     args = ap.parse_args(argv)

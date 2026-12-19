@@ -2668,7 +2668,7 @@ def _run_pipeline(opts, hooks):
         # substitution -- collected by (guid, normalized title) so the
         # companion pick_replacements.py browser can list each distinct
         # missing object once with a real count. Written to
-        # unresolved_objects.json in the source package dir at the end
+        # unresolved_objects.json (app_paths.unresolved_dir) at the end
         # of this step.
         unresolved_objects = {}
         unmatched_placements = []  # the actual placement dicts, for re-resolution after the mid-run prompt
@@ -3167,18 +3167,19 @@ def _run_pipeline(opts, hooks):
         if unmatched_guid_samples:
             hooks.log(f"Warning: {len(unmatched_guid_samples)} unique GUIDs had placements but no matching extracted model.", "warning")
 
-        # Write the list of still-unresolved objects to the source
-        # package dir so the companion pick_replacements.py browser can
+        # Write the list of still-unresolved objects to the converter's
+        # own data folder (never to the source package) so the companion pick_replacements.py browser can
         # let the user map each one to an X-Plane library object (e.g.
         # ASOBO taxiway/runway lights, the PAPI -- assets that simply
         # aren't in the package) and have it applied on the next run.
         try:
-            unresolved_path = pkg / "unresolved_objects.json"
+            unresolved_path = app_paths.unresolved_dir(pkg) / "unresolved_objects.json"
             if unresolved_objects:
+                unresolved_path.parent.mkdir(parents=True, exist_ok=True)
                 payload = {
                     "_comment": "Objects this conversion could not match to any converted geometry or "
                                 "substitution. Run pick_replacements.py to map them to X-Plane library "
-                                "paths; that writes object_replacements.json next to this file, which "
+                                "paths; that writes object_replacements.json into the package, which "
                                 "the converter reads on the next run. 'positions' are [lat,lon] samples "
                                 "(capped at 400) for the picker's map view; 'output' is the converted "
                                 "pack the map draws its pavement from.",
@@ -3234,7 +3235,7 @@ def _run_pipeline(opts, hooks):
                 if len(_pool) >= 2:
                     _la = [p[0] for p in _pool]
                     _lo = [p[1] for p in _pool]
-                    (pkg / "unresolved_map.json").write_text(json.dumps({
+                    (app_paths.unresolved_dir(pkg) / "unresolved_map.json").write_text(json.dumps({
                         "bounds": [min(_la), max(_la), min(_lo), max(_lo)],
                         "pavement_pts": _pav, "context": _ctx,
                     }), encoding="utf-8")
@@ -3245,7 +3246,7 @@ def _run_pipeline(opts, hooks):
                          f"back to plotting positions only)", "info")
         else:
             try:
-                (pkg / "unresolved_map.json").unlink()
+                (app_paths.unresolved_dir(pkg) / "unresolved_map.json").unlink()
             except OSError:
                 pass
 

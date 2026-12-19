@@ -77,6 +77,13 @@ def temp_dir():
     return data_root() / "_temp"
 
 
+def unresolved_dir(pkg):
+    """Where a package's unresolved_objects.json and unresolved_map.json go (for pick_replacements.py). Not in the package: the
+    source is never written to."""
+    pkg = Path(pkg).expanduser().resolve()
+    return data_root() / "_unresolved" / f"{pkg.name}-{hashlib.sha1(str(pkg).encode()).hexdigest()[:8]}"
+
+
 def config_file():
     return data_root() / "msfs2xp_config.json"
 

@@ -7,6 +7,7 @@ object_replacements.json) is plain and testable.
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import pick_replacements as pr
@@ -31,6 +32,15 @@ class TestLoadUnresolved(unittest.TestCase):
                 ]}), encoding="utf-8")
             got = pr.load_unresolved(d)
             self.assertEqual([o["title"] for o in got], ["Common", "Rare"])
+
+    def test_the_converters_list_is_read_from_its_own_folder_first(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg, notes = Path(td) / "pkg", Path(td) / "notes"
+            for d, title in ((pkg, "Old"), (notes, "New")):
+                d.mkdir()
+                (d / "unresolved_objects.json").write_text(json.dumps({"objects": [{"title": title, "count": 1}]}), encoding="utf-8")
+            with mock.patch.object(pr.app_paths, "unresolved_dir", lambda p: notes):
+                self.assertEqual([o["title"] for o in pr.load_unresolved(pkg)], ["New"])
 
     def test_missing_file_returns_empty(self):
         with tempfile.TemporaryDirectory() as td:
