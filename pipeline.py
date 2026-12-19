@@ -1986,6 +1986,7 @@ class PipelineOptions:
     # The package's rigged jetways become working X-Plane 12 jetways with
     # their own look (jetway_rig.py) instead of static objects.
     usable_jetways: bool = True
+    distance_models: bool = True        # fork: the packages' lighter levels of detail, drawn far away
     # Small emissive lamps without a light source get a night halo.
     lamp_glow: bool = True
     # A lights-only model placed near a lamp post is attached to its lamp.
@@ -2453,6 +2454,27 @@ def _run_pipeline(opts, hooks):
                 if cand:
                     return cand
             return st  # None or an unconverted stem -> falls through to the picker
+
+        # fork: the packages' own lighter levels beyond a distance (distance_models.py)
+        if opts.distance_models and total_models:
+            try:
+                import distance_models
+
+                def _convert_far(paths):
+                    with ProcessPoolExecutor(max_workers=pool_worker_count()) as ex:
+                        jobs = [ex.submit(cached_convert, g, obj_dir, tex_dir, external_textures_root, "0.0", "180.0", "0.0",
+                                          opts.disable_cache, opts.static_doors, opts.glass_opacity, False, flood_ref)
+                                for g in paths]
+                        for g, job in zip(paths, jobs):
+                            try:
+                                yield job.result(timeout=120.0)
+                            except Exception as e:
+                                hooks.log(f"Distance model {g.stem} not converted ({e}).", "warning")
+                                yield None
+                distance_models.attach(temp_dir, obj_dir, converted_stems_map, offsets, all_placements, _resolve_original_stem,
+                                       _convert_far, log=hooks.log)
+            except Exception as e:
+                hooks.log(f"Distance models skipped ({e}).", "warning")
 
         # Scaled placements: a DSF placement can't scale an object, so every
         # (model, scale) actually placed gets its own copy with the scale
@@ -3993,7 +4015,10 @@ def _run_pipeline(opts, hooks):
                 getattr(hooks, "stage", lambda n: None)("xp_rules")
                 xp_rules.apply(out, log=hooks.log)
             except Exception as e:
-                hooks.log(f"XP rules pass failed ({e}).", "warning")
+                import traceback
+                _at = traceback.extract_tb(e.__traceback__)[-1]
+                hooks.log(f"XP rules pass failed ({e}; {_at.name}, line {_at.lineno}): the lights and glass of this pack are "
+                          f"not finished.", "error")
 
         try:
             getattr(hooks, "stage", lambda n: None)("pow2")

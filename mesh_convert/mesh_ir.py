@@ -100,6 +100,7 @@ class MeshIR:
     no_shadow: bool = False
     # Draw distance (ATTR_LOD 0 <lod_far>) for small props; None = always drawn.
     lod_far: float | None = None
+    lod_near: float | None = None     # drawn only beyond this (distance_models)
     footprint_area_m2: float | None = None
     proximity_dataref: str | None = None
 
@@ -165,7 +166,10 @@ def write_obj8(ir: MeshIR, obj_path: Path) -> None:
         lines.append("\n")
 
         if ir.lod_far and not ir.draped:
-            lines.append(f"ATTR_LOD 0 {ir.lod_far:.0f}\n")
+            near = getattr(ir, "lod_near", None)
+            if near:                                       # X-Plane wants the first range to start at 0: an empty one
+                lines.append(f"ATTR_LOD 0 {near:.0f}\n")
+            lines.append(f"ATTR_LOD {near or 0:.0f} {ir.lod_far:.0f}\n")
         if ir.double_sided:
             lines.append("ATTR_no_cull\n")
         if ir.alpha_mode == "BLEND":

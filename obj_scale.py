@@ -88,6 +88,9 @@ def make_scaled_variant(obj_dir, stem, scale):
             ir = mesh_ir.load(ir_path)
             ir.name = new_stem
             ir.positions = ir.positions * scale
+            for k in ("lod_near", "lod_far"):              # as the text above, or a fitted copy switched elsewhere
+                if getattr(ir, k, None):
+                    setattr(ir, k, getattr(ir, k) * scale)
             for light in ir.lights:
                 light.pos = tuple(c * scale for c in light.pos)
                 light.size = light.size * scale

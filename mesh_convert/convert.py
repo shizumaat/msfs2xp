@@ -31,7 +31,7 @@ except ImportError:
 import gpu_accel
 from .draped_ranking import draped_layer_offset, rank_draped_layer_offsets
 from . import mesh_ir as mesh_ir_module
-from . import autoplay, skin_pose
+from . import autoplay, detail_bake, lod_sheet, skin_pose, vertex_shade
 
 # zlib level for written PNGs: 3 writes ~30% faster than the default 6 for ~3% more bytes (level 1: +46% bytes)
 PNG_LEVEL = 3
@@ -1471,6 +1471,18 @@ def flat_normal_for(textures_dir, comp_name, metallic, rough):
         return None
 
 
+_INDOORS = re.compile(r"interior|indoor|inside|(?<![a-z])int(?![a-z])", re.I)
+
+
+def casts_no_shadow(mat, model_name=""):
+    """fork: noCastShadow as authored, for what throws no shadow worth seeing: blended sheets (decals, glass, glows) and interiors.
+    Packages also set it on solid things outside to save MSFS the work (LIRF's lorries and tugs, ESSA's taxi signs); those keep
+    their shadow, or they look as if they float (owner 2026-12-19)."""
+    if not ((mat.get("extensions") or {}).get("ASOBO_material_shadow_options") or {}).get("noCastShadow"):
+        return False
+    return mat.get("alphaMode") == "BLEND" or bool(_INDOORS.search(f"{model_name} {mat.get('name') or ''}"))
+
+
 def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor, roughness_factor,
                           normal_scale=1.0):
     """X-Plane normal map in its NORMAL_METALNESS layout: red/green the
@@ -2195,7 +2207,38 @@ def extract_image(gltf, buffers, image_index, glb_path, textures_dir, external_t
     return out_name
 
 
-def apply_color_factor(png_path, factor_rgb_255):
+def _bake_detail(builder, detail, gltf, buffers, glb_path, textures_dir, external_textures_dir, image_cache):
+    """The material's tiling detail texture blended into its base (detail_bake); the normal and night maps follow its tiles."""
+    idx, _ = texture_image_index(gltf, detail["detailColorTexture"]["index"])
+    name = extract_image(gltf, buffers, idx, glb_path, textures_dir, external_textures_dir, image_cache, (0, 0, 0, 0),
+                         allow_dds_passthrough=False) if idx is not None else None
+    if not name:
+        return
+    over = np.asarray(Image.open(textures_dir / name).convert("RGBA"))
+    if over[..., 3].mean() < 255 * detail_bake.LEAST_STRENGTH or over[..., 3].min() >= 250:
+        return                                             # nothing of it, or no strength in it to blend by
+    scale = detail_bake.scale_of(detail); base = textures_dir / builder.texture_name
+    out = base.with_name(f"{base.stem}_dt{Path(name).stem[-24:]}_{round(scale * 1000)}.png")
+    im = detail_bake.read(base, decode_dds_bytes_to_png); k = detail_bake.layout(scale, im.height)[0]
+
+    def put(path, make):
+        with _TEXTURE_LOCK:
+            if path.exists() and _is_valid_image(path):
+                return
+        tmp = path.with_name(f"{path.name}.tmp_{_unique_suffix()}")
+        make().save(tmp, "PNG", compress_level=PNG_LEVEL); _atomic_replace(tmp, path)
+
+    put(out, lambda: Image.fromarray(detail_bake.blend(np.asarray(im), over, scale, srgb_to_linear_array, linear_to_srgb_array)[0], "RGBA"))
+    builder.texture_name = out.name
+    if k > 1:
+        for slot in ("normal_texture_name", "emissive_texture_name"):
+            if getattr(builder, slot, None):
+                src = textures_dir / getattr(builder, slot); dst = src.with_name(f"{src.stem}_x{k}.png")
+                put(dst, lambda: detail_bake.repeat(detail_bake.read(src, decode_dds_bytes_to_png), k)); setattr(builder, slot, dst.name)
+        builder.uv_scale = [v / k for v in builder.uv_scale]; builder.uv_offset = [v / k for v in builder.uv_offset]
+
+
+def apply_color_factor(png_path, factor_rgb_255, half_over=None):
     """Multiplies a texture's RGB channels by a material's own
     baseColorFactor (glTF spec: final color = baseColorTexture.rgb *
     baseColorFactor.rgb) -- alpha is left untouched (apply_alpha_factor
@@ -2220,7 +2263,7 @@ def apply_color_factor(png_path, factor_rgb_255):
     # several files that turned out to be exactly this (a real PNG
     # sitting under a stale/misleading .dds filename).
     tag = "_".join(str(c) for c in factor_rgb_255)
-    new_name = f"{png_path.stem}_lf{tag}.png"   # lf: linear multiply (cf files were sRGB multiplies)
+    new_name = f"{png_path.stem}_lf{tag}{'h' if half_over else ''}.png"   # lf: linear multiply (cf files were sRGB multiplies)
     new_path = png_path.with_name(new_name)
 
     with _TEXTURE_LOCK:
@@ -2229,6 +2272,8 @@ def apply_color_factor(png_path, factor_rgb_255):
 
     try:
         img = Image.open(png_path).convert("RGBA")
+        if half_over and max(img.size) > half_over:        # fork: a shaded copy (vertex_shade)
+            img = img.resize((max(1, img.width // 2), max(1, img.height // 2)), Image.BOX)
         arr = np.array(img).astype(np.float32)
         # glTF multiplies in linear: texture (sRGB) to linear, times the
         # factor (linear), back to sRGB. Multiplying the sRGB bytes by the
@@ -2409,6 +2454,12 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
         node_parents = collect_node_parents(gltf)
         posed = skin_pose.pose_misfit_skins(gltf, buffers, gltf_animations, read_accessor, node_local_matrix,
                                             quat_to_matrix, world_transforms, node_parents) if gltf.get("skins") else 0
+        sheets = lod_sheet.strip(gltf, buffers, world_transforms, read_accessor)    # fork
+        shades = vertex_shade.split(gltf, buffers, world_transforms, read_accessor)
+        if shades:
+            logger.info(f"{glb_path.name}: painted vertex colours baked into {shades} shaded material(s).")
+        if sheets:
+            logger.info(f"{glb_path.name}: {sheets} helper sheet(s) deep under the model left out.")
         if posed:
             logger.info(f"{glb_path.name}: {posed} animated figure(s) stored in other units than their skeleton, posed by it.")
     except Exception as e:
@@ -2890,7 +2941,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                         except (TypeError, ValueError, AttributeError):
                             builder.draw_order = 0
                         builder.alpha_cutoff = mat.get("alphaCutoff", 0.5)
-                        builder.no_shadow = bool(((mat.get("extensions") or {}).get("ASOBO_material_shadow_options") or {}).get("noCastShadow"))
+                        builder.no_shadow = casts_no_shadow(mat, glb_path.stem)
                         builder.double_sided = bool(mat.get("doubleSided", False))
 
                         # Name-based signal only here -- the real verdict
@@ -3190,7 +3241,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
 
                                 if builder.base_color_factor[:3] != (255, 255, 255):
                                     builder.texture_name = apply_color_factor(
-                                        textures_dir / builder.texture_name, builder.base_color_factor[:3])
+                                        textures_dir / builder.texture_name, builder.base_color_factor[:3],
+                                        vertex_shade.SHADED_SIDE if vertex_shade.TAG in raw_mat_name else None)
 
                                 if _blended_glass:
                                     if _glass_factor_alpha < 250:
@@ -3417,6 +3469,14 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                     textures_dir / builder.texture_name,
                                     emissive_factor[:3] if emissive_factor else [6.0, 6.0, 6.0],
                                 )
+
+                        # fork: the second, tiling texture MSFS lays over it
+                        if builder.texture_name and detail_bake.wanted(mat):
+                            try:
+                                _bake_detail(builder, detail_bake.wanted(mat), gltf, buffers, glb_path, textures_dir,
+                                             external_textures_dir, image_cache)
+                            except Exception as e:
+                                logger.warning(f"{glb_path.name}: detail texture of {builder.name} not merged ({e})")
 
                         if animated_node_id is not None:
                             # Every delta below is computed in the node's

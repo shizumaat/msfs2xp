@@ -20,7 +20,7 @@ X-Plane shows as glowing walls. This pass:
 
 Run on a pack: python xp_rules.py "<pack folder>"   (the pipeline also calls apply() at the end of a build).
 """
-import csv, functools, math, re, sys
+import contextlib, csv, functools, math, re, sys
 from pathlib import Path
 
 import numpy as np
@@ -30,7 +30,8 @@ DUSK, DREF = -2.0, 'sim/graphics/scenery/sun_pitch_degrees'
 DAY_RGBA = (81, 89, 97, 178)
 DAY_F0, DAY_GLOSS = 1.0, 0.98
 SOFT = 0.15
-LAMP_RE = re.compile(r'taxiwaysign|light_?s?_?sources?|beacon|wigwag|dynlights|genvehicles|bridges1', re.I)
+FAR_TAG = '_FAR_'     # distance_models
+LAMP_RE = re.compile(r'taxiwaysign|(?<![a-z])lamps?(?![a-z])|light_?s?_?sources?|beacon|wigwag|dynlights|genvehicles|bridges1', re.I)
 GLASS_RE = re.compile(r'_glass\d+\.png$', re.I)
 # fork: a glass MATERIAL by name (msfs2xp names each object <model>_<material>.obj): SDG's M_Glass, Translucent_Glass_Gray
 GLASS_NAME_RE = re.compile(r'_[^_]*(glass|glaz)[^/]*\.obj$', re.I)
@@ -695,7 +696,7 @@ def _hard_decks(path):
     for l in body:
         w = l.split()
         if w[:1] != ['TRIS']: out.append(l); continue
-        st, cnt = int(w[1]), int(w[2]); T = np.array(I[st:st + cnt]).reshape(-1, 3)
+        st, cnt = int(w[1]), int(w[2]); T = np.array(I[st:st + cnt], np.int64).reshape(-1, 3)   # none left when the glass step dropped them all (LIRF)
         ny = V[T, 4].mean(1); hy = V[T, 1].min(1) - y0
         deck = (ny > DECK_NY) & (hy > DECK_Y)
         for grp, hard in ((T[~deck], False), (T[deck], True)):
@@ -1554,6 +1555,7 @@ def _light_lenses(pack, obj_dir):
                      (la0 - r[0]) * per_lat + P[:, 0] * s + P[:, 2] * c, P[:, 1] + lift]
     own, found = {}, {}
     for r in rows:
+        whole = None                                      # the model's size, over all its parts
         for stem, _ in r[3]:
             if stem not in own:
                 own[stem], path = [], obj_dir / f'{stem}.obj'
@@ -1563,7 +1565,10 @@ def _light_lenses(pack, obj_dir):
                             w = l.split(); own[stem].append((i, [float(x) for x in w[2:5]], w[5:9]))
                 except (OSError, ValueError):
                     continue
-                found[stem] = _tilted_lenses(path)
+                if whole is None:
+                    B = [b for b in (_box(obj_dir / f'{q}.obj') for q, _ in r[3]) if b is not None]
+                    whole = np.max([b[1] for b in B], 0) - np.min([b[0] for b in B], 0) if B else np.zeros(3)
+                found[stem] = _tilted_lenses(path, whole)
     at, of, lens_at = [], [], []                          # every glow and every lens on the airport
     for r in rows:
         for stem, lift in r[3]:
@@ -1616,14 +1621,31 @@ def _light_lenses(pack, obj_dir):
     return bright, added, dropped
 
 
-def _tilted_lenses(path):
+@functools.lru_cache(maxsize=None)
+def _mesh_box(path, _mtime):
+    """(low, high) corner of an OBJ's vertices, or None"""
+    try:
+        V = np.array([l.split()[1:4] for l in Path(path).read_text(errors='replace').split('\n') if l.startswith('VT ')], float)
+    except (OSError, ValueError):
+        return None
+    return (V.min(0), V.max(0)) if len(V) else None
+
+
+def _box(path):
+    try:
+        return _mesh_box(str(path), path.stat().st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _tilted_lenses(path, whole=None):
     """([(triangles, centre, normal)], T, lit, A): an OBJ's tilted, lit, lamp-sized faces. A model that is nothing but a mast
     (tall and slim) has smaller lamps and ones that face straight down too (KPDX); in a building those are ceiling lights."""
     T, lit = _obj_lens_data(path)
     if lit is None:
         return [], T, lit, None
     N = -np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); A = np.linalg.norm(N, axis=1) / 2; N /= np.maximum(2 * A, 1e-12)[:, None]
-    ext = np.ptp(T.reshape(-1, 3), axis=0) if len(T) else np.zeros(3)
+    ext = whole if whole is not None else np.ptp(T.reshape(-1, 3), axis=0) if len(T) else np.zeros(3)
     mast = ext[1] >= MAST_LENS_MIN_Y and max(ext[0], ext[2]) <= min(MAST_MODEL_M, ext[1])
     low, least, size_min = (-1.01, 0.03, 0.15) if mast else (MAST_LENS_NY[0], 0.08, MAST_LENS_M[0])
     k = np.where((lit >= LENS_LIT) & (N[:, 1] < MAST_LENS_NY[1]) & (N[:, 1] > low) & (A > 1e-5))[0]
@@ -1680,7 +1702,7 @@ def _brighten(L, pick, whole):
 def _is_lights(obj_dir, stem):
     """Is this OBJ a model's lights-only file ('<model>_lights')? A mesh part can carry the same ending from its material's
     name: KPDX's ramp masts, tower and garages have an 'iby_lights' part, so the name alone took a whole mast for a bare lamp."""
-    if not re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', stem):
+    if not re.search(r'_lights(_L(\d+|rest))?(_s\d+)?(_tfit(link)?_[0-9a-f]+)?$', stem):
         return False
     p = Path(obj_dir) / f'{stem}.obj'
     try:
@@ -2053,19 +2075,20 @@ def _merge_floods(obj_dir):
             w = l.split()
             try:
                 F.append((i, np.array([float(w[2]), float(w[3]), float(w[4])]), float(w[9].rstrip('cd')),
-                          np.array([float(w[10]), float(w[11]), float(w[12])])))
+                          np.array([float(w[10]), float(w[11]), float(w[12])]), [float(x) for x in w[5:8]]))
             except (IndexError, ValueError):
                 continue
         if len(F) < 2:
             continue
-        P = np.array([f[1] for f in F]); D = np.array([f[3] for f in F])
+        P = np.array([f[1] for f in F]); D = np.array([f[3] for f in F]); C = np.array([f[4] for f in F])
         D /= np.linalg.norm(D, axis=1, keepdims=True) + 1e-12
         left = np.ones(len(F), bool); drop = set()
         for k in np.argsort([-f[2] for f in F], kind='stable'):
             if not left[k]:
                 continue
             g = np.nonzero(left & (np.hypot(P[:, 0] - P[k, 0], P[:, 2] - P[k, 2]) < FLOOD_MERGE_M)
-                           & (np.abs(P[:, 1] - P[k, 1]) < FLOOD_MERGE_DY_M) & (D @ D[k] > FLOOD_MERGE_COS))[0]
+                           & (np.abs(P[:, 1] - P[k, 1]) < FLOOD_MERGE_DY_M) & (D @ D[k] > FLOOD_MERGE_COS)
+                           & (np.abs(C - C[k]).max(1) < 0.35))[0]     # a mast's red beacon took its white floods in (LIRF)
             left[g] = False
             if len(g) < 2:
                 continue
@@ -2076,6 +2099,21 @@ def _merge_floods(obj_dir):
         if drop:
             q.write_text('\n'.join(l for i, l in enumerate(L) if i not in drop)); removed += len(drop)
     return removed
+
+
+@contextlib.contextmanager
+def _far_models_aside(obj_dir):
+    """The far-away versions of models (distance_models) carry no lights: out of the folder while lights are worked out, or
+    their lamps would get a second set."""
+    away = obj_dir / '_far'; away.mkdir(exist_ok=True)
+    for p in obj_dir.glob(f'*{FAR_TAG}*.obj'):
+        p.rename(away / p.name)
+    try:
+        yield
+    finally:
+        for p in away.iterdir():
+            p.rename(obj_dir / p.name)
+        away.rmdir()
 
 
 def apply(pack, log=lambda m, lvl='info': print(m)):
@@ -2136,16 +2174,17 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             _relit(refs, name, soften(f)); dimmed += 1
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
             _relit(refs, name, None); dropped += 1
-    own_lights = _light_lines(obj_dir)
-    fixtures, lit_pieces = _fixture_lights(obj_dir, tex_dir, glass_files)
-    floods = _lens_floods(obj_dir, tex_dir)
-    masts = _mast_heads(obj_dir)
-    doubled = _drop_doubled_lights(Path(pack), obj_dir, own_lights)
-    merged = _merge_floods(obj_dir)
-    aimed = _aim_at_stands(Path(pack), obj_dir)
-    bare = _hide_bare_lamps(Path(pack), obj_dir)
-    seated, unhoused = _seat_lights_in_fixtures(Path(pack), obj_dir)
-    lenses, lens_glows, strays = _light_lenses(Path(pack), obj_dir)
+    with _far_models_aside(obj_dir):
+        own_lights = _light_lines(obj_dir)
+        fixtures, lit_pieces = _fixture_lights(obj_dir, tex_dir, glass_files)
+        floods = _lens_floods(obj_dir, tex_dir)
+        masts = _mast_heads(obj_dir)
+        doubled = _drop_doubled_lights(Path(pack), obj_dir, own_lights)
+        merged = _merge_floods(obj_dir)
+        aimed = _aim_at_stands(Path(pack), obj_dir)
+        bare = _hide_bare_lamps(Path(pack), obj_dir)
+        seated, unhoused = _seat_lights_in_fixtures(Path(pack), obj_dir)
+        lenses, lens_glows, strays = _light_lenses(Path(pack), obj_dir)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     log(f'XP rules: {glass} see-through glass object(s) -> kit day glass in {len({k for k, _ in looks.values()})} tint(s) of the package, '
         f'{solid} solid one(s) left as authored; hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '

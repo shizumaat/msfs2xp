@@ -6,6 +6,7 @@ and per-record fallback for variable-length records, and generates a full
 GLB parameter/metadata report.
 """
 
+import glob
 import csv
 import hashlib
 import os
@@ -28,6 +29,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import cache_utils
+import distance_models
 import geo_transform
 from geo_transform import decode_lonlat_dword  # noqa: F401 -- re-exported; moved there to avoid a circular import with airport_layout.py
 
@@ -96,6 +98,7 @@ KNOWN_LAYOUTS = {
 TAXIWAY_SIGN_TYPE = 0x000E
 # FSX-style (0x000C) and MSFS (0x0018) windsock scenery records.
 WINDSOCK_RECORD_TYPES = (0x000C, 0x0018)
+SIMOBJECT_RECORD_TYPES = (0x0019, 0x001D)     # a SimObject placed by title (MSFS 2020, 2024)
 ATTACHED_OBJECT_START_ID = 0x1002
 ATTACHED_OBJECT_END_ID = 0x1001
 ATTACHED_OBJECT_MARKER_SIZE = 0x0004
@@ -980,7 +983,7 @@ def _decompress_and_write_riff_model(data: bytes, container_off: int, container_
     (guid_hex, file_stem, name, out_path) or None if this container
     isn't a usable GLB/GLBZ model."""
     name, xml, lods = extract_riff_model_lods(data, container_off, container_size)
-    glb_bytes, _level = choose_lod(lods, xml, name)
+    glb_bytes, level = choose_lod(lods, xml, name)
     if not glb_bytes:
         return None
 
@@ -1034,6 +1037,10 @@ def _decompress_and_write_riff_model(data: bytes, container_off: int, container_
                 raise
             time.sleep(0.05 * (attempt + 1))
 
+    try:                                                   # fork: a lighter level of the package for far away
+        distance_models.save_level(lods, xml, level, _decode_lod_chunk, _lod_min_sizes, _node_matrix, _mat_mul, out_path)
+    except Exception:                                      # noqa: BLE001  the model itself is fine without
+        pass
     return guid_hex, file_stem, name, out_path
 
 
@@ -2022,7 +2029,7 @@ def _parse_one_bgl(bgl_path_str, models_dir_str, scan_terrain_vectors=True):
     models_dir = Path(models_dir_str)
 
     key_parts = (cache_utils.file_identity(bgl), cache_utils.module_version(__file__),
-                 cache_utils.module_version(airport_layout.__file__), str(scan_terrain_vectors))   # fork: layout parse changes too
+                 cache_utils.module_version(airport_layout.__file__), cache_utils.module_version(distance_models.__file__), str(scan_terrain_vectors))   # fork: layout parse changes too
     cached = cache_utils.get("bgl_parse", *key_parts)
     if cached is not None:
         result, model_filenames = cached
@@ -2037,6 +2044,8 @@ def _parse_one_bgl(bgl_path_str, models_dir_str, scan_terrain_vectors=True):
                 xml_name = Path(name).with_suffix(".xml").name
                 if (src_dir / xml_name).exists():
                     shutil.copy2(src_dir / xml_name, models_dir / xml_name)
+            for f in src_dir.glob(f"*{distance_models.FAR_EXT}"):
+                shutil.copy2(f, models_dir / f.name)
             result = dict(result)
             result["extracted_models"] = extracted
             result["logs"] = list(result["logs"]) + [(f"      [cache] {bgl.name}: reused previous parse result", "info")]
@@ -2054,6 +2063,8 @@ def _parse_one_bgl(bgl_path_str, models_dir_str, scan_terrain_vectors=True):
                 model_filenames.append(p.name)
                 if p.with_suffix(".xml").exists():
                     shutil.copy2(p.with_suffix(".xml"), dest_dir / p.with_suffix(".xml").name)
+                for f in p.parent.glob(f"{glob.escape(p.stem)}.L*{distance_models.FAR_EXT}"):
+                    shutil.copy2(f, dest_dir / f.name)
             cacheable = dict(result)
             cacheable["extracted_models"] = []  # paths are run-specific; filenames cached separately
             cache_utils.set("bgl_parse", (cacheable, model_filenames), *key_parts)
@@ -2438,8 +2449,13 @@ def extract(target_path: Path, out_dir: Path, log_callback=None, msfs_install_ro
                     guid_off = None
                     pos_off = HEADER_LEN.get(source, 4)
                     order = "lonlat"
-                    heading_off, heading_type = calibrate_heading_offset(
-                        recs, [range(pos_off, pos_off + 8)])
+                    if rec_type in SIMOBJECT_RECORD_TYPES:
+                        # fork: the same head as a library object. The float search below settles on the zero altitude,
+                        # so everything placed by name faced north (LIRF: four jetways across their neighbours)
+                        heading_off, heading_type = 22, "bams16"
+                    else:
+                        heading_off, heading_type = calibrate_heading_offset(
+                            recs, [range(pos_off, pos_off + 8)])
                 else:
                     if len(recs) >= 2:
                         guid_off = calibrate_guid_offset(recs)

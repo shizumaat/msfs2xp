@@ -1,0 +1,54 @@
+"""Painted vertex colours become a few shaded copies of the material."""
+import importlib
+import unittest
+
+import numpy as np
+
+from mesh_convert import lod_sheet, vertex_shade
+
+mc = importlib.import_module("mesh_convert.convert")
+
+
+def wall(x, y0=0.0):
+    return [(x, y0, 0), (x + 4, y0, 0), (x + 4, y0 + 4, 0), (x, y0 + 4, 0)]
+
+
+def model(colours, mode="OPAQUE", flat=False):
+    V, C, T = [], [], []
+    for n, c in enumerate(colours):
+        T += [4 * n + k for k in (0, 1, 2, 0, 2, 3)]; C += [c] * 4
+        V += [(x, z * 0, y) for x, y, z in wall(5 * n)] if flat else wall(5 * n)
+    g = {"buffers": [], "bufferViews": [], "accessors": [], "nodes": [{"mesh": 0}], "materials": [{"name": "w", "alphaMode": mode}]}; b = []
+    half = np.asarray(C, "<f2"); half = np.c_[half, np.ones(len(half), "<f2")]
+    g["accessors"] += [lod_sheet._add(g, b, np.asarray(V, "<f4"), "VEC3"), lod_sheet._add(g, b, np.asarray(T, "<u4").reshape(-1, 1), "SCALAR")]
+    g["accessors"].append(dict(lod_sheet._add(g, b, half, "VEC3"), componentType=5123, type="VEC4"))
+    g["meshes"] = [{"primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 2}, "indices": 1, "material": 0}]}]
+    return g, b
+
+
+def run(*a, **k):
+    g, b = model(*a, **k)
+    return vertex_shade.split(g, b, {0: np.eye(4)}, mc.read_accessor), g
+
+
+class Shade(unittest.TestCase):
+    def test_two_shades(self):
+        n, g = run([(1, 1, 1), (.45, .45, .45)])
+        P = g["meshes"][0]["primitives"]
+        self.assertEqual((n, len(P)), (1, 2))
+        f = {tuple(np.round((g["materials"][p["material"]].get("pbrMetallicRoughness") or {}).get("baseColorFactor", [1])[:1], 2)) for p in P}
+        self.assertEqual(f, {(1,), (.45,)}); self.assertEqual([p["extras"]["ASOBO_primitive"]["PrimitiveCount"] for p in P], [2, 2])
+
+    def test_white_is_untouched(self):
+        n, g = run([(1, 1, 1), (.97, .97, .97)]); self.assertEqual((n, len(g["meshes"][0]["primitives"])), (0, 1))
+
+    def test_one_colour_keeps_one_part(self):
+        n, g = run([(.95, .25, .25)] * 2); self.assertEqual((n, len(g["meshes"][0]["primitives"])), (1, 1))
+        np.testing.assert_allclose(g["materials"][1]["pbrMetallicRoughness"]["baseColorFactor"], [1, .25, .25, 1])
+
+    def test_blended_and_ground_stay(self):
+        self.assertEqual(run([(.4, .4, .4)], mode="BLEND")[0], 0); self.assertEqual(run([(.4, .4, .4)], flat=True)[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
