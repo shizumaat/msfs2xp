@@ -45,6 +45,9 @@ import terrain_dem
 from mesh_convert import mesh_ir
 
 _NEGLIGIBLE_M = 0.01      # every vertex this close to its origin's grid height: no fitted copy
+# A small thing standing up (a lamp, a car, a cart) may be this far off instead: nobody sees it, and an unbent model is one
+# file X-Plane draws many times over. LIRF had 10,097 bent copies, half of them of such things (owner, 2026-12-19).
+_SMALL_NEGLIGIBLE_M, _SMALL_WIDE_M, _SMALL_TALL_M = 0.04, 15.0, 0.8
 _REFINE_TOL_M = 0.02      # an edge is split when the grid bends more than this under its middle
 _REFINE_MIN_EDGE_M = 0.5  # ...and it is longer than this (horizontally)
 _REFINE_MAX_ROUNDS = 12
@@ -90,6 +93,13 @@ def _load_ir(obj_dir: Path, obj_stem: str):
             ir = None
     _ir_cache[obj_stem] = ir
     return ir
+
+
+def _slack(ext, draped):
+    """how far off the ground a model may stay before it gets a bent copy; ext: model_extent"""
+    lo, hi = ext.get("rigid") or (0.0, 0.0)
+    small = math.hypot(ext["x1"] - ext["x0"], ext["z1"] - ext["z0"]) <= _SMALL_WIDE_M and hi - max(lo, 0.0) >= _SMALL_TALL_M
+    return _SMALL_NEGLIGIBLE_M if small and not draped else _NEGLIGIBLE_M
 
 
 def group_key(obj_stems, lat, lon, heading_deg, skip_draped_positions=False):
@@ -403,7 +413,7 @@ def get_or_create_fitted_group(obj_dir, obj_stems, base_lat, base_lon, heading_d
         if ir.lights:
             pts = np.array([l.pos for l in ir.lights], dtype=np.float64)
             spread = max(spread, float(np.abs(delta(pts[:, 0], pts[:, 2])).max()))
-    if spread < _NEGLIGIBLE_M and skirt_level is None:
+    if spread < _slack(ext, any(ir is not None and ir.draped and not skip_draped_positions for ir in loaded.values())) and skirt_level is None:
         return done({stem: (stem, False, "negligible") for stem in obj_stems}, lift)
 
     rigid_y_min = ext["rigid"][0] if ext.get("rigid") else 0.0

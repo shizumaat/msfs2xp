@@ -1948,6 +1948,7 @@ class PipelineOptions:
     exclude_vegetation: bool = False
     package_trees: bool = False
     parked_cars: str = 'convert'      # fork: 'xplane' = X-Plane's own cars for the package's block cars (parked_cars.py)
+    close_detail: bool = True         # fork: a fine grain over coarse wall and roof textures (close_detail.py)
     xp_rules: bool = True             # fork: kit glass + night rules on the output (xp_rules.py)
     ground_bake: bool = True          # fork: bake blended MSFS ground layers (ground_bake.py)
     ground_bake_res: float = 0.15     # metres per pixel
@@ -4019,6 +4020,19 @@ def _run_pipeline(opts, hooks):
                 _at = traceback.extract_tb(e.__traceback__)[-1]
                 hooks.log(f"XP rules pass failed ({e}; {_at.name}, line {_at.lineno}): the lights and glass of this pack are "
                           f"not finished.", "error")
+
+        if opts.close_detail:
+            try:
+                import close_detail
+                close_detail.apply(out, log=hooks.log)
+            except Exception as e:
+                hooks.log(f"Close-up detail pass skipped ({e}).", "warning")
+
+        try:                                       # after the passes above: they read the per-part lines
+            import repeat_draw
+            repeat_draw.apply(out, repeat_draw.placed(out), log=hooks.log)
+        except Exception as e:
+            hooks.log(f"Repeated objects pass skipped ({e}).", "warning")
 
         try:
             getattr(hooks, "stage", lambda n: None)("pow2")
