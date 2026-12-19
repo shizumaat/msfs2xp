@@ -42,17 +42,55 @@ def placed(pack):
     return out
 
 
+# Copies of these get a slightly different brightness each (X-Plane's GLOBAL_tint: up to this much darker, per copy)
+VARIED_RE = re.compile(r'(^|_)(cars?|vans?|trucks?|lorr(y|ies)|bus(es)?|cobus|gse|tugs?|carts?|dolly|dollies|trolleys?|uld|containers?|'
+                       r'pallets?|crates?|box(es)?|cargo|baggage|luggage|loaders?|trailers?|vehicles?|cones?|barriers?)(_|\d|$)', re.I)
+VARIETY = 0.18
+
+# A part smaller than this share of its distance is a few pixels (5 on a 4K screen, 2.5 on an HD one): X-Plane stops drawing it
+FADE_SHARE, FADE_LEAST_M = 0.0015, 300
+
+
+def fade(lines):
+    """the lines with a last distance that fits the part's size, or None where it has a nearer one, lights or moving parts"""
+    if any(l.startswith(('LIGHT', 'ANIM_', 'ATTR_draped', 'TEXTURE_LIT', 'TEXTURE_DRAPED')) for l in lines):
+        return None
+    lo, hi = [9e9] * 3, [-9e9] * 3
+    for l in lines:
+        if l.startswith('VT '):
+            for k, v in enumerate(map(float, l.split()[1:4])):
+                lo[k] = min(lo[k], v); hi[k] = max(hi[k], v)
+    if lo[0] > hi[0]:
+        return None
+    far = max(FADE_LEAST_M, round(sum((b - a) ** 2 for a, b in zip(lo, hi)) ** .5 / FADE_SHARE, -1))
+    at = [i for i, l in enumerate(lines) if l.startswith('ATTR_LOD ')]
+    if at:
+        near, old = map(float, lines[at[-1]].split()[1:3])
+        if old <= far or near >= far:
+            return None
+        return lines[:at[-1]] + [f'ATTR_LOD {near:.0f} {far:.0f}'] + lines[at[-1] + 1:]
+    if far > 20000:
+        return None
+    first = next((i for i, l in enumerate(lines) if BODY.match(l) and not l.startswith('ATTR_layer_group')), None)
+    return None if first is None else lines[:first] + [f'ATTR_LOD 0 {far:.0f}'] + lines[first:]
+
+
 def apply(pack, placed, log=lambda m, lvl='info': print(m)):
     """placed: {object file name: how often the scenery places it}. Returns (files rewritten, their placements)"""
-    files = copies = 0
+    files = copies = faded = varied = 0
     for p in sorted((pack / 'objects').glob('*.obj')):
-        n = placed.get(p.name, 0)
-        if n < 2:
-            continue
-        out = rewrite(p.read_text(errors='replace').splitlines())
+        n = placed.get(p.name, 0); L = p.read_text(errors='replace').splitlines()
+        near = fade(L)
+        if near:
+            faded += 1; L = near; p.write_text('\n'.join(L) + '\n')
+        out = rewrite(L) if n > 1 else None
         if out:
+            if n > 2 and VARIED_RE.search(p.name):
+                out.insert(next(i for i, l in enumerate(out) if l.startswith('POINT_COUNTS')), f'GLOBAL_tint {VARIETY} 0'); varied += 1
             p.write_text('\n'.join(out) + '\n'); files += 1; copies += n
     if files:
         log(f"Repeated objects: {files} model part(s) placed {copies} time(s) now set their material once, so X-Plane can draw "
-            f"the copies together.")
+            f"the copies together; {varied} kind(s) of vehicle and cargo part vary a little in brightness.")
+    if faded:
+        log(f"Small parts: {faded} no longer drawn where they would be only a few pixels.")
     return files, copies

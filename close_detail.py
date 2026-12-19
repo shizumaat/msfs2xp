@@ -51,8 +51,9 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             continue
         L = p.read_text(errors='replace').splitlines()
         # 0.5: an opaque material; a cut-out one (fence, leaves) is written with three decimals
-        if 'ATTR_no_blend 0.5' not in L or any(l.startswith(('DECAL', 'ATTR_draped', 'ATTR_blend', 'ATTR_light_level', 'ANIM_begin',
-                                                             'GLOBAL_luminance')) for l in L):
+        if 'ATTR_no_blend 0.5' not in L or any(l.startswith(('ATTR_draped', 'ATTR_blend', 'ATTR_light_level', 'ANIM_begin',
+                                                             'GLOBAL_luminance')) or NAME in l for l in L) \
+                or sum(l.startswith('DECAL') for l in L) > 1:          # X-Plane has room for two
             continue
         t = next((i for i, l in enumerate(L) if l.startswith('TEXTURE ') and len(l.split()) > 1), None)
         if t is None:

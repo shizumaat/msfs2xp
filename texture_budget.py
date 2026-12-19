@@ -21,7 +21,7 @@ from PIL import Image
 
 from mesh_convert import mesh_ir
 
-_TEXTURE_LINE = re.compile(r"^(TEXTURE|TEXTURE_LIT|TEXTURE_NORMAL)\s+\.\./textures/(\S+)\s*$", re.MULTILINE)
+_TEXTURE_LINE = re.compile(r"^(TEXTURE|TEXTURE_LIT|TEXTURE_NORMAL|DECAL_PARAMS)\s+(?:[-\d.]+\s+)*\.\./textures/(\S+)\s*$", re.MULTILINE)
 _IMAGE_SUFFIXES = (".png", ".dds", ".jpg", ".jpeg", ".tga")
 _MIN_SIDE = 256
 
@@ -90,7 +90,7 @@ def collect_texture_radii(out_dir):
         radius = math.inf if "\nATTR_draped" in text else _obj_radius(obj_path, text)
         for kind, name in refs:
             # Night textures need less detail than the day texture.
-            note(name, radius / 4.0 if kind == "TEXTURE_LIT" else radius, kind == "TEXTURE_NORMAL")
+            note(name, math.inf if kind == "DECAL_PARAMS" else radius / 4.0 if kind == "TEXTURE_LIT" else radius, kind == "TEXTURE_NORMAL")
     for pol_path in (out_dir / "polygons").glob("*.pol"):
         try:
             text = pol_path.read_text(encoding="utf-8", errors="replace")

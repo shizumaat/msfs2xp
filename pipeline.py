@@ -1375,7 +1375,7 @@ def _terrain_fit_group_worker(obj_stems, base_lat, base_lon, heading_deg, skip_d
 # writes into each .obj it produces, e.g. "TEXTURE ../textures/foo.png" --
 # used by cached_convert() below to know exactly which texture files a
 # cached model's .obj output depends on, without guessing.
-_OBJ_TEXTURE_LINE_RE = re.compile(r'^TEXTURE(?:_NORMAL|_LIT)?\s+\.\./textures/(.+)$', re.MULTILINE)
+_OBJ_TEXTURE_LINE_RE = re.compile(r'^(?:TEXTURE(?:_NORMAL|_LIT)?|DECAL_PARAMS)\s+(?:[-\d.]+\s+)*\.\./textures/(.+)$', re.MULTILINE)
 
 # Sidecars a single convert() call can produce alongside each .obj, that a
 # cache hit needs to restore too -- .meshir.pkl (mesh_convert.mesh_ir) is
@@ -1462,7 +1462,7 @@ def cached_convert(glb_path, obj_dir, tex_dir, ext_tex_dir, pitch, yaw, roll, di
         "|".join(str(p) for p in ext_tex_dir) if isinstance(ext_tex_dir, (list, tuple)) else (str(ext_tex_dir) if ext_tex_dir else ""),
         str(static_doors),
         f"glass{int(glass_opacity)}",
-        f"glow{int(bool(lamp_glow))}",
+        f"glow{int(bool(lamp_glow))}", f"detail-{mesh_convert.detail_bake.MODE}",
         f"floodref{flood_ref:.3f}" if flood_ref else "floodref-",
         # the model's XML (behaviours, self-playing animations) is an input too
         _model_xml_identity(glb_path),
@@ -1948,6 +1948,7 @@ class PipelineOptions:
     exclude_vegetation: bool = False
     package_trees: bool = False
     parked_cars: str = 'convert'      # fork: 'xplane' = X-Plane's own cars for the package's block cars (parked_cars.py)
+    service_vehicles: bool = True     # fork: parking for X-Plane's own fuel, food and baggage vehicles (service_vehicles.py)
     close_detail: bool = True         # fork: a fine grain over coarse wall and roof textures (close_detail.py)
     xp_rules: bool = True             # fork: kit glass + night rules on the output (xp_rules.py)
     ground_bake: bool = True          # fork: bake blended MSFS ground layers (ground_bake.py)
@@ -4020,6 +4021,13 @@ def _run_pipeline(opts, hooks):
                 _at = traceback.extract_tb(e.__traceback__)[-1]
                 hooks.log(f"XP rules pass failed ({e}; {_at.name}, line {_at.lineno}): the lights and glass of this pack are "
                           f"not finished.", "error")
+
+        if opts.service_vehicles:
+            try:
+                import service_vehicles
+                service_vehicles.apply(out, matched_apt_block or (), log=hooks.log)
+            except Exception as e:
+                hooks.log(f"Service vehicle parking skipped ({e}).", "warning")
 
         if opts.close_detail:
             try:

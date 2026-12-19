@@ -93,6 +93,7 @@ class MeshIR:
     texture_lit: str | None = None
     texture_normal: str | None = None
     normal_metalness: bool = False
+    decal: str | None = None          # a DECAL_PARAMS line (detail_bake)
     is_glass: bool = False
     # ATTR_shiny_rat for a surface with no normal map to carry its gloss: 1 - the material's roughness; None = 0.5
     shiny: float | None = None
@@ -156,6 +157,8 @@ def write_obj8(ir: MeshIR, obj_path: Path) -> None:
             lines.append(f"TEXTURE_LIT {ir.texture_lit}\n")
         if ir.alpha_mode == "BLEND" and not ir.draped:
             lines.append(BLENDED_LAYER_GROUP + "\n")
+        if getattr(ir, "decal", None):
+            lines.append(ir.decal + "\n")
         lines.append("\n")
         lines.append(f"POINT_COUNTS {len(ir.positions)} 0 0 {len(ir.indices)}\n\n")
         for (x, y, z), (nx, ny, nz), (u, v) in zip(ir.positions, ir.normals, ir.uvs):

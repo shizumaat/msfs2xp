@@ -3,14 +3,30 @@ textures during the conversion to create one layer for x-plane?").
 
 MSFS lays a second, tiling texture over a wall's own (KDFW's terminals: soft grime, its alpha the strength, repeating every 1.2 to
 2.3 tiles of the wall). X-Plane's OBJ has one colour texture and one set of UVs, so the two become one picture. Where the grime is
-broader than one tile, the picture covers TILES tiles each way and the UVs shrink to match; its repeat is rounded to fit that."""
+broader than one tile, the picture covers TILES tiles each way and the UVs shrink to match; its repeat is rounded to fit that.
+
+MODE "layer" keeps the second texture as a layer instead: X-Plane 12.1 lays a grey pattern over an object's texture at any repeat
+(DECAL_PARAMS: mid-grey changes nothing), so the grime becomes such a pattern: full sharpness, its own repeat, one small file."""
 import io
+import os
 
 import numpy as np
 from PIL import Image
 
 MAX_SIDE, MAX_REPEATS = 4096, 4       # a finer pattern (ESSA's asphalt grain, 15 a tile) would blur to an even tint
 LEAST_STRENGTH = 0.02
+MODE = os.environ.get("MSFS2XP_DETAIL", "layer")        # "layer" or "merge"
+
+
+def grey(detail, base_rgb):
+    """the detail as X-Plane's grey pattern: 127 where it leaves a wall of colour base_rgb (0..255) alone, darker where it dirties it"""
+    d = np.asarray(detail, np.float32) / 255; w = np.array([.2126, .7152, .0722], np.float32)
+    was = max(float(np.asarray(base_rgb, np.float32) @ w) / 255, 0.05); now = was * (1 - d[..., 3]) + (d[..., :3] @ w) * d[..., 3]
+    return (127.5 * now / was).clip(0, 255).round().astype(np.uint8)
+
+
+def line(scale, name):
+    return f"DECAL_PARAMS {scale:.3f} 0 0 0 0 0 0 0 0 0 0 0 0 1 ../textures/{name}"
 
 
 def layout(scale, side):
@@ -56,7 +72,7 @@ def wanted(mat):
     d = (mat.get("extensions") or {}).get("ASOBO_material_detail_map") or {}
     if "index" not in (d.get("detailColorTexture") or {}) or "baseColorTexture" not in (mat.get("pbrMetallicRoughness") or {}):
         return None
-    if "blendMaskTexture" in d or not 0 < scale_of(d) <= MAX_REPEATS or mat.get("alphaMode", "OPAQUE") == "BLEND":
+    if "blendMaskTexture" in d or not 0 < scale_of(d) <= (MAX_REPEATS if MODE == "merge" else 40) or mat.get("alphaMode", "OPAQUE") == "BLEND":
         return None
     return d
 

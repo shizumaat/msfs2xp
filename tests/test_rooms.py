@@ -1,0 +1,38 @@
+"""A painted room becomes five walls behind its window."""
+import unittest
+
+import numpy as np
+
+from mesh_convert import rooms as R
+
+
+class Rooms(unittest.TestCase):
+    def setUp(self):
+        # a 10 x 3.5 m pane facing +z, two rooms wide
+        P = np.array([[0, 0, 0], [10, 0, 0], [10, 3.5, 0], [0, 3.5, 0]], float); U = np.array([[0, .25], [.5, .25], [.5, 0], [0, 0]], float)
+        self.T, self.U = P[[[0, 1, 2], [0, 2, 3]]], U[[[0, 1, 2], [0, 2, 3]]]
+
+    def test_cells(self):
+        c = R.cells(self.T, self.U, np.array([.25, .25])); self.assertEqual(len(c), 2)
+        self.assertEqual(sorted(round(float(np.ptp(np.array(p)[:, 0])), 3) for _, p in c.values()), [5, 5])
+
+    def test_box(self):
+        n, pts = next(iter(R.cells(self.T, self.U, np.array([.25, .25])).values()))
+        V, N, U, I = (np.array(x) for x in R.box(pts, n, 2.0, (1, 2), 4))
+        self.assertAlmostEqual(V[:, 2].max(), -R.RECESS_M); self.assertAlmostEqual(V[:, 2].min(), -R.RECESS_M - 2)
+        self.assertTrue((U[:, 0] >= .25).all() and (U[:, 0] <= .5).all() and (U[:, 1] >= .5).all() and (U[:, 1] <= .75).all())
+        mid = V.mean(0)
+        for a, b, c in I.reshape(-1, 3):                              # every wall faces into the room
+            g = np.cross(V[b] - V[a], V[c] - V[a]); self.assertGreater(g @ N[a], 0)
+        back = V[:, 2] < -2; self.assertLess(U[back, 1].min(), U[back, 1].max())
+        top = V[back][:, 1] > 1.75; self.assertLess(U[back][top, 1].max(), U[back][~top, 1].min())          # picture upright
+        self.assertEqual(len(I) // 3, 26)
+
+    def test_depth(self):
+        A = np.array([[-5, -5, -3.0]]); E1, E2 = np.array([[20, 0, 0.0]]), np.array([[0, 20, 0.0]])
+        self.assertAlmostEqual(R._free(np.zeros(3), np.array([0, 0, -1.0]), A, E1, E2), 3)
+        self.assertGreater(R._free(np.zeros(3), np.array([0, 0, 1.0]), A, E1, E2), 1e8)
+
+
+if __name__ == "__main__":
+    unittest.main()

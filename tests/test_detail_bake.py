@@ -24,8 +24,16 @@ class Detail(unittest.TestCase):
     def test_wanted(self):
         d = {"detailColorTexture": {"index": 0}, "UVScale": .5}; m = {"pbrMetallicRoughness": {"baseColorTexture": {"index": 1}}}
         f = lambda e, **k: D.wanted(dict(m, extensions={"ASOBO_material_detail_map": e}, **k))
-        self.assertTrue(f(d)); self.assertIsNone(f(dict(d, UVScale=15))); self.assertIsNone(f(dict(d, blendMaskTexture={"index": 2})))
+        self.assertTrue(f(d)); self.assertIsNone(f(dict(d, UVScale=50))); self.assertIsNone(f(dict(d, blendMaskTexture={"index": 2})))
         self.assertIsNone(f(d, alphaMode="BLEND")); self.assertIsNone(D.wanted(m))
+
+    def test_layer(self):
+        over = np.zeros((1, 2, 4), np.uint8); over[0, 1, 3] = 128
+        g = D.grey(over, (120, 120, 120)); self.assertEqual(g[0, 0], 128); self.assertLess(abs(int(g[0, 1]) - 64), 2)
+        self.assertEqual(D.line(.475, "a.png").split(), ["DECAL_PARAMS", "0.475"] + ["0"] * 12 + ["1", "../textures/a.png"])
+        import pipeline, texture_budget
+        self.assertEqual(texture_budget._TEXTURE_LINE.findall(D.line(.475, "a.png")), [("DECAL_PARAMS", "a.png")])
+        self.assertEqual(pipeline._OBJ_TEXTURE_LINE_RE.findall("TEXTURE ../textures/b c.png\n" + D.line(2, "a.png")), ["b c.png", "a.png"])
 
 
 if __name__ == "__main__":

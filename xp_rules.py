@@ -1216,7 +1216,7 @@ def _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces=()):
     n, made = 0, {}
     for key in sorted(pieces):
         for q in sorted(_piece_files(obj_dir, key)):
-            if q in glass_files or not INTERIOR_RE.search(q.name[len(key[0]):]):
+            if q in glass_files or not INTERIOR_RE.search(q.name[len(key[0]):]) or 'rooms_dark' in q.name:
                 continue
             L = q.read_text(errors='replace').splitlines()
             if any(l.startswith('TEXTURE_LIT') for l in L):
@@ -2162,7 +2162,15 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
             a[..., :3] *= SOFT
             Image.fromarray(a.round().astype(np.uint8), 'RGBA').save(soft)
         return soft.name
+    for p in sorted(obj_dir.glob('*parallax_interior_rooms*.obj')):             # mesh_convert/rooms.py: lit by its own picture
+        L = p.read_text(errors='replace').splitlines()
+        k = next((i for i, l in enumerate(L) if l.startswith('TEXTURE_LIT ')), None)
+        if k is not None and not any(l.startswith('GLOBAL_luminance') for l in L):
+            L.insert(k + 1, f'GLOBAL_luminance {GLOW_LUMINANCE}'); p.write_text('\n'.join(L) + '\n')
     for name, refs in lit_used.items():
+        refs = [r for r in refs if 'parallax_interior_rooms' not in r[0].name]
+        if not refs:
+            kept += 1; continue
         if LAMP_RE.search(name) or name.endswith(SOFT_SUFFIX) or name.startswith('xpab_') or name.endswith(GLOW_SUFFIX):
             kept += not name.endswith(SOFT_SUFFIX); continue
         f = tex_dir / name

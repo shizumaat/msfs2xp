@@ -31,7 +31,7 @@ except ImportError:
 import gpu_accel
 from .draped_ranking import draped_layer_offset, rank_draped_layer_offsets
 from . import mesh_ir as mesh_ir_module
-from . import autoplay, detail_bake, lod_sheet, skin_pose, vertex_shade
+from . import autoplay, detail_bake, lod_sheet, rooms, skin_pose, vertex_shade
 
 # zlib level for written PNGs: 3 writes ~30% faster than the default 6 for ~3% more bytes (level 1: +46% bytes)
 PNG_LEVEL = 3
@@ -138,6 +138,7 @@ class MatBuilder:
         self.double_sided = False
         self.is_glass = False
         self.normal_metalness = False
+        self.decal = None                    # fork: a DECAL_PARAMS line (detail_bake)
         self.no_shadow = False                # fork: ASOBO_material_shadow_options noCastShadow
         self.shiny = None                     # fork: gloss without a normal map (mesh_ir.MeshIR.shiny)
         self.is_decal = False
@@ -2218,6 +2219,17 @@ def _bake_detail(builder, detail, gltf, buffers, glb_path, textures_dir, externa
     if over[..., 3].mean() < 255 * detail_bake.LEAST_STRENGTH or over[..., 3].min() >= 250:
         return                                             # nothing of it, or no strength in it to blend by
     scale = detail_bake.scale_of(detail); base = textures_dir / builder.texture_name
+    if detail_bake.MODE == "layer":
+        small = detail_bake.read(base, decode_dds_bytes_to_png).convert("RGB").resize((1, 1), Image.BOX).getpixel((0, 0))
+        tone = [int(round(c / 16) * 16) for c in small]                # near shades of one wall share a pattern
+        out = textures_dir / f"{Path(name).stem}_grey{tone[0]}_{tone[1]}_{tone[2]}.png"
+        with _TEXTURE_LOCK:
+            have = out.exists() and _is_valid_image(out)
+        if not have:
+            tmp = out.with_name(f"{out.name}.tmp_{_unique_suffix()}")
+            Image.fromarray(detail_bake.grey(over, tone), "L").save(tmp, "PNG", compress_level=PNG_LEVEL); _atomic_replace(tmp, out)
+        builder.decal = detail_bake.line(scale, out.name)
+        return
     out = base.with_name(f"{base.stem}_dt{Path(name).stem[-24:]}_{round(scale * 1000)}.png")
     im = detail_bake.read(base, decode_dds_bytes_to_png); k = detail_bake.layout(scale, im.height)[0]
 
@@ -2456,6 +2468,10 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                             quat_to_matrix, world_transforms, node_parents) if gltf.get("skins") else 0
         sheets = lod_sheet.strip(gltf, buffers, world_transforms, read_accessor)    # fork
         shades = vertex_shade.split(gltf, buffers, world_transforms, read_accessor)
+        # a far version is seen from hundreds of metres: it keeps its painted panes
+        built = 0 if "_FAR_" in glb_path.stem else rooms.add(gltf, buffers, world_transforms, read_accessor)
+        if built:
+            logger.info(f"{glb_path.name}: {built} room(s) built behind windows that only had a picture of one.")
         if shades:
             logger.info(f"{glb_path.name}: painted vertex colours baked into {shades} shaded material(s).")
         if sheets:
@@ -3249,7 +3265,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                         builder.texture_name = apply_alpha_factor(textures_dir / builder.texture_name, _glass_factor_alpha)
                                     builder.texture_name = apply_glass_alpha(
                                         textures_dir / builder.texture_name, glass_alpha_255(glass_opacity),
-                                        tag=PARALLAX_TAG if has_parallax_window else "")
+                                        tag=PARALLAX_TAG if has_parallax_window and not exts[rooms.EXT].get("rooms") else "")
                                 elif builder.alpha_mode == "BLEND" and builder.base_color_factor[3] < 255:
                                     builder.texture_name = apply_alpha_factor(textures_dir / builder.texture_name, builder.base_color_factor[3])
 
@@ -4213,6 +4229,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 f.write(f"TEXTURE_LIT ../textures/{builder.emissive_texture_name}\n")
             if builder.alpha_mode == "BLEND" and not builder_is_draped:
                 f.write(mesh_ir_module.BLENDED_LAYER_GROUP + "\n")
+            if builder.decal and not builder_is_draped:
+                f.write(builder.decal + "\n")
             f.write("\n")
 
             f.write(f"POINT_COUNTS {num_verts} 0 0 {num_indices}\n\n")
@@ -4438,6 +4456,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 shiny=None if builder_is_draped else builder.shiny,
                 no_shadow=builder.no_shadow,
                 normal_metalness=bool(getattr(builder, "normal_metalness", False)),
+                decal=None if builder_is_draped else builder.decal,
                 lod_far=(model_draw_distance if model_draw_distance and not builder_is_draped else None),
             )
             mesh_ir_module.save(ir, mesh_ir_module.sidecar_path_for(obj_path))
