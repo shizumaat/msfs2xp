@@ -26,6 +26,32 @@ LIGHT_PARAM spot_params_bb_pm 0 {y} 0 1 1 1 3000cd 0 -1 0 0.5
 """
 
 
+class LensTest(unittest.TestCase):
+    def _quad(self, x0, x1, y, up=False):                  # a 1 m deep face, facing down (or up)
+        a, b, c, e = [x0, y, 0], [x1, y, 0], [x1, y, 1], [x0, y, 1]
+        t = [[a, c, b], [a, e, c]]
+        return [x[::-1] for x in t] if up else t
+
+    def test_glow_goes_to_the_middle_of_the_lit_lens(self):
+        import numpy as np
+        T = np.array(self._quad(0, 1, 20.0) + self._quad(1, 2, 20.0) + self._quad(0, 2, 20.5, up=True), float)
+        n = -np.cross(T[0][1] - T[0][0], T[0][2] - T[0][0])
+        if n[1] > 0: T = T[:, ::-1]
+        down = np.array([0, -1.0, 0])
+        lit = np.array([0, 0, .8, .8, .8, .8])             # only the right half of the underside shines
+        got = R._lens_centre(np.array([0.9, 19.95, 0.1]), down, T, lit)
+        self.assertTrue(np.allclose(got, [1.5, 20 - R.LENS_AHEAD_M, 0.5]), got)
+        for lit in (None, np.zeros(2)):                    # no shining lens: the underside of a small housing
+            got = R._lens_centre(np.array([0.4, 19.95, 0.1]), down, T[:2], lit)
+            self.assertTrue(np.allclose(got, [0.5, 20 - R.LENS_AHEAD_M, 0.5]), got)
+
+    def test_a_wide_canopy_is_no_lens(self):
+        import numpy as np
+        T = np.array(self._quad(0, 9, 20.0), float)
+        for t in (T, T[:, ::-1]):
+            self.assertIsNone(R._lens_centre(np.array([1, 19.9, .5]), np.array([0, -1.0, 0]), t, None))
+
+
 class SeatTest(unittest.TestCase):
     def _pack(self, y):
         d = Path(tempfile.mkdtemp()); (d / 'objects').mkdir()

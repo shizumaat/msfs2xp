@@ -1349,6 +1349,101 @@ def _other_surfaces(pack, obj_dir):
     return to_world, nearest
 
 
+LENS_FACING, LENS_LIT, LENS_REACH_M, LENS_MAX_M, LENS_AHEAD_M = 0.7, 0.2, 1.5, 2.5, 0.03
+FIXTURE_MAX_M, FIXTURE_REACH_M = 1.6, 0.6     # an unlit lamp housing's size, and how near its light must be
+
+
+def _obj_lens_data(path):
+    """(T, lit): an OBJ's triangles as _obj_tris gives them, and each one's mean brightness (0..1) in its night texture, or None
+    when it has none."""
+    T = _obj_tris(path)
+    if not len(T):
+        return T, None
+    txt = path.read_text(errors='replace'); m = re.search(r'^TEXTURE_LIT\s+(\S+)', txt, re.M)
+    if not m:
+        return T, None
+    try:
+        from PIL import Image
+        im = np.asarray(Image.open(path.parent / m.group(1)).convert('L'), dtype=np.float32) / 255
+        V, I = [], []
+        for l in txt.split('\n'):
+            if l.startswith('VT '):
+                V.append([float(x) for x in l.split()[7:9]])
+            elif l.startswith('IDX10 ') or l.startswith('IDX '):
+                I.extend(int(x) for x in l.split()[1:])
+        V = np.array(V); I = np.array(I[:len(I) // 3 * 3]).reshape(-1, 3); UV = V[I[(I < len(V)).all(1)]]
+    except Exception:
+        return T, None
+    H, W = im.shape; n = 5; tot = np.zeros(len(UV)); k = 0
+    for a in range(n):
+        for b in range(n - a):
+            w = np.array([a + 1 / 3, b + 1 / 3, n - a - b - 2 / 3]) / n
+            q = (UV * w[None, :, None]).sum(1)
+            tot += im[((1 - q[:, 1]) % 1 * H).astype(int) % H, (q[:, 0] % 1 * W).astype(int) % W]; k += 1
+    return T, tot / k
+
+
+def _touching(T):
+    """Label of the connected piece each triangle belongs to (corners within 1 cm are one)."""
+    _, inv = np.unique(np.round(T.reshape(-1, 3), 2), axis=0, return_inverse=True); inv = inv.reshape(-1, 3)
+    p = list(range(int(inv.max()) + 1))
+
+    def root(a):
+        while p[a] != a:
+            p[a] = p[p[a]]; a = p[a]
+        return a
+    for a, b, c in inv.tolist():
+        p[root(a)] = root(b); p[root(b)] = root(c)
+    return np.array([root(a) for a in inv[:, 0].tolist()])
+
+
+def _lens_centre(q, d, T, lit):
+    """Where a lamp's glow belongs: LENS_AHEAD_M in front of the middle of its lens, or None when no lens can be told. The lens is
+    the nearest connected patch of faces that face along the beam and shine in the night texture; where none shines, the
+    beam-facing side of a small fixture. Laminar's own floods hang their glows the same way, centred 2-30 cm ahead of the lens
+    and none behind it: the lens is opaque, so a glow inside the housing would be hidden, while the lens face itself already
+    shines (owner 2026-12-18, ESSA: glows up to 0.4 m off the lens centre, at the housing's edge)."""
+    d = d / (np.linalg.norm(d) + 1e-12)
+    k = (T.min(1) <= q + LENS_REACH_M).all(1) & (T.max(1) >= q - LENS_REACH_M).all(1)
+    T = T[k]
+    if not len(T):
+        return None
+    N = -np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); A = np.linalg.norm(N, axis=1); N = N / np.maximum(A, 1e-12)[:, None]
+    facing = (N @ d > LENS_FACING) & (A > 1e-6)
+
+    def nearest(lens, group, reach):
+        best = None
+        for g in np.unique(group[lens]):
+            m = lens & (group == g); P = T[m]
+            if np.linalg.norm(P.max((0, 1)) - P.min((0, 1))) > LENS_MAX_M:
+                continue
+            flat = m & (N @ N[np.where(m)[0][A[m].argmax()]] > 0.97)               # its main face, without a turned lip
+            m = flat; P = T[m]
+            a = A[m]; c = (P.mean(1) * a[:, None]).sum(0) / a.sum()
+            r = np.linalg.norm(_closest_on_tris(q, P) - q, axis=1).min()
+            if r <= reach and np.linalg.norm(c - q) <= SEAT_MAX_M and (best is None or r < best[0]):
+                best = (r, m, c)
+        return best
+    best = None
+    if lit is not None:
+        lens = facing & (lit[k] >= LENS_LIT); group = np.full(len(T), -1)
+        if lens.any():
+            group[lens] = _touching(T[lens]); best = nearest(lens, group, SEAT_MAX_M)
+    if best is None:                                      # no shining lens: a fixture of its own size, not a canopy or a roof edge
+        group = _touching(T)
+        for g in np.unique(group):
+            m = group == g
+            if np.linalg.norm(T[m].max((0, 1)) - T[m].min((0, 1))) > FIXTURE_MAX_M:
+                group[m] = -1
+        best = nearest(facing & (group >= 0), group, FIXTURE_REACH_M)
+    if best is None:
+        return None
+    _, m, c = best
+    n = (N[m] * A[m][:, None]).sum(0); n /= np.linalg.norm(n) + 1e-12
+    rim = min(0.3, max(0.0, float(((T[m].reshape(-1, 3) - c) @ n).max())))     # clear of a recessed lens's own rim
+    return c + (rim + LENS_AHEAD_M) * n
+
+
 def _seat_lights_in_fixtures(pack, obj_dir):
     """Move each mounted flood (SEAT_MOUNT_M+ up) of a placed model onto its own fixture's surface when it hangs
     SEAT_MIN_M..SEAT_MAX_M off it. MSFS draws a node with a non-uniform scale differently from what the converter can
@@ -1398,12 +1493,13 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                 lamps.append((i, w, 9, True))
         if not lamps:
             continue
-        T = []
+        T, lits = [], []
         for s, ml in mesh:
             if s not in tri_cache:
-                tri_cache[s] = _obj_tris(obj_dir / f'{s}.obj')
-            if len(tri_cache[s]):
-                T.append(tri_cache[s] + np.array([0.0, ml - lift, 0.0]))
+                tri_cache[s] = _obj_lens_data(obj_dir / f'{s}.obj')
+            t, shine = tri_cache[s]
+            if len(t):
+                T.append(t + np.array([0.0, ml - lift, 0.0])); lits.append((len(t), shine))
         if not T:                                         # lights placed by themselves: the rest of a split building (ESSA's
             for i, w, di, glow in lamps:                  # hangar area), an overlay on another model's terminal (CYYC)
                 try:
@@ -1412,8 +1508,11 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                 except ValueError:
                     pass
             continue
+        shine = None                                      # any part's night texture marks the lenses; a part without one is dark
+        if any(x is not None for _, x in lits):
+            shine = np.concatenate([x if x is not None else np.zeros(n) for n, x in lits])
         T = np.vstack(T); lo, hi = T.min(1) - SEAT_MAX_M, T.max(1) + SEAT_MAX_M
-        changed, done = False, {}
+        changed, done, used = False, {}, []
         for i, w, di, glow in lamps:
             at = tuple(w[2:5])
             if at not in done:
@@ -1428,6 +1527,8 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                 k = int(dist.argmin()) if len(dist) else -1
                 if k < 0 or dist[k] > SEAT_MAX_M:
                     done[at] = None                       # no fixture here
+                elif (new := _lens_centre(q, d, T, shine)) is not None and not any(np.linalg.norm(new - u) < 0.1 for u in used):
+                    used.append(new); done[at] = tuple(f'{x:.5f}' for x in new)      # one glow per lens: a second one keeps its place
                 elif dist[k] <= SEAT_MIN_M:
                     done[at] = at
                 else:
