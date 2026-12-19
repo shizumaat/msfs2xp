@@ -202,6 +202,17 @@ def _stock_rows(stock_block, codes):
     return [line for line in (stock_block or []) if line.split(None, 1)[:1] and line.split(None, 1)[0] in codes]
 
 
+def _airport_name(layout, stock_block, ident):
+    """The airport's name. MSFS 2024 packages may store only a key into the simulator's own translations there
+    ('TT:AIRPORT.KPDX.name', Flightbeam KPDX; the package holds no text for it), which X-Plane showed as it stands (owner
+    2026-12-18). Such a key counts as no name: X-Plane's own name for the airport is used, else its identifier."""
+    name = _text(layout.name or "")
+    if name and not re.match(r"TT:", name, re.I):
+        return name
+    head = next((line.split() for line in (stock_block or []) if line.split()[:1] in (["1"], ["16"], ["17"])), [])
+    return _text(" ".join(head[5:])) or ident
+
+
 def _header(layout, stock_block):
     water = [rw for rw in layout.runways if rw.surface == _WATER]
     if not layout.runways and layout.helipads:
@@ -211,14 +222,12 @@ def _header(layout, stock_block):
     else:
         kind = 1
     ident = layout.ident
-    name = layout.name
     stock_head = next((line.split() for line in (stock_block or []) if line.split()[:1] in (["1"], ["16"], ["17"])), None)
     if stock_head and len(stock_head) >= 5:
         ident = ident or stock_head[4]
-        name = name or " ".join(stock_head[5:])
     ident = _token(ident, "XXXX")
     has_tower = 1 if layout.tower else 0
-    return [f"{kind} {round(layout.alt_m * FEET_PER_M)} {has_tower} 0 {ident} {_text(name) or ident}"], ident, kind
+    return [f"{kind} {round(layout.alt_m * FEET_PER_M)} {has_tower} 0 {ident} {_airport_name(layout, stock_block, ident)}"], ident, kind
 
 
 def _metadata(layout, stock_block, ident, flatten):
@@ -1687,7 +1696,7 @@ def build_native_airport(layout, stock_block=None, runway_surface="transparent",
     rows += light_objects
     rows += _frequency_rows(layout, stock_block, ident)
     rows += _flow_rows(layout, stock_block)
-    rows += _network_rows(layout, plane, stock_block, layout.name or ident, report)
+    rows += _network_rows(layout, plane, stock_block, _airport_name(layout, stock_block, ident), report)
     rows += _ramp_rows(layout, report)
     return rows, report
 

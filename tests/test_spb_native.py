@@ -15,9 +15,9 @@ MODEL = uuid.UUID("11111111-2222-3333-4444-555555555555")
 CONTAINER = uuid.UUID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
 
 
-def _spb(children):
+def _spb(children, main=None):
     table = [(spb_native.SIM_PROP_ATTACH, 0xFFFFFFFF), (spb_native.MDL_GUID, 16), (spb_native.OFFSET_XYZ, 12),
-             (spb_native.ORIENTATION, 12), (spb_native.SCALE, 4)]
+             (spb_native.ORIENTATION, 12), (spb_native.SCALE, 4), (spb_native.CONTAINER_ROOT, 0xFFFFFFFF)]
     head = bytearray(0x32)
     head[:2] = b"\xAC\xEB"
     struct.pack_into("<I", head, 0x1A, len(table) + 1)
@@ -29,6 +29,9 @@ def _spb(children):
         inner += struct.pack("<I", 5) + struct.pack("<f", scale)
         inner += struct.pack("<I", 0)
         body += struct.pack("<II", 1, len(inner)) + inner
+    if main is not None:
+        inner = struct.pack("<I", 2) + main.bytes_le + struct.pack("<I", 0)
+        body += struct.pack("<II", 6, len(inner)) + inner
     return bytes(head) + body
 
 
@@ -41,6 +44,16 @@ class TestSpbNative(unittest.TestCase):
         self.assertEqual(k["offset"], (1.0, 2.0, 3.0))
         self.assertAlmostEqual(k["heading"], 90.0, places=4)
         self.assertAlmostEqual(k["scale"], 1.5)
+
+    def test_the_containers_own_main_model_is_placed_too(self):
+        shell = uuid.UUID("99999999-2222-3333-4444-555555555555")
+        kids = spb_native.parse_container(_spb([(MODEL, (1.0, 2.0, 3.0), 90.0, 1.0)], main=shell))
+        self.assertEqual([(k["guid"], k["offset"], k["heading"]) for k in kids][1], (shell.bytes_le.hex(), (0.0, 0.0, 0.0), 0.0))
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(f"<C><Main><WorldBase.MDLGuid>{{{shell}}}</WorldBase.MDLGuid></Main><SimPropAttach><Vis>"
+                             f"<WorldBase.MDLGuid>{{{MODEL}}}</WorldBase.MDLGuid></Vis><OffsetXYZ>1,2,3</OffsetXYZ></SimPropAttach></C>")
+        self.assertEqual([k[:2] for k in bgl_extractor._spb_children_from_xml(root, {})],
+                         [(shell.bytes_le.hex(), (0.0, 0.0, 0.0)), (MODEL.bytes_le.hex(), (1.0, 2.0, 3.0))])
 
     def test_not_an_spb(self):
         with self.assertRaises(ValueError):

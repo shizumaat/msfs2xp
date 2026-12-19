@@ -7,13 +7,13 @@ tagged values whose tag is a 1-based index into that table (a
 variable-length value carries a u32 length and may itself be a nested
 stream; tag 0 closes a set). A property's meaning comes from its GUID,
 never from the index, since every file numbers its own table. So placing a
-container's child models needs only five well-known property GUIDs, not
-the whole Propdefs XML set: SimPropAttach (one child), its model GUID,
-offset, orientation and scale.
+container's models needs only six well-known property GUIDs, not the
+whole Propdefs XML set: the container's own main model, SimPropAttach
+(one child), the model GUID, offset, orientation and scale.
 
 Which container a file is comes from the package's simPropContainers.json
 (container GUID -> file path), since the container's own GUID property is
-not among those five.
+not among those six.
 
 This is the fallback when no Propdefs folder is configured; with one,
 bgl_extractor keeps using the full spb2xml decompiler (which also resolves
@@ -36,6 +36,7 @@ SIM_PROP_ATTACH = _guid_bytes("ad124d80-114c-4682-9bd0-783fb99c5023")
 OFFSET_XYZ = _guid_bytes("b975cd65-7cef-4cc2-9ab1-24b7cfefa02c")
 ORIENTATION = _guid_bytes("fbedc683-8576-4138-b70b-383231f6132a")
 MDL_GUID = _guid_bytes("8588e41e-89ca-47f9-8210-f8561d93d17c")
+CONTAINER_ROOT = _guid_bytes("a470026a-fa96-44ce-9993-6e8da2775b55")    # the container's own main model
 SCALE = _guid_bytes("0119970b-fc6f-4979-b416-8e664d97fc54")
 
 _MAGIC = b"\xAC\xEB"
@@ -110,7 +111,7 @@ def _find_children(nodes, out):
     for guid, value in nodes:
         if not isinstance(value, list):
             continue
-        if guid == SIM_PROP_ATTACH:
+        if guid in (SIM_PROP_ATTACH, CONTAINER_ROOT):
             child = {"offset": (0.0, 0.0, 0.0), "pitch": 0.0, "bank": 0.0, "heading": 0.0, "scale": 1.0}
             _collect(value, child)
             if "guid" in child:
@@ -120,7 +121,8 @@ def _find_children(nodes, out):
 
 
 def parse_container(data):
-    """Child models of a SimProp container file: [{"guid": hex of the model
+    """Models of a SimProp container file, its own main model (Flightbeam KPDX: the terminal shell, with
+    the interiors attached to it) and the attached ones: [{"guid": hex of the model
     GUID's on-disk bytes, "offset": (x right, y up, z forward) metres,
     "pitch"/"bank"/"heading": degrees, "scale"}, ...]. Lights and other
     non-model children are skipped. Raises ValueError if it isn't one."""

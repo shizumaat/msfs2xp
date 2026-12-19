@@ -223,6 +223,23 @@ class TestRingWinding(unittest.TestCase):
         self.assertGreater(self._area(rows, "130 "), 0)
 
 
+class AirportNameTest(unittest.TestCase):
+    STOCK = ["1 20 0 0 KPDX Portland Intl"]
+
+    def _names(self, name, stock):
+        lay = _layout(); lay.ident, lay.name = "KPDX", name
+        rows, _ = apt_native.build_native_airport(lay, stock_block=stock)
+        return rows[0].split(None, 5)[5], [r[5:] for r in rows if r.startswith("1200 ")]
+
+    def test_simulator_translation_key_is_not_a_name(self):
+        self.assertEqual(self._names("TT:AIRPORT.KPDX.name", self.STOCK), ("Portland Intl", ["Portland Intl"]))
+        self.assertEqual(self._names("TT:AIRPORT.KPDX.name", None), ("KPDX", ["KPDX"]))
+
+    def test_the_package_name_still_wins(self):
+        self.assertEqual(self._names("Portland", self.STOCK)[0], "Portland")
+        self.assertEqual(self._names("", self.STOCK)[0], "Portland Intl")
+
+
 if __name__ == "__main__":
     unittest.main()
 

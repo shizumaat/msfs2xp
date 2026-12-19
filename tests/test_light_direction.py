@@ -71,6 +71,11 @@ class TestLightDirection(unittest.TestCase):
         # cone from the outer angle: cos(70 deg), at most
         self.assertLessEqual(float(lines[0][13]), math.cos(math.radians(70.0)) + 1e-3)
 
+    def test_msfs_2024_street_light_is_converted(self):
+        ext = {"ASOBO_street_light": {"color": [1, 0.75, 0.52], "cone_angle": 160, "intensity": 25000, "day_night_cycle": True}}
+        lines = _light_lines(ext, _about_x(90.0))
+        self.assertEqual(len(lines), 1); self.assertLess(float(lines[0][11]), -0.9)
+
     def test_standard_gltf_light_keeps_minus_z(self):
         lines = _light_lines({"KHR_lights_punctual": {"light": 0}}, _about_x(-90.0),
                              khr_defs=[{"type": "spot", "intensity": 5.0, "spot": {"outerConeAngle": 0.5}}])

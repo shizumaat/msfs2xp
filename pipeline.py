@@ -1173,6 +1173,8 @@ def _attach_bare_lights(dsf_tiles, obj_dir, converted_stems_map):
                 cache[name] = None
         return cache[name]
 
+    # a mesh part can be named '..._lights' too, from its material (KPDX's 'iby_lights'): that model is no bare light
+    bare = {n for n in bare if (ir := load(n)) is None or not len(ir.positions)}
     return lamp_posts.attach_to_lamps(dsf_tiles, load, bare)
 
 

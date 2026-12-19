@@ -76,6 +76,23 @@ class MastLensTest(unittest.TestCase):
         self.assertIn(f'GLOBAL_luminance {R.MAST_LENS_NITS}', t)
 
 
+class SlimMastTest(unittest.TestCase):
+    def test_straight_down_heads_count_only_on_a_slim_mast(self):
+        from PIL import Image
+        d = Path(tempfile.mkdtemp()); Image.new('RGB', (8, 8), (255, 240, 200)).save(d / 'lit.png')
+        def obj(wide):
+            V = [(-.2, 14, -.2), (.2, 14, -.2), (.2, 14, .2), (-.2, 14, .2), (0, 0, 0), (wide, 0, 0), (wide, 0, .01)]
+            I = [0, 1, 2, 0, 2, 3, 4, 5, 6]
+            (d / 'a.obj').write_text('I\n800\nOBJ\n\nTEXTURE x.png\nTEXTURE_LIT lit.png\n' + f'POINT_COUNTS {len(V)} 0 0 {len(I)}\n'
+                + ''.join('VT %g %g %g 0 -1 0 0.5 0.5\n' % v for v in V) + ''.join(f'IDX {i}\n' for i in I) + f'TRIS 0 {len(I)}\n')
+            n = len(R._tilted_lenses(d / 'a.obj')[0])
+            if not n:                                      # the other winding
+                t = (d / 'a.obj').read_text().replace('IDX 1\nIDX 2\nIDX 0\nIDX 2\nIDX 3', 'IDX 2\nIDX 1\nIDX 0\nIDX 3\nIDX 2')
+                (d / 'a.obj').write_text(t); n = len(R._tilted_lenses(d / 'a.obj')[0])
+            return n
+        self.assertEqual(obj(1.0), 1); self.assertEqual(obj(40.0), 0)
+
+
 class BrightLensTest(unittest.TestCase):
     OBJ = """I
 800

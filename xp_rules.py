@@ -17,7 +17,7 @@ X-Plane shows as glowing walls. This pass:
 
 Run on a pack: python xp_rules.py "<pack folder>"   (the pipeline also calls apply() at the end of a build).
 """
-import csv, math, re, sys
+import csv, functools, math, re, sys
 from pathlib import Path
 
 import numpy as np
@@ -972,6 +972,9 @@ LENS_CD_PER_M2, LENS_MIN_CD, LENS_MAX_CD, LENS_WIDTH, LENS_BB_CD = 400.0, 20000,
 LENS_BB_WIDTH = 0.5            # the glow faces along the flood, as X-Plane's stock floods (mesh_convert MAST_FLOOD_BB_WIDTH)
 
 
+BULB_OPEN, BULB_M2 = 0.3, 0.03           # a small ball's faces cancel out: its net area is under this share of the whole
+
+
 def _lens_floods(obj_dir, tex_dir):
     """Apron floods at the lit lamp-map lenses of mast heads, appended to the OBJ that draws them. Returns the count."""
     total, maps = 0, {}
@@ -1003,6 +1006,14 @@ def _lens_floods(obj_dir, tex_dir):
             uv = b[0] * T[:, 0, 6:8] + b[1] * T[:, 1, 6:8] + b[2] * T[:, 2, 6:8]
             hit |= A[((1 - uv[:, 1] % 1) * (H - 1)).astype(int), ((uv[:, 0] % 1) * (W - 1)).astype(int)]
         sel &= hit
+        if not sel.any(): continue
+        # a warning bulb is a closed ball, not a lens: KPDX's masts carry one on top, which took the floods of their lamps
+        k = np.where(hit & (c[:, 1] >= LENS_MIN_Y))[0]; X = T[k][:, :, :3]; group = _touching(X)
+        flat = np.cross(X[:, 1] - X[:, 0], X[:, 2] - X[:, 0]) / 2
+        for g in np.unique(group):
+            m = group == g
+            whole = area[k[m]].sum()
+            if whole < BULB_M2 and np.linalg.norm(flat[m].sum(0)) < BULB_OPEN * whole: sel[k[m]] = False
         if not sel.any(): continue
         cells = {}
         for p, nn, ar in zip(c[sel], n[sel], area[sel]):
@@ -1294,7 +1305,7 @@ def _other_surfaces(pack, obj_dir):
                         lift = float(lift or 0)
                     except ValueError:
                         lift = 0.0
-                    if re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', s):
+                    if _is_lights(obj_dir, s):
                         where.setdefault(s, []).append((n, at, lift))
                     else:
                         rows.append((n, s, at, lift))
@@ -1449,6 +1460,7 @@ def _lens_centre(q, d, T, lit, taken=()):
 
 MAST_LENS_NITS = 1000          # GLOBAL_luminance of every stock flood_*.obj
 MAST_LENS_MIN_Y, MAST_LENS_NY, MAST_LENS_M = 6.0, (-0.97, -0.15), (0.3, 2.0)
+MAST_MODEL_M, MAST_DOWN_WIDTH = 9.0, 0.17     # a model this slim is a mast; a straight-down lamp's glow shows out to 80 deg
 MAST_LENS_AT, STRAY_M = 0.2, 1.5        # a glow this near a lens is its own; one off every lens but this near one is a stray
 LIGHTS_ON = 'sim/graphics/scenery/percent_lights_on'
 
@@ -1526,7 +1538,7 @@ def _light_lenses(pack, obj_dir):
                     o = of[int(d.argmin())]; like = own[o[0]][o[1]][2]
                 c = c + LENS_AHEAD_M * n
                 add.append('LIGHT_PARAM spot_params_bb_pm ' + ' '.join(f'{x:.5f}' for x in c) + ' ' + ' '.join(like) + ' '
-                           + ' '.join(f'{x:.5f}' for x in n) + f' {LENS_BB_WIDTH:.4f}')
+                           + ' '.join(f'{x:.5f}' for x in n) + f' {MAST_DOWN_WIDTH if n[1] < MAST_LENS_NY[0] else LENS_BB_WIDTH:.4f}')
             if not used:
                 continue
             L = path.read_text(errors='replace').split('\n'); pick = np.zeros(len(T), bool); pick[np.concatenate(used)] = True
@@ -1547,18 +1559,22 @@ def _light_lenses(pack, obj_dir):
 
 
 def _tilted_lenses(path):
-    """([(triangles, centre, normal)], T, lit, A): an OBJ's tilted, lit, lamp-sized faces."""
+    """([(triangles, centre, normal)], T, lit, A): an OBJ's tilted, lit, lamp-sized faces. A model that is nothing but a mast
+    (tall and slim) has smaller lamps and ones that face straight down too (KPDX); in a building those are ceiling lights."""
     T, lit = _obj_lens_data(path)
     if lit is None:
         return [], T, lit, None
     N = -np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); A = np.linalg.norm(N, axis=1) / 2; N /= np.maximum(2 * A, 1e-12)[:, None]
-    k = np.where((lit >= LENS_LIT) & (N[:, 1] < MAST_LENS_NY[1]) & (N[:, 1] > MAST_LENS_NY[0]) & (A > 1e-5))[0]
+    ext = np.ptp(T.reshape(-1, 3), axis=0) if len(T) else np.zeros(3)
+    mast = ext[1] >= MAST_LENS_MIN_Y and max(ext[0], ext[2]) <= min(MAST_MODEL_M, ext[1])
+    low, least, size_min = (-1.01, 0.03, 0.15) if mast else (MAST_LENS_NY[0], 0.08, MAST_LENS_M[0])
+    k = np.where((lit >= LENS_LIT) & (N[:, 1] < MAST_LENS_NY[1]) & (N[:, 1] > low) & (A > 1e-5))[0]
     out = []
     if len(k):
         group = _touching(T[k])
         for g in np.unique(group):
             m = k[group == g]; size = np.linalg.norm(T[m].max((0, 1)) - T[m].min((0, 1)))
-            if MAST_LENS_M[0] <= size <= MAST_LENS_M[1] and A[m].sum() >= 0.08:
+            if size_min <= size <= MAST_LENS_M[1] and A[m].sum() >= least:
                 n = N[m[A[m].argmax()]]; f = m[N[m] @ n > 0.97]
                 out.append((m, (T[f].mean(1) * A[f][:, None]).sum(0) / A[f].sum(), n))
     return out, T, lit, A
@@ -1603,6 +1619,24 @@ def _brighten(L, pick, whole):
     return res[:last] + rows + res[last:]
 
 
+def _is_lights(obj_dir, stem):
+    """Is this OBJ a model's lights-only file ('<model>_lights')? A mesh part can carry the same ending from its material's
+    name: KPDX's ramp masts, tower and garages have an 'iby_lights' part, so the name alone took a whole mast for a bare lamp."""
+    if not re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', stem):
+        return False
+    p = Path(obj_dir) / f'{stem}.obj'
+    try:
+        return not _has_mesh(str(p), p.stat().st_mtime_ns)
+    except OSError:
+        return True
+
+
+@functools.lru_cache(maxsize=None)
+def _has_mesh(path, _mtime):
+    with open(path, errors='replace') as f:
+        return any(l.startswith('TRIS') for l in f)
+
+
 def _seat_lights_in_fixtures(pack, obj_dir):
     """Move each mounted flood (SEAT_MOUNT_M+ up) of a placed model onto its own fixture's surface when it hangs
     SEAT_MIN_M..SEAT_MAX_M off it. MSFS draws a node with a non-uniform scale differently from what the converter can
@@ -1626,8 +1660,8 @@ def _seat_lights_in_fixtures(pack, obj_dir):
                         parts.append((stem, float(lift or 0)))
                     except ValueError:
                         parts.append((stem, 0.0))
-                lights = [(s, l) for s, l in parts if re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', s)]
-                mesh = [(s, l) for s, l in parts if not re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', s)]
+                lights = [(s, l) for s, l in parts if _is_lights(obj_dir, s)]
+                mesh = [(s, l) for s, l in parts if not _is_lights(obj_dir, s)]
                 for s, l in lights:
                     if s not in groups:
                         groups[s] = (l, mesh)
@@ -1752,8 +1786,8 @@ def _hide_bare_lamps(pack, obj_dir):
         with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
             for row in csv.DictReader(f):
                 parts = [x.split('@')[0] for x in (row.get('final_parts') or '').split()]
-                if parts and all(re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', x) or helper(x) for x in parts):
-                    stems.update(x for x in parts if re.search(r'_lights(_L(\d+|rest))?(_s\d+)?$', x))
+                if parts and all(_is_lights(obj_dir, x) or helper(x) for x in parts):
+                    stems.update(x for x in parts if _is_lights(obj_dir, x))
     except OSError:
         return 0
     hidden = 0

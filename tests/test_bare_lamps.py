@@ -33,6 +33,13 @@ class BareLampTest(unittest.TestCase):
                        [('mast', 'mast_b0@+0.00 mast_lights@+0.00'), ('term', 'term_lights@+0.00')])
         self.assertEqual(R._hide_bare_lamps(d, d / 'objects'), 0)
 
+    def test_mast_whose_mesh_part_is_named_lights_keeps_its_flood(self):      # KPDX's ramp masts: material 'iby_lights'
+        d = self._pack({'q_lights': SP.format(y=14) + '\n' + BB.format(y=14)}, [('q', 'q_iby_lights@+0.00 q_lights@+0.00')])
+        (d / 'objects' / 'q_iby_lights.obj').write_text('I\n800\nOBJ\n\nTEXTURE ../textures/q.png\nPOINT_COUNTS 3 0 0 3\n'
+                                                        + 'VT 0 14 0 0 1 0 0 0\n' * 3 + 'TRIS 0 3\n')
+        self.assertEqual(R._hide_bare_lamps(d, d / 'objects'), 0)
+        self.assertIn('spot_params_sp_pm', (d / 'objects' / 'q_lights.obj').read_text())
+
     def test_low_bollard_keeps_glow(self):
         d = self._pack({'b_lights': SP.format(y=1.0) + '\n' + BB.format(y=1.0)}, [('b', 'b_lights@+0.00')])
         self.assertEqual(R._hide_bare_lamps(d, d / 'objects'), 0)

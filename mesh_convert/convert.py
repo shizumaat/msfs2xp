@@ -31,7 +31,7 @@ except ImportError:
 import gpu_accel
 from .draped_ranking import draped_layer_offset, rank_draped_layer_offsets
 from . import mesh_ir as mesh_ir_module
-from . import autoplay
+from . import autoplay, skin_pose
 
 # zlib level for written PNGs: 3 writes ~30% faster than the default 6 for ~3% more bytes (level 1: +46% bytes)
 PNG_LEVEL = 3
@@ -1693,6 +1693,13 @@ def _gltf_json(glb_path):
     return json.loads(b.decode("utf-8", "replace"))
 
 
+def asobo_light(ext):
+    """A node's MSFS light, or None. MSFS 2024 packages write three kinds with the same colour, intensity, day/night and cone
+    fields, all aimed along local +Z: ASOBO_macro_light, ASOBO_advanced_light (cone as inner/outer angles) and
+    ASOBO_street_light (Flightbeam KPDX: its ramp masts and every concourse flood, 726 of 793 lights; also KDFW and KPHX)."""
+    return next((ext[k] for k in ("ASOBO_macro_light", "ASOBO_advanced_light", "ASOBO_street_light") if ext.get(k)), None)
+
+
 def flood_intensities(glb_path):
     """MSFS intensities of the macro lights of one model that convert() writes as floods: 6 m+ up and aimed down, or omni
     with a room-light intensity (aimed down there). Node transforms only, no meshes."""
@@ -1716,7 +1723,7 @@ def flood_intensities(glb_path):
     out = []
     for i, nd in enumerate(nodes):
         ext = nd.get("extensions") or {}
-        m = ext.get("ASOBO_macro_light") or ext.get("ASOBO_advanced_light")
+        m = asobo_light(ext)
         if not m:
             continue
         M, k = local(nd), i
@@ -1785,6 +1792,8 @@ def read_gltf_animations(gltf, buffers):
                 values = read_accessor(gltf, buffers, sampler["output"])
             except (KeyError, IndexError):
                 continue
+            if sampler.get("interpolation") == "CUBICSPLINE" and len(values) == 3 * len(times):
+                values = values[1::3]      # each key is (in-tangent, value, out-tangent); the tangents are no poses
             if len(times) < 2:
                 continue
             if node_idx in result:
@@ -2358,6 +2367,10 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
         gltf_animations = read_gltf_animations(gltf, buffers)
         world_transforms = collect_world_transforms(gltf, gltf_animations)
         node_parents = collect_node_parents(gltf)
+        posed = skin_pose.pose_misfit_skins(gltf, buffers, gltf_animations, read_accessor, node_local_matrix,
+                                            quat_to_matrix, world_transforms, node_parents) if gltf.get("skins") else 0
+        if posed:
+            logger.info(f"{glb_path.name}: {posed} animated figure(s) stored in other units than their skeleton, posed by it.")
     except Exception as e:
         logger.error(f"Failed parsing GLB structure for {glb_path.name}: {e}")
         return []
@@ -2626,11 +2639,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
     light_entries = []
     for node_idx, node in enumerate((gltf.get("nodes") or [])):
         _node_ext = node.get("extensions", {})
-        # ASOBO_advanced_light is MSFS 2024's light (same colour/intensity/
-        # day-night fields, its cone given as inner/outer angles).
-        macro_light = _node_ext.get("ASOBO_macro_light")
-        if macro_light is None:
-            macro_light = _node_ext.get("ASOBO_advanced_light")
+        macro_light = asobo_light(_node_ext)
         khr_light_ref = node.get("extensions", {}).get("KHR_lights_punctual", {}).get("light") if macro_light is None else None
         khr_light = khr_light_defs[khr_light_ref] if khr_light_ref is not None and 0 <= khr_light_ref < len(khr_light_defs) else None
         if macro_light is None and khr_light is None:

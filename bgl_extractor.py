@@ -1361,11 +1361,14 @@ def _dedupe_near_identical_anchors(anchors):
 
 
 def _spb_children_from_xml(root, name_map):
-    """Children of a decompiled (spb2xml) container: [(model guid hex,
-    (x, y, z), (pitch, roll, hdg), scale, title)]."""
+    """Models of a decompiled (spb2xml) container, its own main model (an MDLGuid outside every attachment:
+    KPDX's terminal shells) and the attached ones: [(model guid hex, (x, y, z), (pitch, roll, hdg), scale, title)]."""
     import uuid
     out = []
-    for attach in root.findall(".//SimPropAttach"):
+    attached = root.findall(".//SimPropAttach")
+    inside = {id(n) for a in attached for n in a.iter()}
+    main = [p for p in root.iter() if id(p) not in inside and any(c.tag == "WorldBase.MDLGuid" and (c.text or "").strip("{} -0") for c in p)]
+    for attach in main + attached:
         offset_node = attach.find(".//OffsetXYZ")
         guid_node = attach.find(".//WorldBase.MDLGuid")
         hdg_node = attach.find(".//Orientation")
