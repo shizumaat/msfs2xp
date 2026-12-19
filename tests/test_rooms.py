@@ -8,9 +8,9 @@ from mesh_convert import rooms as R
 
 class Rooms(unittest.TestCase):
     def setUp(self):
-        # a 10 x 3.5 m pane facing +z, two rooms wide
+        # a 10 x 3.5 m pane facing +z (clockwise, as MSFS has them), two rooms wide
         P = np.array([[0, 0, 0], [10, 0, 0], [10, 3.5, 0], [0, 3.5, 0]], float); U = np.array([[0, .25], [.5, .25], [.5, 0], [0, 0]], float)
-        self.T, self.U = P[[[0, 1, 2], [0, 2, 3]]], U[[[0, 1, 2], [0, 2, 3]]]
+        self.T, self.U = P[[[0, 2, 1], [0, 3, 2]]], U[[[0, 2, 1], [0, 3, 2]]]
 
     def test_cells(self):
         c = R.cells(self.T, self.U, np.array([.25, .25])); self.assertEqual(len(c), 2)
@@ -27,7 +27,8 @@ class Rooms(unittest.TestCase):
         self.assertTrue((U[:, 0] >= .25).all() and (U[:, 0] <= .5).all() and (U[:, 1] >= .5).all() and (U[:, 1] <= .75).all())
         mid = V.mean(0)
         for a, b, c in I.reshape(-1, 3):                              # every wall faces into the room
-            g = np.cross(V[b] - V[a], V[c] - V[a]); self.assertGreater(g @ N[a], 0)
+            g = np.cross(V[b] - V[a], V[c] - V[a]); self.assertLess(g @ N[a], 0)
+            self.assertGreaterEqual((mid - V[a]) @ N[a], 0)
         back = V[:, 2] < -2; self.assertLess(U[back, 1].min(), U[back, 1].max())
         top = V[back][:, 1] > 1.75; self.assertLess(U[back][top, 1].max(), U[back][~top, 1].min())          # picture upright
         self.assertEqual(len(I) // 3, 26)

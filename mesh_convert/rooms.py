@@ -50,7 +50,8 @@ def cells(T, U, size):
     for P, uv, nn, l in zip(T, U, n, ln):
         if l < 1e-8 or abs(nn[1]) > 0.5 * l:
             continue
-        nn = nn / l; d = np.array([uv[1] - uv[0], uv[2] - uv[0]])
+        nn = -nn / l                                                               # MSFS lists triangles clockwise from outside
+        d = np.array([uv[1] - uv[0], uv[2] - uv[0]])
         if abs(np.linalg.det(d)) < 1e-9:
             continue
         M = np.linalg.solve(d, np.array([P[1] - P[0], P[2] - P[0]]))              # metres along u and v
@@ -95,7 +96,7 @@ def box(points, n, depth, cell, of):
         for q in c:
             V.append(at(*q)); N.append(nn); U.append(tex(*q))
         f = [b, b + 1, b + 2, b, b + 2, b + 3]
-        if np.cross(V[b + 1] - V[b], V[b + 2] - V[b]) @ nn < 0:
+        if np.cross(V[b + 1] - V[b], V[b + 2] - V[b]) @ nn > 0:                     # clockwise, as MSFS has them
             f = f[::-1]
         I.extend(f)
     quad([(0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)], n)
