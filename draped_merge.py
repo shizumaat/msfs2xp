@@ -198,7 +198,8 @@ def _draped_group_for_texture(texture, names=None, alpha_mode=None, area=None, d
     # since BASE is checked before WEAR.
     if any(k in name for k in _BASE_KEYWORDS) and "tileseam" not in name:
         # a cut-out that is mostly holes is a detail ON the pavement (LSGG's slab joints: 3 % opaque), not the pavement
-        if alpha_mode == "MASK" and opaque_frac is not None and opaque_frac < _OPAQUE_BASE_MIN_FRAC:
+        # and so is a blended wash that is see-through nearly everywhere (KPDX's 'kpdx_asphalt_overlay1', 18 % on average)
+        if alpha_mode in ("MASK", "BLEND") and opaque_frac is not None and opaque_frac < _OPAQUE_BASE_MIN_FRAC:
             return _DRAPED_GROUP_WEAR
         return _DRAPED_GROUP_BASE
     if any(k in name for k in _WEAR_KEYWORDS):
@@ -391,8 +392,22 @@ def _rank_markings(fam_area, fam_height):
     return sorted(fam_area, key=key)
 
 
+def _band_start(band, families, see_through=False):
+    """The offset of a band's lowest family, where X-Plane's own pavement has to stay underneath.
+    'airports' is the group around all airport layers: a negative offset draws before shoulders, taxiways and runways, so
+    KPDX's markings at 'airports -1' were under the pavement (owner 2026-12-18). Only 0..+5 is on top; with more families
+    than that the lowest ones (dirt) share 0, so the painted legends keep their order.
+    X-Plane's runways draw at 'runways 0': wear goes above them when all of it is see-through (grime, puddles). A band with
+    solid sheets in it (ESSA's asphalt atlases) stays below, or they would cover the runway."""
+    if band == _DRAPED_GROUP_SIGNS:
+        return min(0, 6 - families)
+    if band == _DRAPED_GROUP_WEAR and see_through:
+        return max(-5, min(1, 6 - families))
+    return -5
+
+
 def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=(), draw_order_by_stem=None,
-                         texel_by_stem=None):
+                         texel_by_stem=None, band=None, see_through=False):
     """Assign every draped stem in ONE draw band an ATTR_layer_group_draped
     offset. Stems collapse into ranking families (_family_key) FIRST -- so
     the ~50 per-placement bakes of one dirt decal, or the retint copies of
@@ -437,8 +452,10 @@ def _rank_band_by_family(band_area_by_stem, family_by_stem, cutout_stems=(), dra
         key = lambda f: (fam_order[f], -fam_texel[f], -fam_area[f])      # coarse imagery under fine
     else:
         key = lambda f: (fam_order[f], fam_cutout[f], -fam_area[f])
+    start = _band_start(band, len(fam_area), see_through)
+    low = 0 if band == _DRAPED_GROUP_SIGNS else -5
     for slot_i, fam in enumerate(sorted(fam_area, key=key)):
-        offset = max(-5, min(5, -5 + slot_i))
+        offset = max(low, min(5, start + slot_i))
         for stem in fam_members[fam]:
             out[stem] = offset
     return out
@@ -1502,6 +1519,8 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                 "footprint_area": _mesh_surface_area(P, I) or None, "dup_tri_count": dup,
                 "alpha_mode": merged_alpha_mode, "double_sided": merged_double_sided,
                 "alpha_cutoff": merged_alpha_cutoff, "group": merged_group,
+                "opaque_frac": max((f for f in (getattr(ir, "texture_opaque_frac", None) for _, ir in members)
+                                    if f is not None), default=None),
                 "markings_layer": markings_layer, "draw_order": merged_draw_order, "height": _median_height(members),
                 "names": [ir.name for _, ir in members] + [e.get("name", "") for e, _ in members],
                 "role": next((r for r in (getattr(ir, "ground_role", None) for _, ir in members) if r), None),
@@ -1591,6 +1610,9 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
     cutout_stems = {m["stem"] for m in pending_merges if m.get("alpha_mode") in ("MASK", "BLEND")}
     cutout_stems |= {f"_single_{i}" for i, (_e, ir) in enumerate(singles) if ir.alpha_mode in ("MASK", "BLEND")}
 
+    clear_frac = {m["stem"]: m.get("opaque_frac") for m in pending_merges}
+    clear_frac.update({f"_single_{i}": getattr(ir, "texture_opaque_frac", None) for i, (_e, ir) in enumerate(singles)})
+
     offsets_by_stem = {}
     for band in _DRAPED_GROUP_ORDER:
         band_stems = [k for k in areas_by_stem
@@ -1664,10 +1686,11 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
             continue
         band_areas = {k: areas_by_stem[k] for k in band_stems}
         band_families = {family_by_stem.get(k, k) for k in band_stems}
-        if len(band_families) > 11 and not use_polygons:
+        _slots = 6 if band == _DRAPED_GROUP_SIGNS else 11
+        if len(band_families) > _slots and not use_polygons:
             _log(f"Tile {tile_lat},{tile_lon}: {len(band_families)} distinct draped ranking families "
-                 f"routed to the '{band}' draw band -- more than its 11 (-5..+5) offset slots, so the "
-                 f"lowest-priority ones clamp onto the +5 slot together. Still far better than the whole "
+                 f"routed to the '{band}' draw band -- more than its {_slots} ({5 - _slots + 1:+d}..+5) offset slots, so the "
+                 f"{'lowest' if _slots == 6 else 'top'} ones share one slot. Still far better than the whole "
                  f"tile's layers fighting for one band.", "warning")
         texel = None
         if band == _DRAPED_GROUP_GROUND:
@@ -1684,7 +1707,9 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                 if len(idx):
                     texel[k] = _texel_size_m(pos, uv, idx, (Path(obj_dir) / t).resolve())
         offsets_by_stem.update(_rank_band_by_family(band_areas, family_by_stem, cutout_stems, draw_order_by_stem,
-                                                    texel))
+                                                    texel, band, all(
+                                                        clear_frac.get(k) is not None and clear_frac[k] < _OPAQUE_BASE_MIN_FRAC
+                                                        for k in band_stems)))
 
     def _to_tile_frame(ir, lat, lon, hdg):
         pos = np.empty((len(ir.positions), 3), dtype=np.float64)

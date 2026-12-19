@@ -27,6 +27,8 @@ import math
 import re
 from collections import deque
 
+import numpy as np
+
 import apt_dat
 from airport_layout import is_aircraft_stand
 from geo_transform import metres_per_degree
@@ -704,21 +706,93 @@ def _traced_rows(polys, report):
     return rows
 
 
+SLIVER_M2 = 0.5          # a loop smaller than this is the tangle itself, not pavement
+
+
+def _first_crossing(q):
+    """(i, j, point): the first two edges i < j of ring q (n x 2, metres) that cross, or None."""
+    d = np.roll(q, -1, 0) - q
+    n, length = len(q), np.hypot(d[:, 0], d[:, 1]) + 1e-9
+    for i in range(n - 2):
+        a = q[i + 2:n - 1 if i == 0 else n]                # not the neighbours: they share a point
+        e = d[i + 2:i + 2 + len(a)]
+        if not len(a):
+            continue
+        s0 = (d[i, 0] * (a[:, 1] - q[i, 1]) - d[i, 1] * (a[:, 0] - q[i, 0])) / length[i]
+        s1 = s0 + (d[i, 0] * e[:, 1] - d[i, 1] * e[:, 0]) / length[i]
+        t0 = (e[:, 0] * (q[i, 1] - a[:, 1]) - e[:, 1] * (q[i, 0] - a[:, 0])) / length[i + 2:i + 2 + len(a)]
+        t1 = t0 + (e[:, 0] * d[i, 1] - e[:, 1] * d[i, 0]) / length[i + 2:i + 2 + len(a)]
+        hit = np.flatnonzero((s0 * s1 < -1e-12) & (t0 * t1 < -1e-12))
+        if len(hit):
+            k = hit[0]
+            return i, i + 2 + int(k), a[k] + e[k] * (s0[k] / (s0[k] - s1[k]))
+    return None
+
+
+def _inside(p, q):
+    """Is point p inside ring q (n x 2)?"""
+    a, b = q, np.roll(q, -1, 0)
+    up = (a[:, 1] > p[1]) != (b[:, 1] > p[1])
+    if not up.any():
+        return False
+    x = a[up, 0] + (p[1] - a[up, 1]) * (b[up, 0] - a[up, 0]) / (b[up, 1] - a[up, 1])
+    return bool((x > p[0]).sum() % 2)
+
+
+def _simple_rings(verts):
+    """A (lat, lon) outline as [(outer, [holes])] that do not cross themselves. X-Plane draws no pavement at all for an outline that does:
+    Flightbeam KPDX has six, one of 247,000 m2 round runway 10R/28L (two small tangles among its 592 points), and the taxiways
+    there showed the ground photo (owner 2026-12-18). Cut at each crossing, the ring falls into loops; slivers go. These outlines
+    wind round a grass island and back, so a loop that runs the other way inside another is a hole, not pavement."""
+    lat0, lon0 = verts[0]
+    k_lat, k_lon = 111132.0, 111320.0 * math.cos(math.radians(lat0))
+    todo, out = [np.array([((lo - lon0) * k_lon, (la - lat0) * k_lat) for la, lo in verts])], []
+    cut = False
+    while todo:
+        q = todo.pop()
+        x = _first_crossing(q) if len(q) > 3 and len(out) + len(todo) < 200 else None
+        if x is None:
+            out.append(q)
+            continue
+        cut = True
+        i, j, p = x
+        todo += [np.vstack([p, q[i + 1:j + 1]]), np.vstack([p, q[j + 1:], q[:i + 1]])]
+    if not cut:
+        return [(verts, [])]
+    area = lambda q: float(np.sum(q[:, 0] * np.roll(q[:, 1], -1) - q[:, 1] * np.roll(q[:, 0], -1))) / 2.0
+    loops = sorted((q for q in out if len(q) > 2 and abs(area(q)) >= SLIVER_M2), key=lambda q: -abs(area(q)))
+    made = []                                              # [(ring, [holes])]
+    for q in loops:
+        # its first point is the crossing it shares with its neighbour: any other tells where the loop lies
+        home = next((m for m in made if _inside(np.median(q[1:4], axis=0) if len(q) > 3 else q.mean(0), m[0])), None)
+        if home is None:
+            made.append((q, []))
+        elif area(q) * area(home[0]) < 0 and len(q) > 3:
+            home[1].append(q[1:])                          # without that point it does not touch the outline
+    ll = lambda q: [(lat0 + y / k_lat, lon0 + x / k_lon) for x, y in q]
+    return [(ll(q), [ll(h) for h in holes]) for q, holes in made]
+
+
 def _pavement_rows(layout, report, apron_surface=None):
     rows = []
     for poly in layout.aprons:
         verts, _ = _closed(list(poly.vertices))
         if len(verts) < 3:
             continue
-        verts = _counter_clockwise(verts)
         surface = (apron_surface(poly) if apron_surface else None) or TRANSPARENT
-        rows.append(f"110 {surface} 0.25 0.00 Apron")
-        if surface != TRANSPARENT:
-            report["apron polygons, X-Plane surface"] = report.get("apron polygons, X-Plane surface", 0) + 1
-        for lat, lon in verts[:-1]:
-            rows.append(f"111 {lat:.8f} {lon:.8f}")
-        rows.append(f"113 {verts[-1][0]:.8f} {verts[-1][1]:.8f}")
-        report["apron polygons"] = report.get("apron polygons", 0) + 1
+        rings = _simple_rings(verts)
+        if rings != [(verts, [])]:
+            report["apron polygons that crossed themselves, untangled"] = report.get(
+                "apron polygons that crossed themselves, untangled", 0) + 1
+        for outer, holes in rings:
+            rows.append(f"110 {surface} 0.25 0.00 Apron")
+            if surface != TRANSPARENT:
+                report["apron polygons, X-Plane surface"] = report.get("apron polygons, X-Plane surface", 0) + 1
+            for ring in [_counter_clockwise(outer)] + [_counter_clockwise(h)[::-1] for h in holes]:
+                for lat, lon in ring[:-1]:
+                    rows.append(f"111 {lat:.8f} {lon:.8f}")
+                rows.append(f"113 {ring[-1][0]:.8f} {ring[-1][1]:.8f}")
+            report["apron polygons"] = report.get("apron polygons", 0) + 1
     return rows
 
 

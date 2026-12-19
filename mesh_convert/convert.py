@@ -4289,7 +4289,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                  if builder_is_draped and builder.authored_ys else None),
                 texture_opaque_frac=(_texture_opaque_fraction(textures_dir / builder.texture_name)
                                      if builder_is_draped and builder.texture_name
-                                     and builder.authored_alpha_mode in ("OPAQUE", "MASK") else None),
+                                     and builder.authored_alpha_mode in ("OPAQUE", "MASK", "BLEND") else None),
                 alpha_cutoff=builder.alpha_cutoff,
                 footprint_area_m2=builder_footprint_area,
                 proximity_dataref=builder.proximity_dataref,
