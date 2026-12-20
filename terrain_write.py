@@ -615,6 +615,8 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
             else:
                 follow[name, n] = over_ground(name, n)
     owner.update(points)
+    if ONE_UNIT and owner:                                               # and every object of fixed height with it
+        group.join(sorted({group(g) for g in owner.values()}) + [i for i, (_, sh, _) in enumerate(pieces) if not np.isnan(sh.z(np.zeros((1, 2)))[0])][:1])
     owner = {k: group(g) for k, g in owner.items()}
     # buildings that follow the terrain among objects of fixed height: their ground needs a height too, or the two come apart
     sources, mixed = collections.Counter(), collections.defaultdict(list)
