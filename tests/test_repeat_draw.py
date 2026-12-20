@@ -37,6 +37,7 @@ class Repeat(unittest.TestCase):
         self.assertEqual(R.fade(cube + end)[-3:], ['ATTR_LOD 0 3330', *end])
         self.assertIsNone(R.fade(cube + ['ATTR_LOD 0 900'] + end)); self.assertIsNone(R.fade(cube + ['ATTR_LOD 4000 9000'] + end))
         self.assertIn('ATTR_LOD 400 3330', R.fade(cube + ['ATTR_LOD 0 400', 'ATTR_LOD 400 100000'] + end))
+        self.assertIn('ATTR_LOD 483.65 3330', R.fade(cube + ['ATTR_LOD 0 483.65', 'ATTR_LOD 483.65 100000'] + end))   # no gap: KMRY
         self.assertIsNone(R.fade(cube + end + ['LIGHT_PARAM x 0 0 0']))
         for n, w in (('MK_LIRF_GSE_Tug_01_ab.obj', 1), ('MK_LIRF_Car_Set_13.obj', 1), ('Terminal_cargo_.obj', 1), ('Carpet_1.obj', 0),
                      ('Escarpment.obj', 0)):

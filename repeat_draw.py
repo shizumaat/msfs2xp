@@ -68,7 +68,7 @@ def fade(lines):
         near, old = map(float, lines[at[-1]].split()[1:3])
         if old <= far or near >= far:
             return None
-        return lines[:at[-1]] + [f'ATTR_LOD {near:.0f} {far:.0f}'] + lines[at[-1] + 1:]
+        return lines[:at[-1]] + [f'ATTR_LOD {lines[at[-1]].split()[1]} {far:.0f}'] + lines[at[-1] + 1:]
     if far > 20000:
         return None
     first = next((i for i, l in enumerate(lines) if BODY.match(l) and not l.startswith('ATTR_layer_group')), None)

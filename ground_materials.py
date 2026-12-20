@@ -18,6 +18,12 @@ import geo_transform
 import pol_writer
 
 TRANSPARENT = 15
+# Stock ground that is grass or soil wherever it is used, and stock ground used for both soil and car parks (soil where its tint
+# is brown): read off the orthophoto under KMRY's polygons, 2026-12-20. Laid as pavement they put 58 ha of asphalt on the
+# hillsides, and 53 ha of X-Plane's yellow paint where the tint is olive. X-Plane's own terrain shows the ground there.
+EARTH = {'63f42c85', '074c02d0'}
+EARTH_IF_BROWN = {'add9714a'}
+BROWN = 0.25               # (max - min) / max of a tint from which such ground is soil
 CONCRETE_LUM = 97          # tint luminance (0-255) above which a stock pavement material is read as concrete
 PAINT_SAT = 80             # tint saturation (max - min) above which the polygon is a painted zone, not pavement
 PAINT_REL_SAT = 0.25       # ... or (max - min) / max above this with max - min >= PAINT_MIN_SAT: a dark but clearly coloured
@@ -125,10 +131,26 @@ def _bgra(tint):
     return r, g, b, a
 
 
+def _earth(material, r, g, b, a):
+    """is this stock ground grass or soil, not pavement or paint?"""
+    m = str(material)[:8].lower(); hi, lo = max(r, g, b), min(r, g, b)
+    if m in EARTH:
+        return True
+    rel = (hi - lo) / hi if a and hi else 0.0
+    if m in EARTH_IF_BROWN and rel >= BROWN:
+        return True
+    # olive and dull green: green at least level with red, both well over blue, and not a paint's strong colour
+    return rel >= BROWN and hi - lo <= PAINT_SAT and g >= r - 1 and lo == b and (r - b) >= 0.4 * (g - b)
+
+
 def _painted(r, g, b, a):
     hi, lo = max(r, g, b), min(r, g, b)
+    if a and r >= g >= b and hi - lo <= 100 and g - b >= 0.3 * (r - b):
+        return False              # brown, however deep (KMRY's 147, 110, 55 is a dirt lot; its 168, 124, 55 is yellow curbs)
     if not a or hi - lo > PAINT_SAT:
         return bool(a)
+    if b - g >= 8 and g > r and (hi - lo) / hi < 0.45:
+        return False              # the blue-grey of old asphalt (KMRY: 82, 99, 115), not a blue zone
     # a warm tint (red >= green >= blue) below that is the tan or brown of weathered concrete and dirt, not paint: KDFW's
     # stands (105, 90, 74) and (127, 107, 81) were covered in X-Plane's yellow paint
     warm = r >= g >= b
@@ -136,7 +158,7 @@ def _painted(r, g, b, a):
 
 
 def classify(poly, mats, majority):
-    """('pavement', surface) | ('decal', None) | (None, None) for one apron polygon."""
+    """('pavement', surface) | ('decal', None) | ('earth', None) | (None, None) for one apron polygon."""
     m = mats.get(poly.material)
     if m is not None:
         s = _SURFACE_TYPE.get(m['surface'])
@@ -147,6 +169,8 @@ def classify(poly, mats, majority):
             return 'pavement', graded(s, m, poly.tint)
         return ('decal', None) if m['texture'] else (None, None)
     r, g, b, a = _bgra(poly.tint)
+    if _earth(poly.material, r, g, b, a):
+        return 'earth', None
     stock = STOCK_SURFACE.get(poly.material)
     if stock is not None and not _painted(r, g, b, a):
         if stock == 1:
@@ -175,11 +199,42 @@ def majority_surface(aprons, mats):
 def apron_surface_fn(aprons, mats):
     """f(polygon) -> X-Plane surface code for apt.dat (TRANSPARENT for decals)."""
     maj = majority_surface(aprons, mats)
+    paved = [(getattr(p, 'priority', 0), _box(p.vertices), p.vertices) for p in aprons if classify(p, mats, maj)[0] == 'pavement']
 
     def f(poly):
         kind, s = classify(poly, mats, maj)
+        if kind == 'earth' and _on_pavement(poly, paved):
+            return GRASS
         return s if kind == 'pavement' else TRANSPARENT
     return f
+
+
+GRASS = 3                  # apt.dat: planters and islands laid over pavement, which would show without them
+
+
+def _box(V):
+    return min(v[0] for v in V), min(v[1] for v in V), max(v[0] for v in V), max(v[1] for v in V)
+
+
+def _inside(y, x, V):
+    n = False
+    for (y0, x0), (y1, x1) in zip(V, V[1:] + V[:1]):
+        if (y0 > y) != (y1 > y) and x < (x1 - x0) * (y - y0) / (y1 - y0) + x0:
+            n = not n
+    return n
+
+
+def _on_pavement(poly, paved):
+    """does most of this grass lie over pavement MSFS draws below it?"""
+    V = [tuple(v[:2]) for v in poly.vertices]; top = getattr(poly, 'priority', 0); b = _box(V); on = total = 0.0
+    under = [(q, [tuple(v[:2]) for v in W]) for pr, q, W in paved
+             if pr < top and q[0] < b[2] and q[2] > b[0] and q[1] < b[3] and q[3] > b[1]]
+    for tri in (getattr(poly, 'triangles', None) or ()) if under else ():
+        p = [V[i] for i in tri]; y, x = sum(v[0] for v in p) / 3, sum(v[1] for v in p) / 3
+        a = abs((p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1])); total += a
+        if any(q[0] <= y <= q[2] and q[1] <= x <= q[3] and _inside(y, x, W) for q, W in under):
+            on += a
+    return on > 0.5 * total
 
 
 def _texture_png(mat, tex_dir, done):

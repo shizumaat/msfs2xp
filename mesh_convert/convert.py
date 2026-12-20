@@ -31,7 +31,7 @@ except ImportError:
 import gpu_accel
 from .draped_ranking import draped_layer_offset, rank_draped_layer_offsets
 from . import mesh_ir as mesh_ir_module
-from . import autoplay, detail_bake, lod_sheet, rooms, skin_pose, vertex_shade
+from . import autoplay, detail_bake, lod_sheet, rooms, skin_pose, stand_ins, vertex_shade
 
 # zlib level for written PNGs: 3 writes ~30% faster than the default 6 for ~3% more bytes (level 1: +46% bytes)
 PNG_LEVEL = 3
@@ -2004,8 +2004,11 @@ def _find_in_external_texture_roots(external_textures_dir, stem):
 
 
 def extract_image(gltf, buffers, image_index, glb_path, textures_dir, external_textures_dir, cache, fallback_color,
-                   allow_dds_passthrough=False):
-    """allow_dds_passthrough: when True AND the source bytes are already a
+                   allow_dds_passthrough=False, stand_in=None):
+    """stand_in: 'colour' or 'normal' -- an image found nowhere is replaced by one of its kind, read from its name
+    (stand_ins.py), not by the flat fallback_color.
+
+    allow_dds_passthrough: when True AND the source bytes are already a
     real DDS file, write them straight through as a .dds instead of
     decoding to PNG. X-Plane's OBJ8 TEXTURE line supports .dds natively,
     so decoding is pure waste when nothing about the texture needs to
@@ -2200,7 +2203,8 @@ def extract_image(gltf, buffers, image_index, glb_path, textures_dir, external_t
                     f"{Path(glb_path).name}: texture '{image.get('uri') or name_hint or base_stem}' "
                     f"could not be resolved ({failure_reason}) -- substituting a flat placeholder"
                 )
-                img = Image.new("RGBA", (2, 2), fallback_color)
+                img = {"colour": stand_ins.colour, "normal": stand_ins.normal}.get(stand_in, lambda _s: None)(base_stem)
+                img = img or Image.new("RGBA", (2, 2), fallback_color)
                 temp_path = out_png_path.with_name(f"{out_png_path.name}.tmp_{_unique_suffix()}")
                 img.save(str(temp_path), "PNG", compress_level=PNG_LEVEL)
                 _atomic_replace(temp_path, out_png_path)
@@ -3254,7 +3258,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                 )
                                 builder.texture_name = extract_image(
                                     gltf, buffers, img_idx, glb_path, textures_dir, external_textures_dir, image_cache, builder.base_color_factor,
-                                    allow_dds_passthrough=_allow_dds,
+                                    allow_dds_passthrough=_allow_dds, stand_in="colour",
                                 )
 
                                 if builder.base_color_factor[:3] != (255, 255, 255):
@@ -3297,7 +3301,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                 # metal/roughness texture.
                                 normal_name = extract_image(
                                     gltf, buffers, img_idx, glb_path, textures_dir, external_textures_dir, image_cache, (128, 128, 255, 255),
-                                    allow_dds_passthrough=False,
+                                    allow_dds_passthrough=False, stand_in="normal",
                                 )
                                 if normal_name:
                                     _pbr = mat.get("pbrMetallicRoughness", {}) or {}

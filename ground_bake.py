@@ -866,6 +866,7 @@ def decal_decks(model_files, all_placements, resolve_stem, converted_stems_map, 
     Returns the number of models painted."""
     obj_dir, tex_dir = Path(obj_dir), Path(tex_dir)
     by_stem = {Path(f).stem: f for f in model_files}
+    from mesh_convert import stand_ins; from mesh_convert.convert import clean_texture_stem
     texs = _Tex(pkg_roots, scratch); n = 0; done = {}
     for p in all_placements:
         st = resolve_stem(p)
@@ -882,6 +883,8 @@ def decal_decks(model_files, all_placements, resolve_stem, converted_stems_map, 
             kept = {o.lower() for o in converted_stems_map.get(st, [])}
             tag = lambda nm: re.sub(r'[^A-Za-z0-9]+', '_', nm or '').strip('_').lower()
             dprims = [x for x in prims if x[0]['name'] in dec and not any(o.endswith(tag(x[0]['name'])) for o in kept)]
+            # a decal whose picture is in MSFS, not in the package, is unknown: it painted KMRY's roofs white
+            dprims = [x for x in dprims if not x[0]['albedo'] or texs.get(x[0]['albedo']) is not None]
             if not dprims: continue
             ymin = min(float(P[T][:, :, 1].min()) for _, P, _, _, T in prims)
             dh = np.unique(np.round(np.concatenate([P[T][:, :, 1].mean(1) for _, P, _, _, T in dprims]), 1))
@@ -904,8 +907,8 @@ def decal_decks(model_files, all_placements, resolve_stem, converted_stems_map, 
                 if not o.endswith(tag): continue
                 V, _ = _obj_tris(obj_dir / f'{o}.obj')
                 if V is None: break
-                P0 = targets[0][1]; U = np.unique(np.concatenate([T.reshape(-1) for mi, P, UV, C, T in prims if mi['name'] == targets[0][0]['name']]))
-                G = np.column_stack([-P0[U, 0], P0[U, 1], -P0[U, 2]])
+                # each piece of the material has vertices of its own
+                G = np.concatenate([P[np.unique(T)] for mi, P, UV, C, T in prims if mi['name'] == targets[0][0]['name']]) * (-1, 1, -1)
                 off = V[:, :3].min(0) - G.min(0)
                 break
             X = np.concatenate([-P[np.unique(T), 0] for _, P, _, _, T in targets]); Z = np.concatenate([-P[np.unique(T), 2] for _, P, _, _, T in targets])
@@ -915,7 +918,9 @@ def decal_decks(model_files, all_placements, resolve_stem, converted_stems_map, 
             cv = np.zeros((H, W, 4), np.float32)
             order = targets + sorted(dprims, key=lambda d: dec.get(d[0]['name'], 0))
             for mi, P, UV, C, T in order:
-                _raster(cv, (-P[:, 0] - x0) / res, (-P[:, 2] - z0) / res, mi, texs.get(mi['albedo']), UV, C, T)
+                tex = texs.get(mi['albedo'])
+                if tex is None and mi['albedo']: tex = np.asarray(stand_ins.colour(clean_texture_stem(mi['albedo'])), np.float32) / 255.0
+                _raster(cv, (-P[:, 0] - x0) / res, (-P[:, 2] - z0) / res, mi, tex, UV, C, T)
             if cv[..., 3].max() <= 0.004: continue
             tw, th = 1 << max(3, (W - 1).bit_length()), 1 << max(3, (H - 1).bit_length())
             img = np.zeros((th, tw, 4), np.float32); img[:H, :W] = cv
