@@ -717,7 +717,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         i = len(pieces) + k; q = np.array(g.exterior.coords); hs = top(q); ground = z_at(q)
         hs = np.where(np.abs(ground - hs) < P.TOUCH_M, ground, hs)           # where the slab lies on the ground, pavement meets that
         add('deck', group(i), q, hs, under=[round(float(x), 3) for x in np.minimum(bottom(q), hs - 0.1)])
-        ends = _crossed(g, lanes)                                            # where a taxi route runs onto it: always airside
+        ends = [shapely.get_coordinates(l) for r in _crossed(g, lanes) for l in _chains(LineString(r).intersection(air.buffer(0.5))) if l.length >= 1.0]
         for r in ends:
             edges[group(i)].append(_edge(LineString(r), r, C._along(q, hs, r), g, z_at, 'deck'))
         crossed = shapely.union_all([LineString(r).buffer(0.5) for r in ends]) if ends else Polygon()
