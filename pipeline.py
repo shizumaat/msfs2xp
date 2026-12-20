@@ -2648,7 +2648,7 @@ def _run_pipeline(opts, hooks):
                 import simobject_jetways
                 simobject_jetways.add(native_airport_layout.jetways, pkg, obj_dir, tex_dir,
                                       [pkg] + ([Path(msfs_install_root)] if msfs_install_root else []),
-                                      jetway_instances, opts.glass_opacity, hooks.log)
+                                      jetway_instances, opts.glass_opacity, hooks.log, opts.distance_models)
             except Exception as e:
                 hooks.log(f"Airport-record jetways skipped ({e}).", "warning")
 
@@ -3964,6 +3964,11 @@ def _run_pipeline(opts, hooks):
                             apt_report["fixed jetway walkways"] = apt_report.get("fixed jetway walkways", 0) + _n
                 except Exception as e:
                     hooks.log(f"Stock jetways skipped ({e}).", "warning")
+            # a jetway model nothing draws (the airport record's own are built from the SimObject, above; with X-Plane's own
+            # look, none is drawn) stays out of the pack
+            _jws = {_jw.obj_name for _jw in jetway_models.values()} | {_jw.obj_name for _jw, *_ in jetway_instances}
+            jetway_rig.drop_models(_jws if opts.xplane_jetways else _jws - {_jw.obj_name for _jw, *_ in jetway_instances},
+                                   _jws, obj_dir, tex_dir)
             if jetway_instances:
                 _stands = [sp for sp in native_airport_layout.parkings if apt_native.is_aircraft_stand(sp.kind)]
                 rows += jetway_rig.rows_for(jetway_instances, stands=_stands, xplane_look=opts.xplane_jetways)

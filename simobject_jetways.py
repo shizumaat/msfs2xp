@@ -9,6 +9,7 @@ from pathlib import Path
 import math
 
 import jetway_rig
+from mesh_convert.convert import _EXTERNAL_TEXTURE_EXTENSIONS, clean_texture_stem
 
 
 def _cfg(path):
@@ -21,7 +22,7 @@ def _cfg(path):
 
 
 def index(pkg):
-    """{title (lower): (model dir, ModelInfo xml path)} for the package's SimObjects"""
+    """{title (lower): (model dir, ModelInfo xml path, the title's own texture dir or None)} for the package's SimObjects"""
     out = {}
     for sc in Path(pkg).rglob('sim.cfg'):
         c = _cfg(sc)
@@ -33,6 +34,8 @@ def index(pkg):
             title = c.get(sec, 'title', fallback='').strip()
             model = c.get(sec, 'model', fallback='').strip()
             mdir = sc.parent / (f'model.{model}' if model else 'model')
+            texture = c.get(sec, 'texture', fallback='').strip()
+            tdir = next((d for d in sc.parent.iterdir() if d.name.lower() == f'texture.{texture.lower()}'), None) if texture else None
             if not title or not mdir.is_dir():
                 continue
             mc = next((f for f in mdir.iterdir() if f.name.lower() == 'model.cfg'), None)
@@ -44,7 +47,7 @@ def index(pkg):
             if xml is None or not xml.is_file():
                 xml = next(iter(sorted(mdir.glob('*.xml'))), None)
             if xml is not None and xml.is_file():
-                out[title.lower()] = (mdir, xml)
+                out[title.lower()] = (mdir, xml, tdir)
     return out
 
 
@@ -57,25 +60,44 @@ def _lod0(mdir, xml_text):
     return next(iter(sorted(mdir.glob('*.gltf')) + sorted(mdir.glob('*.glb'))), None)
 
 
-def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None, log=print):
+def _own_textures(tdir, model):
+    """{texture stem: file} of a title's own texture.<name> folder, the ones its model uses: a gate's number, an airline's logo"""
+    try:
+        files = {clean_texture_stem(f.name).lower(): f for f in sorted(tdir.iterdir()) if f.suffix.lower() in _EXTERNAL_TEXTURE_EXTENSIONS}
+        wanted = {clean_texture_stem(u).lower() for u in re.findall(r'"uri"\s*:\s*"([^"]+)"', Path(model).read_text(encoding='utf-8', errors='replace'))}
+    except OSError:
+        return {}
+    return {s: f for s, f in files.items() if s in wanted}
+
+
+def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None, log=print, lighter=True):
     """Convert each jetway type once and append (jetway, lat, lon, hdg) to instances. Returns the count placed."""
     idx = index(pkg); built = {}; placed = 0; missing = set()
     # Many gate titles (KDFW: 227) share a handful of models (KDFW: 16); the rig depends only on the model and its XML, so each
-    # pair is converted once, all of them side by side.
-    jobs, of, first = {}, {}, {}
+    # pair is converted once, all of them side by side. Titles with textures of their own (the gate number on the cab, an
+    # airline's logo) get an object each, on that model's one sheet.
+    jobs, of, first, own, name_of = {}, {}, {}, {}, {}
     for _, _, _, title, *_gate in jetways:
         key = title.lower()
         if key in of:
             continue
         of[key] = None
         if key in idx:
-            mdir, xml = idx[key]
+            mdir, xml, tdir = idx[key]
             xml_text = xml.read_text(encoding='utf-8', errors='replace')
             src = _lod0(mdir, xml_text)
             if src is not None and jetway_rig.is_jetway_xml(xml_text):
-                of[key] = same = (str(src), xml_text); first.setdefault(same, title)
+                of[key] = same = (str(src).lower(), xml_text); first.setdefault(same, title)
+                files = _own_textures(tdir, src) if tdir is not None else {}
+                name_of[key] = re.sub(r'[^A-Za-z0-9_]+', '_', title) + '_jetway'
+                own.setdefault(same, {})[name_of[key]] = files
                 jobs.setdefault(same, (src, xml_text, obj_dir, tex_dir, [mdir.parent] + list(ext_roots),
-                                       f"{re.sub(r'[^A-Za-z0-9_]+', '_', src.parent.name + '_' + src.stem)}_jetway", glass_opacity))
+                                       f"{re.sub(r'[^A-Za-z0-9_]+', '_', src.parent.name + '_' + src.stem)}_jetway", glass_opacity, None, lighter))
+    for same, files in own.items():
+        if any(files.values()):
+            jobs[same] = jobs[same][:7] + (files, lighter)
+        else:
+            own[same] = None
     if jobs:
         log(f'Airport-record jetways: converting {len(jobs)} model(s) for {len(of)} jetway type(s)...', 'info')
     by_model = {}
@@ -87,6 +109,8 @@ def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None
         key = title.lower()
         if key not in built:
             jw = by_model.get(of[key])
+            if jw is not None and own[of[key]]:
+                jw = jw[name_of[key]]
             built[key] = jw
             if jw is None:
                 missing.add(title)

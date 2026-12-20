@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
@@ -80,6 +81,71 @@ def _build(td, xml=RIG_XML):
 
 def _vertices(text):
     return [tuple(float(v) for v in l.split()[1:4]) for l in text.splitlines() if l.startswith("VT ")]
+
+
+class TestGateSigns(unittest.TestCase):
+    def test_each_gate_gets_its_own_sign_on_one_sheet(self):
+        """Titles sharing a model but not its sign texture (KDFW's gate numbers): one object each, one sheet, only the sign's UVs differ"""
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            for d in ("objects", "textures"):
+                (td / d).mkdir()
+            glb = td / "Jetway_Glass_LOD00.glb"; glb.write_bytes(_jetway_glb())
+            variants = {}
+            for name, color in (("Gate_A1", (250, 0, 0, 255)), ("Gate_A2", (0, 250, 0, 255)), ("Gate_A3", (250, 0, 0, 255))):
+                f = td / f"{name}.png"; Image.new("RGBA", (256, 256), color).save(f); variants[name] = {"sign_albd": f}
+            stem = jetway_rig._texture_stem
+            jetway_rig._texture_stem = lambda g, mat, key: "sign_albd" if key == "base" and mat.get("name") == "Paint" else None
+            try:
+                made = jetway_rig.build(glb, RIG_XML, td / "objects", td / "textures", [td], "Jetway", None, variants)
+            finally:
+                jetway_rig._texture_stem = stem
+            self.assertEqual([j.obj_name for j in made.values()], list(variants))
+            texts = [(td / "objects" / f"{n}.obj").read_text() for n in variants]
+            self.assertEqual(texts[0], texts[2])                 # the same picture: the same cell
+            self.assertNotEqual(texts[0], texts[1])
+            sheet = Image.open(td / "textures" / "Jetway_atlas.png").convert("RGB")
+            for text, color in zip(texts, ((250, 0, 0), (0, 250, 0))):
+                self.assertIn("TEXTURE ../textures/Jetway_atlas.png\n", text)
+                u, v = (float(x) for x in next(l for l in text.splitlines() if l.startswith("VT ")).split()[7:9])
+                self.assertEqual(sheet.getpixel((min(int(u * sheet.width), sheet.width - 1), min(int((1 - v) * sheet.height), sheet.height - 1))), color)
+            rest = [[l for l in t.splitlines() if not l.startswith("VT ")] for t in texts]
+            self.assertEqual(rest[0], rest[1])
+
+
+class TestLighterLevel(unittest.TestCase):
+    def test_the_packages_lighter_jetway_is_drawn_far_away(self):
+        """Beyond a distance the package's coarser level is drawn, on the same moving parts and from the same sheet"""
+        xml = RIG_XML.replace("<ModelInfo>", '<ModelInfo><LODS><LOD minSize="40" ModelFile="J_LOD0.glb"/><LOD minSize="10" '
+                              'ModelFile="J_LOD1.glb"/></LODS>', 1)
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(jetway_rig.distance_models, "plan", lambda st, sizes, near: (
+                (1, 250) if [s and s[0] for s in st] == [16, 16] and sizes == [40.0, 10.0] else None)):
+            td = Path(td)
+            for d in ("objects", "textures"):
+                (td / d).mkdir()
+            for n in ("J_LOD0.glb", "J_LOD1.glb"):
+                (td / n).write_bytes(_jetway_glb())
+            self.assertIsNotNone(jetway_rig.build(td / "J_LOD0.glb", xml, td / "objects", td / "textures", [td], "J"))
+            text = (td / "objects" / "J.obj").read_text()
+            jetway_rig.build(td / "J_LOD0.glb", xml, td / "objects", td / "textures", [td], "K", lighter=False)
+            alone = (td / "objects" / "K.obj").read_text()
+        near, far = text.split("ATTR_LOD 0 250\n")[1].split("ATTR_LOD 250 100000\n")
+        strip = lambda part: [l for l in part.splitlines() if l and not l.startswith("TRIS")]
+        self.assertEqual(strip(near), strip(far))
+        self.assertEqual(near.count("TRIS"), far.count("TRIS"))
+        self.assertNotIn("ATTR_LOD", alone)
+
+
+class TestDropModels(unittest.TestCase):
+    def test_a_sheet_another_jetway_uses_stays(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            for n, t in (("a", "one"), ("b", "one"), ("c", "two")):
+                (td / f"{n}.obj").write_text(f"I\n800\nOBJ\n\nTEXTURE ../textures/{t}_atlas.png\nTEXTURE_LIT ../textures/{t}_atlas_lit.png\n")
+                (td / f"{t}_atlas.png").touch(); (td / f"{t}_atlas_lit.png").touch()
+            jetway_rig.drop_models({"a", "c"}, {"a", "b", "c"}, td, td)
+            self.assertEqual(sorted(f.name for f in td.iterdir()), ["b.obj", "one_atlas.png", "one_atlas_lit.png"])
 
 
 class TestReadRig(unittest.TestCase):

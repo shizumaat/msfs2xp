@@ -34,14 +34,18 @@ A model whose rig can't be read (no IK_MainHandle chain, no telescoping
 section) is left to the ordinary static conversion.
 """
 
+import hashlib
 import importlib
 import math
 import re
-from dataclasses import dataclass, field
+import tempfile
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
+import bgl_extractor
+import distance_models
 import finish_pool
 from PIL import Image
 
@@ -369,10 +373,16 @@ def _joints_world(gltf, buffers, node, world_of, part_of):
 
 # --- the object ---------------------------------------------------------------
 
-def build(model_path, xml_text, objects_dir, textures_dir, external_textures, obj_name, glass_opacity=None):
+def build(model_path, xml_text, objects_dir, textures_dir, external_textures, obj_name, glass_opacity=None, variants=None, lighter=True):
     """Writes objects_dir/<obj_name>.obj (+ its texture sheets) for the
     jetway model at model_path, or returns None when its rig doesn't
-    read."""
+    read.
+
+    variants: {object name: {texture stem: file}} -- the same jetway with some textures of its own (KDFW: 227 gates, each with its
+    number on the cab, 16 models). One object per name is written, all on one sheet holding every gate's sign; returns
+    {object name: Jetway} then.
+
+    lighter: draw the package's own coarser level of the jetway beyond a distance (distance_models.plan), moving like the near one."""
     model_path = Path(model_path)
     try:
         gltf, bin_chunk = mc.parse_model_file(model_path)
@@ -453,9 +463,34 @@ def build(model_path, xml_text, objects_dir, textures_dir, external_textures, ob
             p.direction = tuple(float(v) for v in rot @ wdir(parent.get(p.node, base.node), (1.0, 0.0, 0.0)))
 
     # geometry
-    tris = []
     materials = gltf.get("materials") or []
-    for ni, node in enumerate(nodes):
+    tris = _geometry(gltf, buffers, world_of, part_of, to_obj, to_obj_dir)
+    if not tris:
+        return None
+    far = _lighter_level(model_path, xml_text, gltf, parts, tris, to_obj, to_obj_dir) if lighter else None
+
+    used = sorted({t.material for t in tris})
+    atlas, lit, cells, blend = _atlas(gltf, buffers, model_path, used, materials, textures_dir,
+                                      external_textures, obj_name, glass_opacity, variants)
+    tex_names = (f"{obj_name}_atlas.png", f"{obj_name}_atlas_lit.png" if lit is not None else None)
+    atlas.save(Path(textures_dir) / tex_names[0], compress_level=3)
+    if lit is not None:
+        lit.save(Path(textures_dir) / tex_names[1], compress_level=3)
+
+    names = list(variants) if variants else [obj_name]
+    _write_obj([Path(objects_dir) / f"{name}.obj" for name in names], tris, parts, cells if variants else [cells], blend, materials,
+               tex_names, parked, TUNNEL_SIZES[size], -elevation, cab_offset, far)
+    for name in names:
+        write_fac(objects_dir, name, _style(model_path.stem), tex_names)
+    made = Jetway(obj_name=obj_name, rotunda_xz=(float(rotunda[0]), float(rotunda[2])),
+                  tunnel_bearing=bearing, parked_length=parked, shortest=shortest, longest=longest,
+                  size=size, cab_offset=cab_offset, style=_style(model_path.stem), parts=parts)
+    return {name: replace(made, obj_name=name) for name in names} if variants else made
+
+
+def _geometry(gltf, buffers, world_of, part_of, to_obj, to_obj_dir, material=lambda m: m):
+    tris = []
+    for ni, node in enumerate(gltf.get("nodes", [])):
         if node.get("mesh") is None or ni not in world_of:
             continue
         mesh = (gltf.get("meshes") or [])[node["mesh"]]
@@ -465,25 +500,47 @@ def build(model_path, xml_text, objects_dir, textures_dir, external_textures, ob
                 continue
             mat_idx = prim.get("material", -1)
             for part, verts in _primitive_triangles(gltf, buffers, ni, world_of[ni], joints, part_of, prim):
-                tris.append(_Tri(part, mat_idx if mat_idx is not None else -1,
+                tris.append(_Tri(part, material(mat_idx if mat_idx is not None else -1),
                                  [(to_obj(v[0]), to_obj_dir(v[1]), v[2]) for v in verts]))
-    if not tris:
+    return tris
+
+
+def _lighter_level(near_path, xml_text, near, near_parts, near_tris, to_obj, to_obj_dir):
+    """(triangles, metres) of the package's coarser level to draw beyond that distance, or None. Only a level with the near one's
+    moving parts and materials: it is drawn by the same animations from the same sheet."""
+    files = [near_path.parent / f for f in re.findall(r'<LOD\b[^>]*ModelFile\s*=\s*"([^"]+)"', xml_text, re.IGNORECASE)]
+    at = next((k for k, f in enumerate(files) if f.name.lower() == near_path.name.lower()), None)
+    if at is None or len(files) < at + 2:
         return None
-
-    used = sorted({t.material for t in tris})
-    atlas, lit, cells, blend = _atlas(gltf, buffers, model_path, used, materials, textures_dir,
-                                      external_textures, obj_name, glass_opacity)
-    tex_names = (f"{obj_name}_atlas.png", f"{obj_name}_atlas_lit.png" if lit is not None else None)
-    atlas.save(Path(textures_dir) / tex_names[0], compress_level=3)
-    if lit is not None:
-        lit.save(Path(textures_dir) / tex_names[1], compress_level=3)
-
-    _write_obj(Path(objects_dir) / f"{obj_name}.obj", tris, parts, cells, blend, materials, tex_names,
-               parked, TUNNEL_SIZES[size], -elevation, cab_offset)
-    write_fac(objects_dir, obj_name, _style(model_path.stem), tex_names)
-    return Jetway(obj_name=obj_name, rotunda_xz=(float(rotunda[0]), float(rotunda[2])),
-                  tunnel_bearing=bearing, parked_length=parked, shortest=shortest, longest=longest,
-                  size=size, cab_offset=cab_offset, style=_style(model_path.stem), parts=parts)
+    def looks(gltf):
+        return [(str(m.get("name", "")).lower(), _texture_stem(gltf, m, "base"), _texture_stem(gltf, m, "emissive"))
+                for m in gltf.get("materials") or []]
+    number = {}
+    for k, look in enumerate(looks(near)):
+        number.setdefault(look, k)
+    number_of = {}
+    shape = lambda parts: [(p.kind, p.parent) for p in parts]
+    xyz = np.array([v[0] for t in near_tris for v in t.verts])
+    radius = float(np.linalg.norm(np.ptp(xyz, axis=0))) / 2
+    stats, levels = [None] * at + [(len(near_tris), radius, set(), set(), False)], {}
+    for k in range(at + 1, len(files)):
+        stats.append(None)
+        try:
+            gltf, bin_chunk = mc.parse_model_file(files[k])
+            buffers = mc.load_buffers(gltf, bin_chunk, files[k])
+            parts = rig_parts(gltf, xml_text)
+            if not parts or shape(parts) != shape(near_parts):
+                continue
+            number_of = {i: number.get(look) for i, look in enumerate(looks(gltf))}
+            tris = _geometry(gltf, buffers, mc.collect_world_transforms(gltf, mc.read_gltf_animations(gltf, buffers)),
+                             _part_of_nodes(gltf, parts), to_obj, to_obj_dir, lambda m: number_of.get(m))
+        except Exception:
+            continue
+        used = {t.material for t in near_tris}
+        if tris and all(t.material in used for t in tris):
+            stats[k] = (len(tris), radius, set(), set(), False); levels[k] = tris
+    got = distance_models.plan(stats, bgl_extractor._lod_min_sizes(xml_text), at)
+    return (levels[got[0]], got[1]) if got else None
 
 
 def _try_builds(jobs):
@@ -526,23 +583,79 @@ def _material_image(gltf, buffers, model_path, mat, textures_dir, external_textu
         return None
 
 
-def _atlas(gltf, buffers, model_path, used, materials, textures_dir, external_textures, obj_name, glass_opacity):
+def _texture_stem(gltf, mat, key):
+    """The name a material's base color / emissive texture is looked up by, or None"""
+    tex = mc.find_base_color_texture(mat) if key == "base" else mc.find_emissive_texture(mat)
+    if not tex or "index" not in tex:
+        return None
+    img_idx, _ = mc.texture_image_index(gltf, tex["index"])
+    images = gltf.get("images") or []
+    if img_idx is None or img_idx >= len(images):
+        return None
+    name = images[img_idx].get("uri") or images[img_idx].get("name")
+    return mc.clean_texture_stem(name).lower() if name else None
+
+
+def _open_file(path):
+    """A texture file of the package as RGBA, or None. Decoded on its own: 227 gates' signs share one file name."""
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "t.png"
+        try:
+            if path is None or not mc.save_as_png(Path(path).read_bytes(), out, (255, 255, 255, 255)):
+                return None
+            return Image.open(out).convert("RGBA")
+        except Exception:
+            return None
+
+
+def _atlas(gltf, buffers, model_path, used, materials, textures_dir, external_textures, obj_name, glass_opacity, variants=None):
     """One sheet for every material: (base RGBA, lit RGB or None,
-    {material: (col, row, n)}, {material: "blend"|"mask"|"opaque"})."""
-    n = max(1, math.ceil(math.sqrt(len(used))))
-    cell = min(_CELL, ATLAS_MAX // n)
-    base = Image.new("RGBA", (n * cell, n * cell), (128, 128, 128, 255))
-    lit = Image.new("RGB", (n * cell, n * cell), (0, 0, 0))
+    {material: (col, row, columns, rows, cell px)}, {material: "blend"|"mask"|"opaque"}); with variants, a list of those
+    cells, one per variant. The materials whose textures the variants bring themselves get one cell per different picture,
+    small ones (a 256 px sign) four to a cell."""
+    todo = []                                                # (material, {"base"/"emissive": file} or None, part of a cell)
+    of = {}                                                  # (material, variant number) -> its place in todo
+    for m in used:
+        mat = materials[m] if 0 <= m < len(materials) else {}
+        stems = {key: _texture_stem(gltf, mat, key) for key in ("base", "emissive")}
+        own = [{key: files[s] for key, s in stems.items() if s in files} for files in (variants or {}).values()]
+        if not any(own):
+            todo.append((m, None, 1)); continue
+        seen = {}
+        for v, files in enumerate(own):
+            k = tuple(sorted((key, hashlib.md5(Path(f).read_bytes()).hexdigest()) for key, f in files.items()))    # by its content
+            if k not in seen:
+                seen[k] = len(todo)
+                img = _open_file(files.get("base") or files.get("emissive"))
+                todo.append((m, files, 2 if img is not None and max(img.size) <= _CELL // 2 else 1))
+            of[m, v] = seen[k]
+    whole = [k for k, t in enumerate(todo) if t[2] == 1]; small = [k for k, t in enumerate(todo) if t[2] == 2]
+    count = len(whole) + (len(small) + 3) // 4
+    if variants:
+        n = rows = 1
+        while n * rows < count:                              # sides that are powers of two
+            n, rows = (n, rows * 2) if rows == n else (n * 2, rows)
+    else:
+        n = rows = max(1, math.ceil(math.sqrt(count)))
+    cell = min(_CELL, ATLAS_MAX // max(n, rows))
+    place = {k: (i % n, i // n, n, rows, cell) for i, k in enumerate(whole)}
+    for i, k in enumerate(small):
+        c = len(whole) + i // 4
+        place[k] = (c % n * 2 + i % 2, c // n * 2 + i % 4 // 2, n * 2, rows * 2, cell // 2)
+    base = Image.new("RGBA", (n * cell, rows * cell), (128, 128, 128, 255))
+    lit = Image.new("RGB", (n * cell, rows * cell), (0, 0, 0))
     any_lit = False
     cells, blend = {}, {}
     opacity = mc.DEFAULT_GLASS_OPACITY if glass_opacity is None else glass_opacity
-    for k, m in enumerate(used):
-        col, row = k % n, k // n
-        cells[m] = (col, row, n)
+    for k, (m, files, _) in enumerate(todo):
+        col, row, _, _, cell = place[k]
+        cells.setdefault(m, place[k])
         mat = materials[m] if 0 <= m < len(materials) else {}
         pbr = mat.get("pbrMetallicRoughness") or {}
         factor = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
-        img = _material_image(gltf, buffers, model_path, mat, textures_dir, external_textures, "base")
+        img = _open_file(files.get("base")) if files and "base" in files else \
+            _material_image(gltf, buffers, model_path, mat, textures_dir, external_textures, "base")
+        painted = img is not None
         if img is None:
             rgba = mc.untextured_swatch_color(tuple(int(max(0, min(1, c)) * 255) for c in (factor + [1.0])[:4]),
                                               float(pbr.get("metallicFactor", 0.0) or 0.0))
@@ -564,7 +677,8 @@ def _atlas(gltf, buffers, model_path, used, materials, textures_dir, external_te
         base.paste(img, (col * cell, row * cell))
 
         emissive = mat.get("emissiveFactor") or [0.0, 0.0, 0.0]
-        e_img = _material_image(gltf, buffers, model_path, mat, textures_dir, external_textures, "emissive")
+        e_img = _open_file(files.get("emissive")) if files and "emissive" in files else \
+            _material_image(gltf, buffers, model_path, mat, textures_dir, external_textures, "emissive")
         e_factor = [max(0.0, min(1.0, c)) for c in (emissive + [0, 0, 0])[:3]]
         if e_img is not None:
             arr = np.asarray(e_img.resize((cell, cell), Image.BILINEAR).convert("RGB")).astype(np.float32)
@@ -573,17 +687,20 @@ def _atlas(gltf, buffers, model_path, used, materials, textures_dir, external_te
             lit.paste(Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB"), (col * cell, row * cell))
             any_lit = True
         elif max(e_factor) > 0.05:
-            lit.paste(Image.new("RGB", (cell, cell), tuple(int(c * 255) for c in e_factor)),
-                      (col * cell, row * cell))
+            # no glow texture: the base color itself glows (as in mesh_convert), so a lit logo stays readable
+            glow = np.array(e_factor, dtype=np.float32) * (np.asarray(img.convert("RGB")) if painted else 255.0)
+            lit.paste(Image.fromarray(np.broadcast_to(glow, (cell, cell, 3)).astype(np.uint8), "RGB"), (col * cell, row * cell))
             any_lit = True
+    if variants:
+        cells = [{m: place[of[m, v]] if (m, v) in of else cells[m] for m in used} for v in range(len(variants))]
     return base, (lit if any_lit else None), cells, blend
 
 
-def _atlas_uvs(uvs, cell_info, cell_px):
+def _atlas_uvs(uvs, cell_info):
     """A triangle's three UVs, shifted into one tile and onto its cell
     (OBJ convention, v up). A triangle spanning several repeats of a
     tiling texture is clamped to one."""
-    col, row, n = cell_info
+    col, row, n, rows, cell_px = cell_info
     u = np.array([p[0] for p in uvs], dtype=np.float64)
     v = np.array([p[1] for p in uvs], dtype=np.float64)
     u -= math.floor(u.min()) if np.isfinite(u).all() else 0.0
@@ -591,7 +708,7 @@ def _atlas_uvs(uvs, cell_info, cell_px):
     u, v = np.clip(u, 0.0, 1.0), np.clip(v, 0.0, 1.0)
     inset = _PAD_PX / cell_px if cell_px > 4 * _PAD_PX else 0.0
     u = (col + inset + u * (1.0 - 2 * inset)) / n
-    y = (row + inset + v * (1.0 - 2 * inset)) / n  # from the top of the sheet
+    y = (row + inset + v * (1.0 - 2 * inset)) / rows  # from the top of the sheet
     return list(zip(u, 1.0 - y))
 
 
@@ -624,19 +741,24 @@ def write_fac(objects_dir, obj_name, style, tex_names=None):
     return path
 
 
-def _write_obj(path, tris, parts, cells, blend, materials, tex_names, parked, size_range, pitch_rest, cab_offset):
+def _write_obj(paths, tris, parts, cells, blend, materials, tex_names, parked, size_range, pitch_rest, cab_offset, far=None):
+    """One object per path, cells holding each one's places on the sheet: they differ only in those. Triangles share the
+    vertices they have in common."""
     vt, idx = [], []
-    groups = {}  # (part, material) -> [vertex indices]
-    for t in tris:
-        groups.setdefault((t.part, t.material), [])
-    for t in tris:
-        cell = cells[t.material]
-        uvs = _atlas_uvs([v[2] for v in t.verts], cell, min(_CELL, ATLAS_MAX // cell[2]))
-        base = len(vt)
-        for (p, n, _), (u, v) in zip(t.verts, uvs):
-            vt.append(f"VT {_fmt(p[0])} {_fmt(p[1])} {_fmt(p[2])} {_fmt(n[0])} {_fmt(n[1])} {_fmt(n[2])} "
-                      f"{u:.6f} {v:.6f}\n")
-        groups[(t.part, t.material)].extend([base, base + 1, base + 2])
+    at, first = {}, {}        # (material, vertex line) -> its number; number -> (triangle, corner), for the materials that differ
+    differ = {m for m in cells[0] if any(c[m] != cells[0][m] for c in cells)}
+    groups = {}  # (part, material, level: 0 near, 1 far) -> [vertex indices]
+    leveled = [(t, 0) for t in tris] + [(t, 1) for t in (far[0] if far else ())]
+    for t, level in leveled:
+        groups.setdefault((t.part, t.material, level), [])
+    for t, level in leveled:
+        for k, line in enumerate(_vt_lines(t, cells[0][t.material])):
+            number = at.setdefault((t.material, line), len(vt))
+            if number == len(vt):
+                vt.append(line)
+                if t.material in differ:
+                    first[number] = (t, k)
+            groups[(t.part, t.material, level)].append(number)
 
     # one index list, group after group in the order they are drawn
     ranges = {}
@@ -644,10 +766,10 @@ def _write_obj(path, tris, parts, cells, blend, materials, tex_names, parked, si
     roots = []
     for k, p in enumerate(parts):
         (children[p.parent] if p.parent is not None else roots).append(k)
-    order = [(-1, m) for (pt, m) in groups if pt == -1]
+    order = [key for key in groups if key[0] == -1]
 
     def walk(k):
-        order.extend((pt, m) for (pt, m) in groups if pt == k)
+        order.extend(key for key in groups if key[0] == k)
         for c in children[k]:
             walk(c)
     for r in roots:
@@ -661,6 +783,7 @@ def _write_obj(path, tris, parts, cells, blend, materials, tex_names, parked, si
     if tex_names[1]:
         lines.append(f"TEXTURE_LIT ../textures/{tex_names[1]}\n")
     lines.append(f"POINT_COUNTS {len(vt)} 0 0 {len(idx)}\n\n")
+    vt_from = len(lines)
     lines += vt
     full = len(idx) // 10 * 10
     for i in range(0, full, 10):
@@ -715,17 +838,28 @@ def _write_obj(path, tris, parts, cells, blend, materials, tex_names, parked, si
             trans(p.pivot)
             rotate("0 1 0", "jw_bogie_rotation", [(-180.0, 180.0), (180.0, -180.0)])
             trans(p.pivot, -1.0)
-        for key in [key for key in order if key[0] == k]:
+        for key in [key for key in order if key[0] == k and key[2] == level]:
             draw(key)
         for c in children[k]:
             emit(c)
         lines.append("ANIM_end\n")
 
-    for key in [key for key in order if key[0] == -1]:
-        draw(key)
-    for r in roots:
-        emit(r)
-    Path(path).write_text("".join(lines), encoding="utf-8")
+    for level in (0, 1) if far else (0,):
+        if far:
+            lines.append(f"ATTR_LOD {far[1] if level else 0} {distance_models.ALWAYS_M if level else far[1]:.0f}\n")
+        for key in [key for key in order if key[0] == -1 and key[2] == level]:
+            draw(key)
+        for r in roots:
+            emit(r)
+    for path, own in zip(paths, cells):
+        for number, (t, k) in first.items():
+            lines[vt_from + number] = _vt_lines(t, own[t.material])[k]
+        Path(path).write_text("".join(lines), encoding="utf-8")
+
+
+def _vt_lines(t, cell):
+    return [f"VT {p[0]:.4f} {p[1]:.4f} {p[2]:.4f} {n[0]:.3f} {n[1]:.3f} {n[2]:.3f} {u:.6f} {v:.6f}\n"      # 0.1 mm
+            for (p, n, _), (u, v) in zip(t.verts, _atlas_uvs([v[2] for v in t.verts], cell))]
 
 
 # --- apt.dat ---------------------------------------------------------------
@@ -750,6 +884,19 @@ def valid_size(size, length):
             size = fits[0]
     lo, hi = TUNNEL_SIZES[size]
     return size, min(max(length, lo), hi)
+
+
+def drop_models(names, all_names, objects_dir, textures_dir):
+    """Delete the jetway objects `names`, and their sheets that no other of all_names uses"""
+    def sheets(name):
+        try:
+            text = (objects_dir / f"{name}.obj").read_text(encoding="utf-8", errors="replace")[:4000]
+        except OSError:
+            return set()
+        return {Path(t).name for t in re.findall(r"^TEXTURE\S*[ \t]+(?:[^\n]*[ \t])?(\S*_atlas\S*\.png)", text, re.MULTILINE)}
+    gone = set().union(*map(sheets, names)) - set().union(*map(sheets, set(all_names) - set(names)))
+    for f in [objects_dir / f"{n}{e}" for n in names for e in (".obj", ".fac")] + [textures_dir / t for t in gone]:
+        f.unlink(missing_ok=True)
 
 
 def rows_for(instances, stands=(), xplane_look=False):
