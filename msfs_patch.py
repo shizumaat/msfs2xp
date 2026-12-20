@@ -2,8 +2,15 @@
 
 Ortho4XP wants shapes that never overlap: it holds one height per point and blends a patch into the terrain around it by itself. So
 the MSFS falloffs are left out, the shape MSFS draws on top (the higher layer) cuts those under it, and every point two shapes meet
-at is one shared point. Where the two differ in height, a bank BANK_M wide joins them, taken from the lower one. Shapes keep only the
-points their heights need."""
+at is one shared point. Where the two differ in height, a bank joins them, taken from the
+lower one: as wide as the upper one's MSFS falloff, within BANK_M. Shapes keep only the
+points their heights need.
+
+With ground() only the parts of those shapes that models stand on are kept (owner 2026-12-20). MSFS levels far more than that, and blends
+it into its own terrain: at KDFW 825 hectares of flat plates, up to 6 m off the real ground that Ortho4XP draws beside them, stood
+in it as steps 72 km long. Under the terminals and hangars the ground must be the author's; everywhere else the real one is better.
+The package's ramps (its ribbons) that a model spans or stands on are kept whole: the road under a bridge and the way up to it. Nothing is
+drawn to lead back to the terrain around: Ortho4XP's triangulation joins them (owner 2026-12-20)."""
 import math
 from pathlib import Path
 
@@ -12,10 +19,12 @@ import shapely
 from shapely import ops
 from shapely.geometry import LineString, Point, Polygon
 
-BANK_M, SAME_M = 2.0, 0.10          # a bank between two shapes whose heights differ by more than this where they meet
+BANK_M, SAME_M = (2.0, 20.0), 0.10  # a bank between two shapes whose heights differ by more than this where they meet
 GRID_TOL_M, LINE_TOL_M = 0.15, 0.03      # how far the fewer points of a height grid / a ramp may be off its own heights
 GRID_CELL_M = 8.0                   # a height grid's points, no closer than this
 SNAP_M = 0.01
+BIG_M, TOUCH_M, CELL_M = 16.0, 0.6, 2.0     # a model this long is stood on its own ground; within this of the ground it touches it
+CLOSE_M, GATE_M, LEAST_PAD_M2 = 15.0, 35.0, 60.0    # gaps between touching parts are filled; ground kept round a jetway
 LEAST_M2, LEAST_WIDTH_M = 2.0, 0.3       # pieces smaller than this are left to the terrain
 
 
@@ -37,8 +46,8 @@ def _thin(t, v, tol):
 class _Shape:
     """area: what it covers; pieces: the polygons to draw it with; z(points) -> heights"""
 
-    def __init__(self, kind, layer, pieces, z, area=None):
-        self.kind, self.layer, self.pieces, self.z = kind, layer, pieces, z
+    def __init__(self, kind, layer, pieces, z, area=None, bank=BANK_M[0]):
+        self.kind, self.layer, self.pieces, self.z, self.bank = kind, layer, pieces, z, bank
         self.area = area if area is not None else shapely.union_all(pieces)
 
 
@@ -101,7 +110,8 @@ def shapes(fc):
         elif p['kind'] == 'heightmap' and p.get('footprint_confirmed') and min(p['rows'], p['cols']) > 1:
             made = _grid(fwd(np.array(c[0], float)[:4, :2]), np.array(p['z_m'], float).reshape(p['rows'], p['cols']))
         if made and made[2].area > LEAST_M2:
-            layer = p.get('layer'); out.append(_Shape(p['kind'], layer if isinstance(layer, (int, float)) else 0, *made))
+            layer = p.get('layer'); out.append(_Shape(p['kind'], layer if isinstance(layer, (int, float)) else 0, *made,
+                              min(max(p.get('falloff_m') or 0.0, BANK_M[0]), BANK_M[1])))
     return sorted(out, key=lambda s: -s.layer), origin
 
 
@@ -134,7 +144,7 @@ def faces(stack):
         if area.is_empty:
             continue
         touching = [t for t in drawn if t.area.distance(s.area) < SNAP_M]
-        edge = area.intersection(done.buffer(BANK_M, join_style='mitre')) if touching else shapely.Polygon()
+        edge = area.intersection(shapely.union_all([t.area.buffer(t.bank, join_style='mitre') for t in touching])) if touching else shapely.Polygon()
         step = 0.0
         if not edge.is_empty:
             line = area.boundary.intersection(done.buffer(SNAP_M))
@@ -158,10 +168,134 @@ def _top(stack, q, default):
     return z
 
 
-def rings(fc):
-    """([ring of node numbers], their (kind, layer), node (lon, lat), node heights)"""
+def ground(stack, origin, models, gates=()):
+    """The parts of the shapes that models stand on, in local metres: where a model longer than BIG_M comes within TOUCH_M of the
+    ground (its walls and floors, a bridge's ends and its feet below), gaps and interiors filled, and the ground at the gates.
+    models: (lat, lon, heading, height MSL of its origin or None and the height over the ground there, vertices, triangles)"""
+    fwd, _ = metres(origin); z_at = _on_shapes(stack); cells, spanned = set(), set()
+
+    def under(w, e):
+        """the cells the edges e of the points w pass over"""
+        if not len(e):
+            return set()
+        a, b = w[e[:, 0]], w[e[:, 1]]; n = np.minimum(np.hypot(*(b - a).T) // CELL_M + 2, 500).astype(int)
+        k = np.repeat(np.arange(len(e)), n); t = np.concatenate([np.linspace(0, 1, m) for m in n])[:, None]
+        return set(map(tuple, np.unique(np.floor((a[k] + (b - a)[k] * t) / CELL_M).astype(int), axis=0).tolist()))
+    for lat, lon, hdg, msl, above, v, tri in models:
+        if len(tri) == 0 or max(np.ptp(v[:, 0]), np.ptp(v[:, 2])) < BIG_M:
+            continue
+        if msl is None:
+            z = z_at(fwd(np.array([[lon, lat]])))[0]
+            if np.isnan(z):
+                continue
+            msl = z + above
+        w = _world(lat, lon, hdg, v, fwd)[:, :2]
+        touch = np.abs(v[:, 1] + msl - z_at(w)) < TOUCH_M
+        e = np.unique(np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1), axis=0)
+        spanned |= under(w, e)
+        cells |= under(w, e[touch[e].all(axis=1)])
+    parts = [shapely.Point(p).buffer(GATE_M, 8) for p in (fwd(np.array([(lo, la) for la, lo in gates])) if len(gates) else ())]
+    if cells:
+        c = np.array(sorted(cells)) * CELL_M
+        parts += shapely.box(c[:, 0], c[:, 1], c[:, 0] + CELL_M, c[:, 1] + CELL_M).tolist()
+    touched = shapely.union_all(parts); out, done = [], shapely.Polygon()
+    over = shapely.STRtree(shapely.points((np.array(sorted(spanned)) + 0.5) * CELL_M)) if spanned else None
+    for s in stack:
+        seen = s.area.difference(done); done = shapely.union_all([done, s.area])
+        if s.kind == 'ribbon' and over is not None and len(over.query(seen, predicate='contains')) * CELL_M ** 2 >= LEAST_PAD_M2:
+            out.append(seen); continue
+        p = touched.intersection(seen)
+        if p.area < 1.0:
+            continue
+        p = p.buffer(CLOSE_M, join_style='mitre').buffer(-CLOSE_M + 1.0, join_style='mitre').simplify(0.7)
+        out += [Polygon(q.exterior).intersection(seen) for q in shapely.get_parts(p) if q.area > LEAST_PAD_M2]
+    return shapely.union_all(out)
+
+
+def _on_shapes(stack):
+    """f(points N x 2) -> the MSFS height there, NaN off every shape"""
+    tree = shapely.STRtree([s.area for s in stack])
+
+    def z_at(q):
+        z = np.full(len(q), np.nan); i, j = tree.query(shapely.points(q), predicate='intersects')
+        for k in sorted(set(j.tolist()), reverse=True):                 # the top shape is first, so it is set last
+            m = i[j == k]; z[m] = stack[k].z(q[m])
+        return z
+    return z_at
+
+
+def _world(lat, lon, hdg, v, fwd):
+    """Vertices of a model in local metres, heights as they are"""
+    o = fwd(np.array([[lon, lat]]))[0]; h = math.radians(hdg); c, s = math.cos(h), math.sin(h)
+    return np.column_stack([v[:, 0] * c - v[:, 2] * s + o[0], -(v[:, 0] * s + v[:, 2] * c) + o[1], v[:, 1]])
+
+
+class Seats:
+    """The height of the ground a model's own height counts from, where the package shapes none at its origin: there it is MSFS's own
+    terrain, which no file holds and X-Plane's only resembles. A bridge's origin lies over the cutting it spans: KDFW's taxiway
+    bridge 07/08 stood 11 m over its taxiway. But its deck runs on into ground the package does shape, so the height at which
+    most of the model's level faces lie in that ground is the one it was built for."""
+    SPAN_M, STEP_M, SAME_M = 15.0, 0.1, 0.25    # searched either side of the terrain's height; faces this close agree
+    LEAST_M2, SHARE, CLEAR = 50.0, 0.3, 2.0     # a clear answer: so much area, of all the faces over shapes, against the next best
+    ENDS_M = 1.0                                # or an answer both ends of the deck give too
+
+    def __init__(self, fc):
+        self.stack, origin = shapes(fc); self.fwd = metres(origin)[0]; self.z_at = _on_shapes(self.stack)
+
+    def ground(self, parts, guess):
+        """parts: [(lat, lon, heading, height over the ground, vertices, triangles)] of one model; guess: the terrain's height
+        at its origin. The ground's height MSL, or None where the model does not tell."""
+        tris = [np.take(_world(la, lo, h, v, self.fwd) + [0, 0, above], t, axis=0) for la, lo, h, above, v, t in parts if len(t)]
+        if not tris:
+            return None
+        w = np.concatenate(tris); n = np.cross(w[:, 1] - w[:, 0], w[:, 2] - w[:, 0]); area = np.linalg.norm(n, axis=1) / 2
+        level = np.abs(n[:, 2]) > 1.9 * area; w, area = w[level & (area > 0)], area[level & (area > 0)]
+        if not len(w) or max(np.ptp(w[..., 0]), np.ptp(w[..., 1])) < BIG_M:
+            return None
+        q = np.concatenate([w.mean(1), w[:, 0], w[:, 1], w[:, 2]]); a = np.tile(np.minimum(area, 25.0) / 4, 4)
+        d = self.z_at(q[:, :2]) - q[:, 2]; near = np.abs(d - guess) < self.SPAN_M; d, a = d[near], a[near]
+        if a.sum() < self.LEAST_M2:
+            return None
+        order = np.argsort(d); d = d[order]; run = np.r_[0, np.cumsum(a[order])]
+        at = np.arange(guess - self.SPAN_M, guess + self.SPAN_M, self.STEP_M)
+        score = run[np.searchsorted(d, at + self.SAME_M)] - run[np.searchsorted(d, at - self.SAME_M)]
+        best = at[score.argmax()]; rest = score[np.abs(at - best) > 1.0].max()
+        if score.max() < self.LEAST_M2:
+            return None
+        if score.max() >= self.CLEAR * rest and score.max() >= self.SHARE * a.sum():
+            return float(best)
+        ends = self._ends(w.mean(1), area)
+        return float(best) if len(ends) == 2 and abs(sum(ends) / 2 - best) < self.ENDS_M else None
+
+    def _ends(self, c, a):
+        """The ground's height by the deck's level at each end of the model's length, where shaped ground goes on from it"""
+        if len(c) < 3:
+            return []
+        m = np.average(c[:, :2], axis=0, weights=a); e = np.linalg.eigh(np.cov((c[:, :2] - m).T, aweights=a))[1][:, 1]
+        t = (c[:, :2] - m) @ e; out = []
+        for sign in (-1, 1):
+            at = t * sign > (t * sign).max() - 4.0; z = self.z_at((m + e * sign * ((t * sign).max() + 3.0))[None])[0]
+            if np.isnan(z):
+                continue
+            y = np.round(c[at, 2]); deck = max(set(y.tolist()), key=lambda v: a[at][y == v].sum())
+            out.append(z - np.average(c[at, 2][y == deck], weights=a[at][y == deck]))
+        return out
+
+
+def object_ground(fc, models, gates=()):
+    """(ground() of the shapes of fc, f(lat, lon) -> whether a point is on it)"""
+    stack, origin = shapes(fc); kept = ground(stack, origin, models, gates); fwd = metres(origin)[0]
+    shapely.prepare(kept)
+    return kept, lambda lat, lon: bool(shapely.contains_xy(kept, *fwd(np.array([[lon, lat]]))[0]))
+
+
+def rings(fc, kept=None):
+    """([ring of node numbers], their (kind, layer), node (lon, lat), node heights). kept: the only ground to keep (ground())"""
     stack, origin = shapes(fc)
     made = faces(stack)
+    if kept is not None:
+        made = [(q, s, kind) for p, s, kind in made if p.intersects(kept)
+                for g in _polygons(p.intersection(kept)) for q in _no_holes(g)]
     if not made:
         return [], [], np.zeros((0, 2)), np.zeros(0)
     # every corner of one face on another's side becomes a corner of that one too
@@ -189,9 +323,9 @@ def rings(fc):
     return out, tags, metres(origin)[1](q), z
 
 
-def write(fc, path, icao=''):
+def write(fc, path, icao='', kept=None):
     """Returns the number of shapes written; no file without any"""
-    out, tags, lonlat, z = rings(fc)
+    out, tags, lonlat, z = rings(fc, kept)
     if not out:
         return 0
     # a tag on a line of its own: Ortho4XP reads the file line by line

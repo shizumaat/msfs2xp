@@ -324,7 +324,7 @@ def split_placements(obj_dir, converted_stems_map, offsets, placements, resolve,
         if st in split:
             for key, _s, _o in split[st]:
                 q = dict(p)
-                q["_scaled_stem"] = key
+                q["_scaled_stem"] = key; q["_split"] = True
                 out.append(q)
         else:
             out.append(p)

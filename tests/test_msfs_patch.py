@@ -89,6 +89,62 @@ class TestPatch(unittest.TestCase):
         self.assertAlmostEqual(area / (0.003 ** 2 * 109000 * 111000), 1.0, places=2)
         self.assertTrue(any(role == 'msfs_bank' for role, _, _ in out))
 
+    def test_only_the_ground_under_big_models(self):
+        """A 60 m hall on a 330 m plate: flat under it, interior too, nothing around it; small ones leave no mark"""
+        import msfs_patch
+        with mock.patch.object(M, 'decode_package', return_value=[_plate(10.0, 20.0, 0.003, 100.0)]):
+            fc = M.authored_ground(M.decode_package('x'), 'TEST')
+        x = np.array([-30.0, 30.0, 30.0, -30.0]); z = np.array([-20.0, -20.0, 20.0, 20.0])
+        walls = np.column_stack([np.r_[x, x], np.r_[np.zeros(4), np.full(4, 9.0)], np.r_[z, z]])
+        tri = np.array([t for k in range(4) for t in ((k, (k + 1) % 4, k + 4), ((k + 1) % 4, (k + 1) % 4 + 4, k + 4))])
+        hall = (10.0015, 20.0015, 0.0, 100.0, 0.0, walls, tri)
+        small = (10.0005, 20.0005, 0.0, None, 0.0, walls * 0.1, tri)
+        kept, inside = msfs_patch.object_ground(fc, [hall, small])
+        self.assertTrue(inside(10.0015, 20.0015)); self.assertFalse(inside(10.0005, 20.0005))
+        self.assertAlmostEqual(kept.area, 64 * 44, delta=400)
+        out, tags, lonlat, h = msfs_patch.rings(fc, kept)
+        self.assertEqual({k for k, _ in tags}, {'flatten'}); self.assertEqual(set(h.tolist()), {100.0})
+        far = np.hypot((lonlat[:, 0] - 20.0015) * 109000, (lonlat[:, 1] - 10.0015) * 111000)
+        self.assertLess(far.max(), 42.0)
+
+    def test_the_road_under_a_bridge_keeps_its_slopes(self):
+        """A road cut 6 m into a plate under a bridge is kept whole, with banks as wide as its falloff where the ground is kept beside it"""
+        import msfs_patch
+        road = {'kind': 'line', 'points': [(10.0, 20.0015), (10.003, 20.0015)], 'heights': [94.0, 94.0], 'bits': 16,
+                'props': {'LineWidth': 20.0, 'Layer': 5, 'FlattenFalloff': 5.0}}
+        with mock.patch.object(M, 'decode_package', return_value=[_plate(10.0, 20.0, 0.003, 100.0), road]):
+            fc = M.authored_ground(M.decode_package('x'), 'TEST')
+        x = np.array([-40.0, -12.0, 12.0, 40.0] * 2); deck = np.column_stack([x, np.zeros(8), np.repeat([-8.0, 8.0], 4)])
+        tri = np.array([t for k in range(3) for t in ((k, k + 1, k + 4), (k + 1, k + 5, k + 4))])
+        kept, _ = msfs_patch.object_ground(fc, [(10.0015, 20.0015, 0.0, 100.0, 0.0, deck, tri)])
+        out, tags, lonlat, h = msfs_patch.rings(fc, kept); by = {}
+        for r, (k, _) in zip(out, tags):
+            by.setdefault(k, []).append((lonlat[r], h[r]))
+        self.assertEqual(set(by), {'flatten', 'ribbon', 'bank'})
+        self.assertGreater(sum(np.ptp(q[:, 1]) for q, _ in by['ribbon']) * 111000, 320)          # the whole road
+        for q, z in by['bank']:
+            self.assertEqual(set(np.round(z)), {94.0, 100.0}); self.assertAlmostEqual(np.ptp(q[:, 0]) * 109700, 5.0, delta=0.5)
+
+    def test_a_bridge_is_seated_by_its_deck(self):
+        """Origin over the cutting, 11 m too high on X-Plane's terrain: the deck's ends on two plates give the ground it was built for"""
+        import msfs_patch
+        fc = {'features': [{'type': 'Feature', 'properties': {'kind': 'flatten', 'layer': 1, 'z_m': 182.8, 'falloff_m': 1.0}, 'geometry': {
+            'type': 'Polygon', 'coordinates': [[(o, 10.0), (o + 0.001, 10.0), (o + 0.001, 10.001), (o, 10.001), (o, 10.0)]]}} for o in (20.0, 20.0015)]}
+        x = np.arange(-60.0, 61.0, 10.0); k = len(x)                        # 120 m of deck, 10.8 m over the model's origin, 1 m above ground
+        deck = np.column_stack([np.r_[x, x], np.full(2 * k, 10.0), np.repeat([-10.0, 10.0], k)])
+        tri = np.array([t for i in range(k - 1) for t in ((i, i + 1, i + k), (i + 1, i + k + 1, i + k))])
+        seats = msfs_patch.Seats(fc); part = (10.0005, 20.00125, 0.0, 1.0, deck, tri)
+        self.assertAlmostEqual(seats.ground([part], 182.4), 171.8, delta=0.3)
+        self.assertIsNone(seats.ground([(10.005, *part[1:])], 182.4))       # nowhere near shaped ground
+
+    def test_pieces_of_a_raised_model_share_its_ground(self):
+        a = M.AuthoredGround({'features': [{'properties': {'kind': 'flatten', 'layer': 1, 'z_m': 182.8}, 'geometry': {
+            'coordinates': [[(20.0, 10.0), (20.001, 10.0), (20.001, 10.001), (20.0, 10.001), (20.0, 10.0)]]}}]})
+        a.hits = 1; p = {'lat': 10.02, 'lon': 20.02}
+        for at in ((10.0005, 20.0005), (10.01, 20.01)):
+            self.assertEqual(a.under(p, *at, 6.36, lambda la, lo: 172.78)[2], 172.78)
+        self.assertEqual(a.under({**p, 'ground_z': 171.5}, 10.0005, 20.0005, 0.0)[2], 171.5)
+
 
 if __name__ == '__main__':
     unittest.main()

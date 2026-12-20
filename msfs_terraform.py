@@ -254,25 +254,30 @@ def authored_ground(feats, icao='', N=None, need=None):
             'height_datum': 'msl', 'geoid_undulation_m': None if N is None else round(N, 3), 'features': out}
 
 
-def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None):
+def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None, objects=None):
     """Decode every BGL of the package(s) and write <pack>/msfs_terrain.geojson, and the same ground as an Ortho4XP patch
-    beside it (<ICAO>_msfs.patch.osm, for the owner to copy into a Patches folder); nothing written without terrain."""
+    beside it (<ICAO>_msfs.patch.osm, for the owner to copy into a Patches folder); nothing written without terrain.
+    objects: (models, gates) of msfs_patch.ground: the patch then keeps only the ground they stand on. Returns that ground as
+    f(lat, lon) -> bool, or None."""
     feats = []
     for d in pkg_dirs:
         feats += decode_package(d)
     fc = authored_ground(feats, icao, need=need)
     if not fc['features']:
         return None
-    Path(out_path).write_text(json.dumps(fc))
+    Path(out_path).write_text(json.dumps(fc)); inside = None
     try:
         import msfs_patch
-        msfs_patch.write(fc, Path(out_path).with_name(f"{icao or 'airport'}_msfs.patch.osm"), icao)
+        kept = None
+        if objects is not None:
+            kept, inside = msfs_patch.object_ground(fc, *objects)
+        msfs_patch.write(fc, Path(out_path).with_name(f"{icao or 'airport'}_msfs.patch.osm"), icao, kept)
     except Exception as e:
         log(f"(couldn't write the Ortho4XP patch: {e})")
     from collections import Counter
     log(f"MSFS terrain: {dict(Counter(f['properties']['kind'] for f in fc['features']))}, geoid {fc['geoid_undulation_m']} m "
         f"-> {Path(out_path).name}")
-    return out_path
+    return inside
 
 
 class AuthoredGround:
@@ -280,7 +285,7 @@ class AuthoredGround:
     or None. Where cores overlap, the higher MSFS layer wins."""
 
     def __init__(self, fc):
-        self.items = []
+        self.items = []; self.fc = fc
         for fid, f in enumerate(fc.get('features', [])):
             k = f['properties'].get('kind'); layer = f['properties'].get('layer') or 0
             layer = layer if isinstance(layer, (int, float)) else 0
@@ -320,8 +325,17 @@ class AuthoredGround:
         attached to a container, the ground under the container. Where the author shaped none there, terrain(lat, lon) gives
         it, for models well above the ground: KDFW's terminals hang from one point between the concourses, and over their own
         ground each corridor missed its jetway. Models on the ground stay on their own."""
+        if 'ground_z' in p:                                  # solved from the model itself (msfs_patch.Seats)
+            return None, 'seated', p['ground_z']
         if 'ground_lat' not in p:
-            return self.core_at(p.get('lat', lat), p.get('lon', lon)) or self.core_at(lat, lon)
+            a, o = p.get('lat', lat), p.get('lon', lon); c = self.core_at(a, o)
+            if c is None and agl >= self.RAISED_M and terrain is not None and self.shaped:
+                # one model raised over its origin is one height, also where it was split and its pieces stand elsewhere:
+                # KDFW's road bridges, a model of 2.5 km in 66 pieces, broke up by 7 m
+                z = terrain(a, o)
+                if z is not None:
+                    return None, 'terrain', z
+            return c or self.core_at(lat, lon)
         a, o = p['ground_lat'], p['ground_lon']
         c = self.core_at(a, o)
         own = self.core_at(lat, lon)

@@ -43,6 +43,7 @@ import gpu_accel
 import terrain_dem
 import terrain_fit
 import ground_grid
+import distance_models
 import jetway_rig
 import lamp_posts
 import runway_clutter
@@ -1335,6 +1336,94 @@ def _worker_terrain_setup(flat_zones, area):
         terrain_dem.set_flat_zones(flat_zones)
     if area is not None and terrain_dem.area() != tuple(round(float(v), 3) for v in area):
         terrain_dem.set_area(area)
+
+
+def _standing_models(dsf_tiles, obj_dir):
+    """Every placed model for msfs_patch.ground: (lat, lon, heading, height MSL or None, height over the ground, vertices, triangles)"""
+    models = {}
+    for objects in dsf_tiles.values():
+        for o in objects:
+            if o.get("name") and not distance_models.is_far(o["name"]):
+                models.setdefault((o["lat"], o["lon"], o["hdg"], o.get("msl"), o.get("agl", 0.0)), []).append(o["name"])
+    for key, names in models.items():
+        v, t, n = [], [], 0
+        for ir in (terrain_fit._load_ir(Path(obj_dir), name) for name in names):
+            if ir is not None and not ir.draped and len(ir.indices):
+                v.append(np.asarray(ir.positions)); t.append(np.asarray(ir.indices).reshape(-1, 3) + n); n += len(ir.positions)
+        if v:
+            yield (*key, np.concatenate(v), np.concatenate(t))
+
+
+def _small_ones_on_terrain(dsf_tiles, obj_dir, authored, on_kept):
+    """Small objects standing on ground the patch leaves to the real terrain (msfs_patch.ground) go from a fixed height to their
+    height over the ground: on the author's plate they stood on it, on the terrain drawn there they would hang or sink."""
+    import msfs_patch
+    groups = {}
+    for objects in dsf_tiles.values():
+        for o in objects:
+            if o.get("msl") is not None and not o.get("_rigid"):
+                groups.setdefault((o["lat"], o["lon"], o["hdg"], o["msl"]), []).append(o)
+    count = 0
+    for (lat, lon, _, msl), objects in groups.items():
+        core = authored.core_at(lat, lon)
+        if core is None or not -1.0 < msl - core[2] < 1.5 or on_kept(lat, lon):
+            continue
+        e = terrain_fit.model_extent(obj_dir, [o["name"] for o in objects if o.get("name")])
+        if e is not None and max(e["x1"] - e["x0"], e["z1"] - e["z0"]) >= msfs_patch.BIG_M:
+            continue
+        for o in objects:
+            del o["msl"]
+            o["agl"] = 0.0 if abs(msl - core[2]) < 0.01 else msl - core[2]
+            count += 1
+    return count
+
+
+def _seat_on_shapes(placements, authored, stem_of, stems_map, offsets, obj_dir, containers, terrain):
+    """Sets p["ground_z"] on the placements of large models whose origin no shape of the package covers, where the model itself tells
+    the ground's height (msfs_patch.Seats). What stands on one point (a split model's pieces, its distant version, its clutter) has one
+    ground. Returns how many points."""
+    import msfs_patch
+    whole, seats, count = {}, None, 0
+    for p in placements:
+        if p.get("lat") is None or p.get("is_agl") is False or "ground_lat" in p:
+            continue
+        stem = stem_of(p)
+        if stem and stem in stems_map:
+            whole.setdefault((round(p["lat"], 5), round(p["lon"], 5)), []).append((stem, p))
+    extents = {}
+
+    def large(stem):
+        if stem not in extents:
+            e = terrain_fit.model_extent(obj_dir, stems_map[stem])
+            extents[stem] = e is not None and max(e["x1"] - e["x0"], e["z1"] - e["z0"]) >= msfs_patch.BIG_M
+        return extents[stem]
+    for rows in whole.values():
+        if not any(p.get("_split") or large(stem) for stem, p in rows):
+            continue
+        lat, lon, above = rows[0][1]["lat"], rows[0][1]["lon"], max(p.get("height_offset") or 0.0 for _, p in rows)
+        if authored.core_at(lat, lon) is not None:
+            continue
+        if above >= authored.RAISED_M and any(abs(a - lat) < 1e-4 and abs(o - lon) < 1e-4 for a, o in containers):
+            continue                                         # over a container's ground, solved from the gates
+        guess = terrain(lat, lon)
+        if guess is None:
+            continue
+        parts = []
+        for stem, p in rows:
+            if distance_models.is_far(stem):
+                continue
+            mx, my, mz = offsets.get(stem.lower(), (0.0, 0.0, 0.0)); hdg = p["hdg"]
+            la, lo = geo_transform.local_offset_to_latlon(p["lat"], p["lon"], hdg, mx, mz)
+            for ir in (terrain_fit._load_ir(Path(obj_dir), s) for s in stems_map[stem]):
+                if ir is not None and not ir.draped and len(ir.indices):
+                    parts.append((la, lo, hdg, (p.get("height_offset") or 0.0) + my, np.asarray(ir.positions), np.asarray(ir.indices).reshape(-1, 3)))
+        seats = seats or msfs_patch.Seats(authored.fc)
+        z = seats.ground(parts, guess)
+        if z is not None:
+            count += 1
+            for _, p in rows:
+                p["ground_z"] = z
+    return count
 
 
 def _corridor_models(gates, placements, authored, stem_of, stems_map, offsets, obj_dir):
@@ -2766,7 +2855,9 @@ def _run_pipeline(opts, hooks):
 
         @functools.lru_cache(maxsize=None)
         def _drawn_ground(lat, lon):
-            z = _container_ground.get((round(lat, 5), round(lon, 5)))
+            # (models placed by hand on a container's point miss it by a few metres: KDFW's ramps and walkways by 4)
+            z = min(((abs(a - lat) + abs(o - lon), v) for (a, o), v in _container_ground.items()
+                     if abs(a - lat) < 1e-4 and abs(o - lon) < 1e-4), default=(0, None))[1]
             return z if z is not None else terrain_dem.installed_elevation(xplane_root, lat, lon)
         if _authored is not None and _authored.shaped:
             try:
@@ -2780,6 +2871,14 @@ def _run_pipeline(opts, hooks):
                     lambda _la, _lo: terrain_dem.installed_elevation(xplane_root, _la, _lo), hooks.log))
             except Exception as e:
                 hooks.log(f"Container ground from the jetways skipped ({e}).", "warning")
+            try:
+                _n = _seat_on_shapes(all_placements, _authored, _resolve_original_stem, converted_stems_map, offsets, obj_dir,
+                                     _container_ground, _drawn_ground)
+                if _n:
+                    hooks.log(f"{_n} bridge(s) and other large model(s) whose origin is off the ground the package shapes are seated "
+                              f"where their decks meet it.", "info")
+            except Exception as e:
+                hooks.log(f"Seating large models on the package's ground skipped ({e}).", "warning")
         # MSFS MSL off every core: kept MSL (XPTerrainBuilder's v11 check: putting near-ground ones on the ground
         # landed them +1.8 m off and split structures between MSL and ground parts). Negative = off.
         _OFFCORE_GROUND_M = -1.0
@@ -3033,6 +3132,8 @@ def _run_pipeline(opts, hooks):
                         elif _base is not None:
                             # on the author's ground: MSFS MSL as placed, MSFS AGL over the core's height
                             entry["msl"] = (_apt_alt + agl) if _abs else (_base[2] + agl)
+                            if _base[1] in ("seated", "terrain") or p.get("_split"):
+                                entry["_rigid"] = True         # its height is the whole model's, not this piece's
                             if _core is not None and _core[1] == 'flatten':
                                 _k = tuple(sorted(generated_stems))
                                 if _k not in _need_ext:
@@ -3181,6 +3282,24 @@ def _run_pipeline(opts, hooks):
         # stands an object on its origin like MSFS does, so parts below it
         # are already below the ground.
 
+        # MSFS terraforming (flatten plates, ramps, heightmaps) for XPTerrainBuilder, beside the placement report:
+        # inside these footprints its auto patch takes this as the ground and keeps our objects as authored.
+        try:
+            import msfs_terraform
+            _on_kept = msfs_terraform.write_authored_ground(
+                [pkg], out / "msfs_terrain.geojson",
+                native_airport_layout.ident if native_airport_layout is not None else "",
+                log=lambda m: hooks.log(m, "info"),
+                need={k: list(v.values()) for k, v in _need.items()} if _authored is not None else None,
+                objects=(_standing_models(dsf_tiles, obj_dir),
+                         [jetway_rig.placed(_jw, _la, _lo, _h)[:2] for _jw, _la, _lo, _h in jetway_instances]))
+            if _on_kept is not None and _authored is not None:
+                _n = _small_ones_on_terrain(dsf_tiles, obj_dir, _authored, _on_kept)
+                _authored_msl -= _n
+                hooks.log(f"{_n} small object part(s) outside the ground kept for the buildings follow X-Plane's terrain.", "info")
+        except Exception as e:
+            hooks.log(f"(couldn't write msfs_terrain.geojson: {e})", "warning")
+
         try:
             _airport_alt = native_airport_layout.alt_m if native_airport_layout is not None else None
             _write_placement_report(out / PLACEMENT_REPORT_NAME, _anchor_cluster_candidates, obj_dir,
@@ -3189,18 +3308,6 @@ def _run_pipeline(opts, hooks):
                       f"output folder.", "info")
         except Exception as e:
             hooks.log(f"(couldn't write {PLACEMENT_REPORT_NAME}: {e})", "warning")
-
-        # MSFS terraforming (flatten plates, ramps, heightmaps) for XPTerrainBuilder, beside the placement report:
-        # inside these footprints its auto patch takes this as the ground and keeps our objects as authored.
-        try:
-            import msfs_terraform
-            msfs_terraform.write_authored_ground(
-                [pkg], out / "msfs_terrain.geojson",
-                native_airport_layout.ident if native_airport_layout is not None else "",
-                log=lambda m: hooks.log(m, "info"),
-                need={k: list(v.values()) for k, v in _need.items()} if _authored is not None else None)
-        except Exception as e:
-            hooks.log(f"(couldn't write msfs_terrain.geojson: {e})", "warning")
 
         if _authored is not None:
             hooks.log(f"MSFS authored ground: {_authored_msl} object part(s) written at MSL (inside a flatten or "
