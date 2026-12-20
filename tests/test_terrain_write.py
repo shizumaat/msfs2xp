@@ -85,7 +85,8 @@ class TestWrite(unittest.TestCase):
         self.assertEqual(run((0, 0, 50, 40, 0, 10), (50.1, 10, 900, 30, 0, 8)), 2)           # a hall and a track that leads far away
         self.assertEqual(run((0, 0, 80, 12, 5, 7), (110, 0, 190, 12, 6, 8)), 1)              # two spans of one bridge
         self.assertEqual(run((0, 0, 80, 12, 5, 7), (110, 0, 190, 12, 12, 14)), 2)            # one road over another
-        self.assertEqual(run((0, 0, 80, 12, 5, 7), (0, 30, 80, 42, 5, 7)), 2)                # side by side
+        self.assertEqual(run((0, 0, 80, 12, 5, 7), (40, 30, 120, 42, 5.5, 7.5)), 1)          # side by side in steps
+        self.assertEqual(run((0, 0, 80, 12, 5, 7), (0, 70, 80, 82, 5, 7)), 2)                # too far apart
 
     def test_parts_of_one_model(self):
         fc, objects, apt = airport(); objects = objects + [('msl', 10, 20, 0, 102.0, *box(600, -300, 630, -270, 0, 5))]

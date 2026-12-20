@@ -26,7 +26,7 @@ KERB_M, CUT_M, BESIDE_M, UPPER_M = 1.0, 2.5, 3.0, 6.0
 PLANE_M, KINK_M2, JOINT_M, JOINTS = 0.02, 20.0, 4.0, 20     # a floor's corners off its plane; floors that meet, searched round the guess
 WALL_M, SIDE_M = 0.5, 0.4
 LINE_M = 0.3
-SPAN_M, LINE_DEG, TOUCHES_M, LONG_M = 50.0, 20.0, 0.3, 250.0     # a bridge's spans in line; buildings that touch; a track
+SPAN_M, TOUCHES_M, LONG_M = 50.0, 0.3, 250.0     # a bridge's spans; buildings that touch; a track
 WALL_HIGH_M, BODY_CLOSE_M, BODY_M, LANE_M, DEEP_M = 2.0, 8.0, 3.0, 12.0, 8.0     # a building's walls, their gaps, its least half width; a taxiway's middle; foundations
 
 
@@ -311,7 +311,7 @@ def _samples(parts, box):
 
 
 def _neighbours(points, parts, stands, group, log):
-    """Joins the ground of buildings that touch and of a bridge's spans in line (road between them). What is long and narrow (a track,
+    """Joins the ground of buildings that touch and of a bridge's spans (thin decks near each other at one height). What is long and narrow (a track,
     a viaduct) joins nothing by touching: its two ends are different places. Returns how many pairs it joined"""
     from scipy.spatial import cKDTree
     keys = [k for k, p in points.items() if stands[k] is not None and np.ptp(p[:, :2], axis=0).max() >= P.BIG_M]; box = []
@@ -328,10 +328,8 @@ def _neighbours(points, parts, stands, group, log):
         if i >= j or group(stands[keys[i]]) == group(stands[keys[j]]):
             continue
         (g, la, wa, da, ca), (h, lb, wb, db, cb) = box[i], box[j]; a, b = points[keys[i]], points[keys[j]]; why = None
-        line = cb - ca; line = line / max(np.hypot(*line), 1e-9); near = math.cos(math.radians(LINE_DEG))
-        if all(l >= 3 * w and w >= 6 and np.ptp(p[:, 2]) <= 4.0 for l, w, p in ((la, wa, a), (lb, wb, b))) and abs(da @ db) > near \
-                and abs(da @ line) > near and abs(db @ line) > near and abs(a[:, 2].max() - b[:, 2].max()) <= 2.0:
-            why = 'in line with'
+        if all(l >= 3 * w and w >= 6 and np.ptp(p[:, 2]) <= 4.0 for l, w, p in ((la, wa, a), (lb, wb, b))) and abs(a[:, 2].max() - b[:, 2].max()) <= 2.0:
+            why = 'is a span of one bridge with'                                # KPHX's east road: spans side by side in steps
         elif g.distance(h) < TOUCHES_M and not any(l >= LONG_M and l >= 4 * w for l, w in ((la, wa), (lb, wb))):
             x0, y0, x1, y1 = g.buffer(TOUCHES_M).intersection(h.buffer(TOUCHES_M)).bounds
             p, q = (_samples(parts[keys[k]], (x0, y0, x1, y1)) for k in (i, j))
@@ -682,7 +680,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
             add('wall', g, e['q'], np.maximum(z, e['z']), foot=[round(float(x), 3) for x in np.minimum(z, e['z'])], low=side, thickness_m=WALL_M, flush=bool(below))
     doc = {'type': 'FeatureCollection', 'schema': C.SCHEMA, 'converter': converter, 'icao': icao,
            'structures': [{'id': n, 'name': f'structure {n}'} for n in sorted(ids.values())], 'objects': objects, 'features': feats}
-    log(f"MSFS terrain 2: {len(ids)} structures ({tied} models tie several grounds together, {joined} pairs touch or lie in line), {dict(collections.Counter(f['properties']['kind'] for f in feats))}, "
+    log(f"MSFS terrain 2: {len(ids)} structures ({tied} models tie several grounds together, {joined} pairs touch or are spans of one bridge), {dict(collections.Counter(f['properties']['kind'] for f in feats))}, "
         f"{len(owner)} fixed objects, {len(follow)} off all ground now follow the terrain, "
         f"level of {sum(sources.values())} building groups by {dict(sources)}")
     doc_routes = shapely.transform(shapely.union_all(lanes), back) if lanes else None
