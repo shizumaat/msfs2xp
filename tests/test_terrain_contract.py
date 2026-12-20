@@ -56,6 +56,8 @@ class TestContract(unittest.TestCase):
     def test_rows_and_planes(self):
         self.assertIn('6 OBJECT_MSL rows, but 5', self.wrong(lambda d, f: d['objects']['a.dsf'].update(msl_rows=6)))
         self.assertIn('a pad without one', self.wrong(lambda d, f: f[0]['properties'].update(z=None)))
+        import terrain_contract
+        terrain_contract.PLANAR = True; self.addCleanup(setattr, terrain_contract, 'PLANAR', False)
         self.assertIn('off one plane', self.wrong(lambda d, f: f[1]['geometry']['coordinates'][0][2].__setitem__(2, 97.0)))
 
     def test_walls_and_decks(self):

@@ -78,7 +78,7 @@ class TestPatch(unittest.TestCase):
         z = {}
         for role, _, r in out:
             z.setdefault(role, set()).update(q[2] for q in r)
-        self.assertEqual(set(z), {'msfs_flatten', 'msfs_ribbon', 'msfs_bank'})          # no falloff
+        self.assertEqual(set(z), {'msfs_flatten', 'msfs_ribbon'})          # no falloff, no banks (owner 2026-12-20)
         self.assertLessEqual({100.0, 105.0}, z['msfs_flatten'])
         used = [set(r) for _, r, _ in out]
         self.assertTrue(any(a & b for i, a in enumerate(used) for b in used[:i]))        # neighbours share their points
@@ -87,7 +87,7 @@ class TestPatch(unittest.TestCase):
         out = self.write([_plate(10.0, 20.0, 0.003, 100.0, 0), _plate(10.001, 20.001, 0.001, 103.0, 5)])
         area = sum(Polygon([q[:2] for q in r]).area for _, _, r in out)
         self.assertAlmostEqual(area / (0.003 ** 2 * 109000 * 111000), 1.0, places=2)
-        self.assertTrue(any(role == 'msfs_bank' for role, _, _ in out))
+        self.assertFalse(any(role == 'msfs_bank' for role, _, _ in out))
 
     def test_only_the_ground_under_big_models(self):
         """A 60 m hall on a 330 m plate: flat under it, interior too, nothing around it; small ones leave no mark"""
@@ -135,10 +135,8 @@ class TestPatch(unittest.TestCase):
         out, tags, lonlat, h = msfs_patch.rings(fc, kept); by = {}
         for r, (k, _) in zip(out, tags):
             by.setdefault(k, []).append((lonlat[r], h[r]))
-        self.assertEqual(set(by), {'flatten', 'ribbon', 'bank'})
+        self.assertEqual(set(by), {'flatten', 'ribbon'})                                          # no banks: the mesh slopes between
         self.assertGreater(sum(np.ptp(q[:, 1]) for q, _ in by['ribbon']) * 111000, 320)          # the whole road
-        for q, z in by['bank']:
-            self.assertEqual(set(np.round(z)), {94.0, 100.0}); self.assertAlmostEqual(np.ptp(q[:, 0]) * 109700, 5.0, delta=0.5)
 
     def test_a_bridge_is_seated_by_its_deck(self):
         """Origin over the cutting, 11 m too high on X-Plane's terrain: the deck's ends on two plates give the ground it was built for"""

@@ -19,7 +19,7 @@ Every feature has properties.kind and properties.structure (an id):
   pad      Polygon, z: the ground under buildings; null where the package has none and nothing on
            it has a fixed height: XPTerrainBuilder picks the level. z_from: how a level the package does not give was found: 'joints'
            (floors shared with objects of fixed height), 'beside' (the ground next to it) or 'terrain' (X-Plane's)
-  floor    Polygon with heights: a road or rail bed in a cut or tunnel, a ramp. Its corners lie in one plane
+  floor    Polygon with heights: a road or rail bed in a cut or tunnel, a ramp. A height at each of its points, as the author's strip has them (owner 2026-12-20: no plane)
   wall     LineString with the heights of its top; foot: [height at each point]; low: 'left' or 'right' of the line; thickness_m;
            flush: the top meets pavement and takes that pavement's height
   portal   LineString with the floor's heights, on the edge of what a floor goes under; roof: its underside, [height at each point]
@@ -41,6 +41,7 @@ from shapely.geometry import LineString, Polygon
 
 SCHEMA = 'xptb.authored_ground/2'
 GROUND = ('pad', 'floor')
+PLANAR = False          # floors may slope and bend: each point has its own height
 SHAPES = {'pad': 'Polygon', 'floor': 'Polygon', 'deck': 'Polygon', 'wall': 'LineString', 'portal': 'LineString', 'contact': 'LineString'}
 OVERLAP_M2, STEP_M, NEAR_M, SLOPE, THIN_M, AWAY_M = 0.5, 0.05, 0.6, 0.015, 0.1, 5.0
 
@@ -127,7 +128,7 @@ def check(doc, pack=None, airside=None, routes=None):
             g = Polygon(xy)
             if not g.is_valid or f['geometry']['coordinates'][1:]:
                 bad.append(f'{what}: the outline crosses itself or has holes'); continue
-            if kind == 'floor':
+            if kind == 'floor' and PLANAR:
                 a = np.column_stack([xy - xy.mean(0), np.ones(len(xy))]); out = np.abs(a @ np.linalg.lstsq(a, np.array(z), rcond=None)[0] - z).max()
                 if out > STEP_M:
                     bad.append(f'{what}: its corners are {out:.2f} m off one plane')

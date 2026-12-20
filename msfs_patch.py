@@ -26,6 +26,7 @@ SNAP_M = 0.01
 BIG_M, TOUCH_M, CELL_M = 16.0, 0.6, 2.0     # a model this long is stood on its own ground; within this of the ground it touches it
 CLOSE_M, GATE_M, LEAST_PAD_M2 = 15.0, 35.0, 60.0    # gaps between touching parts are filled; ground kept round a jetway
 LEAST_M2, LEAST_WIDTH_M = 2.0, 0.3       # pieces smaller than this are left to the terrain
+BANKS = False       # owner 2026-12-20: no slopes between shapes; Ortho4XP's triangulation slopes the ground between them
 WHOLE = True        # owner 2026-12-20: all the author's ground is kept, not only what models stand on (ground() is then unused)
 
 
@@ -154,7 +155,7 @@ def faces(stack):
             line = area.boundary.intersection(done.buffer(SNAP_M))
             if not line.is_empty:
                 q = shapely.get_coordinates(shapely.segmentize(line, 10.0)); step = float(np.abs(_top(touching, q, s) - s.z(q)).max())
-        if step > SAME_M:
+        if BANKS and step > SAME_M:
             banks = _polygons(edge); area = area.difference(edge); out += [(g, s, 'bank') for p in banks for g in _no_holes(p)]
         for piece in (s.pieces if len(s.pieces) > 1 else [area]):
             out += [(g, s, s.kind) for p in _polygons(piece.intersection(area) if len(s.pieces) > 1 else piece) for g in _no_holes(p)]

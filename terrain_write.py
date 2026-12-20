@@ -536,7 +536,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         for piece in s.pieces if len(s.pieces) > 1 else [area]:
             for q in P._polygons(piece.intersection(area) if len(s.pieces) > 1 else piece):
                 for g in P._no_holes(q):
-                    pieces += [(g, s, 'pad')] if s.kind == 'flatten' and not s.cut else [(h, t, 'floor') for h, t in _flat(g, s)]
+                    pieces += [(g, s, 'pad')] if s.kind == 'flatten' and not s.cut else [(g, s, 'floor')] if ONE_UNIT else [(h, t, 'floor') for h, t in _flat(g, s)]
     for s in extra:
         pieces += [(g, s, 'pad') for q in P._polygons(s.area) for g in P._no_holes(q)]
     pieces = _corners(pieces); polys = [p[0] for p in pieces]; tree = shapely.STRtree(polys); group = _Groups(len(pieces) + len(decks))
