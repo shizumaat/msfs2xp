@@ -95,6 +95,13 @@ class TestWrite(unittest.TestCase):
             f = {n: k for k, runs in doc['objects']['a.dsf']['fixed'].items() for a, b in runs for n in range(a, b + 1)}
             self.assertEqual(f[1] == f[6], parts is not None)
 
+    def test_what_rests_on_a_building(self):
+        hall = (lambda v, t: (v[:, [0, 2, 1]] * [1, -1, 1] + [0, 0, 100], t))(*box(0, 0, 50, 40, 0, 10))
+        for z, rests in ((110.0, True), (112.0, False)):
+            crate = (lambda v, t: (v[:, [0, 2, 1]] * [1, -1, 1] + [0, 0, z], t))(*box(10, 10, 14, 12, 0, 2))
+            owner = {'hall': 7}; W._resting({'hall': hall[0], 'crate': crate[0]}, {'hall': (0,) * 6 + (hall[1],), 'crate': (0,) * 6 + (crate[1],)}, ['hall'], owner, {}, ['hall'])
+            self.assertEqual(owner.get('crate'), 7 if rests else None)
+
     def test_airside_edges_lie_within_the_slope(self):
         def edge(x, z, weight, cut=False):
             q = np.array([[x, 0.0], [x, 10.0]]); return {'q': q, 'p': q, 'h': np.full(2, z), 'z': np.full(2, z), 'weight': weight, 'cut': cut, 'out': 9.0, 'side': 'left'}

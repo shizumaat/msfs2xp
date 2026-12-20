@@ -163,7 +163,8 @@ def _decks(models, z_at, lanes, surface_at):
         T, a = _level(w, t)
         if not len(T):
             continue
-        over = T[:, :, 2].mean(1) - z_at(T[:, :, :2].mean(1)); k = (over > ROOM_M) & (over < HIGH_M)
+        over = T[:, :, 2].reshape(-1) - z_at(T[:, :, :2].reshape(-1, 2)); over = np.column_stack([over.reshape(-1, 3), T[:, :, 2].mean(1) - z_at(T[:, :, :2].mean(1))])
+        k = ((over > ROOM_M) & (over < HIGH_M)).any(axis=1)          # a slab half on the apron, half over the road: both its triangles
         tris.append(T[k])
     tris = np.concatenate(tris) if tris else np.zeros((0, 3, 3))
     if not len(tris):
@@ -262,6 +263,19 @@ def _side(q, g):
     return 'left' if left > right else 'right'
 
 
+def _level_with(q, z, g, z_at):
+    """The runs of the line q (on the edge of g) where the ground just outside lies within CUT_M of z(points)"""
+    q = shapely.get_coordinates(shapely.segmentize(LineString(q), 5.0)); d = np.diff(q, axis=0); size = np.maximum(np.hypot(*d.T), 1e-9)
+    m = (q[:-1] + q[1:]) / 2; n = np.column_stack([-d[:, 1], d[:, 0]]) / size[:, None] * 1.5
+    out = np.where(shapely.contains_xy(g, *(m + n).T)[:, None], m - n, m + n); ok = ~(z(m) - z_at(out) > CUT_M); runs, run = [], []
+    for k in range(len(m)):
+        if ok[k]:
+            run = run or [q[k]]; run.append(q[k + 1])
+        elif run:
+            runs.append(np.array(run)); run = []
+    return runs + ([np.array(run)] if run else [])
+
+
 def _edge(line, q, z, g, z_at, kind):
     """What _one_pavement needs of an edge where a piece g (kind) and aircraft pavement lie side by side"""
     p = shapely.get_coordinates(shapely.segmentize(line, 10.0)); m, d = (q[0] + q[1]) / 2, q[1] - q[0]; n = np.array([-d[1], d[0]]) / max(np.hypot(*d), 1e-9)
@@ -339,6 +353,29 @@ def _neighbours(points, parts, stands, group, log):
             group.join((stands[keys[i]], stands[keys[j]])); done += 1
             log(f'MSFS terrain 2: {label(keys[i])} {why} {label(keys[j])}: one structure')
     return done
+
+
+def _resting(fixed, models, houses, owner, stands, large):
+    """Smaller objects whose underside lies on the level faces of a building (a trailer on a deck, the train on its track) take
+    that building's structure"""
+    big = set(large); T, of = [], []
+    for k in houses:
+        t, _ = _level(fixed[k], models[k][6]); T.append(t); of += [k] * len(t)
+    if not of:
+        return
+    T = np.concatenate(T); n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); tree = shapely.STRtree(shapely.polygons(T[:, :, :2]))
+    for key, w in fixed.items():
+        if key in big or key in stands:
+            continue
+        low = w[w[:, 2] < w[:, 2].min() + 0.3]
+        if not len(low):
+            continue
+        i, j = tree.query(shapely.points(low[:, :2]), predicate='intersects')
+        if not len(i):
+            continue
+        z = T[j, 0, 2] - ((low[i, :2] - T[j, 0, :2]) * n[j, :2]).sum(1) / n[j, 2]; on = np.abs(z - low[i, 2]) < P.TOUCH_M
+        if on.any() and len(set(i[on])) >= 0.5 * len(low):
+            owner[key] = owner[of[collections.Counter(j[on]).most_common(1)[0][0]]]
 
 
 def _corners(pieces):
@@ -510,6 +547,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
             owner[key] = group(near[0])
         else:
             loose.append(key)
+    _resting(fixed, models, houses, owner, stands, large)
     for keys in whole.values():
         own = [k for k in keys if k in owner]
         if own and len(keys) > 1:
@@ -654,7 +692,8 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         for line in _chains(g.boundary.intersection(air.buffer(-0.5)).intersection(off.buffer(0.3))):      # not where a road runs beside it, below
             if line.length < 1.0:
                 continue
-            r = shapely.get_coordinates(line); edges[group(i)].append(_edge(line, r, C._along(q, hs, r), g, z_at, 'deck'))
+            for r in _level_with(shapely.get_coordinates(line), lambda p: C._along(q, hs, p), g, z_at):    # not its long sides over a road
+                edges[group(i)].append(_edge(LineString(r), r, C._along(q, hs, r), g, z_at, 'deck'))
         for j in tree.query(g, predicate='intersects'):
             if pieces[j][2] != 'floor':
                 continue
