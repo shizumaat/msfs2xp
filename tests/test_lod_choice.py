@@ -44,6 +44,16 @@ class TestChooseLod(unittest.TestCase):
         _, level = bgl_extractor.choose_lod(_lods(_glb(300_000, 150.0), _glb(100_000, 150.0)))
         self.assertEqual(level, 0)
 
+    def test_primitives_sharing_one_index_list_count_their_own_stretch(self):
+        js, glb = bgl_extractor._glb_json(_glb(400_000, 150.0)), _glb(100_000, 150.0)
+        p = js["meshes"][0]["primitives"][0]
+        js["meshes"][0]["primitives"] = [dict(p, extras={"ASOBO_primitive": {"PrimitiveCount": 200_000, "StartIndex": k * 600_000}})
+                                         for k in range(2)]
+        body = json.dumps(js).encode(); body += b" " * (-len(body) % 4)
+        full = b"glTF" + struct.pack("<II", 2, 20 + len(body)) + struct.pack("<I4s", len(body), b"JSON") + body
+        self.assertEqual(bgl_extractor.glb_lod_stats(full)[0], 400_000)
+        self.assertEqual(bgl_extractor.choose_lod(_lods(full, glb))[1], 0)
+
     def test_never_steps_into_a_level_that_loses_textures(self):
         _, level = bgl_extractor.choose_lod(_lods(_glb(50_000, 0.7), _glb(4_000, 0.7, textured=False)))
         self.assertEqual(level, 0)

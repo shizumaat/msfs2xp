@@ -1570,7 +1570,7 @@ def _package_version(package_module):
     mesh_ir, convert.py itself) invalidates the cache, not just edits to
     __init__.py."""
     pkg_dir = Path(package_module.__file__).resolve().parent
-    hashes = sorted(cache_utils.module_version(p) for p in pkg_dir.glob("*.py"))
+    hashes = sorted(cache_utils.module_version(p) for p in [*pkg_dir.glob("*.py"), Path(__file__).with_name("under_roof.py")])
     return hashlib.blake2b("".join(hashes).encode("utf-8"), digest_size=8).hexdigest()
 
 

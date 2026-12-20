@@ -28,6 +28,7 @@ from PIL import Image
 
 import finish_pool
 import obj_numbers
+import under_roof
 
 DUSK, DREF = -2.0, 'sim/graphics/scenery/sun_pitch_degrees'
 DAY_RGBA = (81, 89, 97, 178)
@@ -910,9 +911,19 @@ def _separate_from_opaque(files, obj_dir):
 
 
 LAMP_FRACTION = 0.03
+# Night textures are dimmed to SOFT because a facade's windows glowed too much. Inside a terminal the same factor put out its lit
+# signs, screens and ceiling strips (owner 2026-12-20, KPDX: "seems dark"). An interior object keeps its night texture as the package
+# made it (and so does the building's main model where it shares that texture: KPDX's ceiling lights) unless that covers most of it: a whole room baked as glowing (ESSA's ceilings, Whitehorse's rooms) stays dimmed.
+INDOOR_LIT = 0.30
+LIT_SIGN_RE = re.compile(r'(^|_)(back)?lit_?signs?(_|\d|$)', re.I)
 GLOW, GLOW_CEILING, GLOW_LUMINANCE, GLOW_MAX_PX, GLOW_SUFFIX = 0.20, 0.30, 1000, 1024, '_xpglow.png'
 INTERIOR_RE = re.compile(r'interior|_inte_|_int\d*\.obj|ceiling|floor|carpet|terr?azzo|marble|granit|wallpaper|linoleum|'
                          r'restaurant|shops?\b|stands|bays|_seats?', re.I)
+
+
+def _lit_share(f):
+    """the share of a night texture that glows"""
+    return float((np.asarray(Image.open(f).convert('RGB')).max(2) > 40).mean())
 
 
 def _sparse(f):
@@ -1035,9 +1046,31 @@ def _lens_map(f, _mtime, least):
     return np.asarray(Image.open(f).convert('RGB')).max(2) >= least
 
 
+# Lamps inside a building are no apron floods (owner 2026-12-20, KPDX: tall light posts and column lamps in the hall "way too
+# bright"): the package gives them a glowing lens and no light, yet their lenses, 7-11 m up in a multi-storey model, were taken
+# for mast heads: 40000-100000 cd each, and turned to the nearest stand with up to 150000 cd.
+INDOORS_RE = re.compile(r'interior|indoor|inside|(?<![a-z])int(?![a-z])', re.I)       # as mesh_convert.convert._INDOORS
+
+
+@functools.lru_cache(maxsize=2)
+def _piece_tris(obj_dir, piece):
+    T = [_read_tris(q) for q in _piece_files(obj_dir, piece)]
+    return np.concatenate(T) if T else np.zeros((0, 3, 3))
+
+
+def _indoors(path, points):
+    """For each point of this object: is it inside the building the object belongs to (by the name, or the roof over it)?"""
+    path = Path(path)
+    if INDOORS_RE.search(path.stem):
+        return [True] * len(points)
+    piece = _piece(path) if len(points) else None
+    return [x for _, x in under_roof.look(points, _piece_tris(path.parent, piece))] if piece else [False] * len(points)
+
+
 def _lens_floods(obj_dir, tex_dir, sparse):
     """Apron floods at the lit lamp-map lenses of mast heads, appended to the OBJ that draws them. Returns the count."""
-    return sum(finish_pool.each(_obj_lens_floods, [(q, tex_dir, sparse) for q in sorted(obj_dir.glob('*.obj'))]))
+    return sum(finish_pool.each(_obj_lens_floods, [(q, tex_dir, sparse) for q in sorted(obj_dir.glob('*.obj'))
+                                                   if not INDOORS_RE.search(q.stem)]))
 
 
 def _obj_lens_floods(q, tex_dir, sparse):
@@ -1083,7 +1116,9 @@ def _obj_lens_floods(q, tex_dir, sparse):
         for p, nn, ar in zip(c[sel], n[sel], area[sel]):
             cells.setdefault(tuple(np.floor(p / LENS_CELL_M).astype(int)), []).append((p, nn, ar))
         out = []
-        for grp in cells.values():
+        heads = [np.mean([a for a, _, _ in grp], 0) for grp in cells.values()]
+        for grp, inside in zip(list(cells.values()), _indoors(q, heads)):
+            if inside: continue
             if sum(g[2] for g in grp) > LENS_MAX_AREA_M2: continue          # a lit window or sign, not a lamp head
             grp = [(a, b) for a, b, _ in grp]
             P = np.mean([a for a, _ in grp], 0); N = np.mean([b for _, b in grp], 0)
@@ -1203,7 +1238,7 @@ def _mast_heads(obj_dir):
     for q in obj_dir.glob('*.obj'):
         if '_lights' in q.name or '__t' in q.name or 'dlrank' in q.name: continue
         k = _piece(q)
-        if k and not MAST_NOT_RE.search(k[0]): pieces.setdefault(k, []).append(q)
+        if k and not MAST_NOT_RE.search(k[0]) and not INDOORS_RE.search(k[0]): pieces.setdefault(k, []).append(q)
     return sum(finish_pool.each(_mast_piece, [([str(q) for q in files],) for _, files in sorted(pieces.items())]))
 
 
@@ -1434,7 +1469,7 @@ def _other_surfaces(pack, obj_dir, shapes):
 
 
 LENS_FACING, LENS_LIT, LENS_REACH_M, LENS_MAX_M, LENS_AHEAD_M = 0.7, 0.2, 1.5, 2.5, 0.03
-FIXTURE_MAX_M, FIXTURE_REACH_M = 1.6, 0.6     # an unlit lamp housing's size, and how near its light must be
+FIXTURE_MAX_M, HOUSING_REACH_M = 1.6, 0.6     # an unlit lamp housing's size, and how near its light must be
 
 
 # Lamps in a dimmed night texture (owner 2026-12-20, KMSP and KDFW: ramp masts "have no light or a single light even for masts with
@@ -1551,7 +1586,7 @@ def _lens_centre(q, d, T, lit, taken=()):
             m = group == g
             if np.linalg.norm(T[m].max((0, 1)) - T[m].min((0, 1))) > FIXTURE_MAX_M:
                 group[m] = -1
-        best = nearest(facing & (group >= 0), group, FIXTURE_REACH_M)
+        best = nearest(facing & (group >= 0), group, HOUSING_REACH_M)
     if best is None:
         return None
     _, m, c = best
@@ -1576,7 +1611,11 @@ def _lens_scan(path, whole):
                 w = l.split(); glows.append((i, [float(x) for x in w[2:5]], w[5:9]))
     except (OSError, ValueError):
         return glows, False, None
+    if INDOORS_RE.search(Path(path).stem):                # a lamp in a room is no mast's: it keeps its own brightness, no glow
+        return glows, True, ([], None, None, None)
     found = _tilted_lenses(path, whole)
+    if found[0]:
+        found = ([l for l, inside in zip(found[0], _indoors(path, [l[1] for l in found[0]])) if not inside],) + tuple(found[1:])
     return glows, True, found if found[0] else ([], None, None, None)
 
 
@@ -1779,8 +1818,14 @@ def _near_lamps(path, lift, mesh):
     return some, np.vstack(T) if T else None, shine
 
 
+def _all_round(w):
+    """Do the words of a spot_params_sp_pm line shine every way (no aim: mesh_convert's hall lights)? Such a light hangs in a
+    room's air: it belongs on no fixture and is aimed at no stand."""
+    return len(w) >= 13 and all(float(x) == 0 for x in w[10:13])
+
+
 def _seated(l):
-    return l.startswith('LIGHT_PARAM spot_params_sp_pm') and len(l.split()) >= 14 or \
+    return l.startswith('LIGHT_PARAM spot_params_sp_pm') and len(l.split()) >= 14 and not _all_round(l.split()) or \
         l.startswith('LIGHT_PARAM spot_params_bb_pm') and len(l.split()) >= 12
 
 
@@ -1841,7 +1886,7 @@ def _seat_lights_in_fixtures(pack, obj_dir, shapes=None):
         lamps = []                                        # (line, words, index of the beam in them, is a glow)
         for i, l in enumerate(L):
             w = l.split()
-            if l.startswith('LIGHT_PARAM spot_params_sp_pm') and len(w) >= 14:
+            if l.startswith('LIGHT_PARAM spot_params_sp_pm') and len(w) >= 14 and not _all_round(w):
                 lamps.append((i, w, 10, False))
             elif l.startswith('LIGHT_PARAM spot_params_bb_pm') and len(w) >= 12:
                 lamps.append((i, w, 9, True))
@@ -1996,7 +2041,7 @@ def _aim_at_stands(pack, obj_dir):
                 x, y, z = float(w[2]), float(w[3]), float(w[4])
             except (ValueError, IndexError):
                 continue
-            if y < STAND_MIN_MOUNT_M or len(w) < 14:
+            if y < STAND_MIN_MOUNT_M or len(w) < 14 or _all_round(w):
                 continue
             try:                                      # a smaller fixture than a mast (convert flood_ref): keeps its own aim
                 if float(w[9].rstrip('cd')) < 0.9 * min(LENS_MAX_CD, max(LENS_MIN_CD, LENS_CD_PER_M2 * y * y)):
@@ -2280,6 +2325,10 @@ def _apply(pack, log):
     decks = sum(finish_pool.each(_hard_decks, [(p,) for p in files if BRIDGE_RE.search(p.name)]))
     giants = _drop_giant_sheets_all(files)
     kept = dimmed = dropped = 0
+    indoors = {n: [r for r in refs if INDOORS_RE.search(r[0].stem)] for n, refs in lit_used.items()}
+    indoors = {n: r for n, r in indoors.items() if r and n.lower().endswith('.png') and (tex_dir / n).exists()
+               and not n.endswith((SOFT_SUFFIX, GLOW_SUFFIX)) and not n.startswith('xpab_')}
+    few = dict(zip(indoors, finish_pool.each(_lit_share, [(tex_dir / n,) for n in indoors], least=4)))
     maps = [f for f in (tex_dir / n for n in {**lit_used, GLASS_LIT: 0}) if f.suffix.lower() == '.png' and f.exists()]
     sparse = {f.name for f, x in zip(maps, finish_pool.each(_sparse, [(f,) for f in maps])) if x}
     soften, relit = {}, []                      # {texture: None}, [(objects, its name, a dimmed copy instead or none)]
@@ -2290,6 +2339,8 @@ def _apply(pack, log):
             L.insert(k + 1, f'GLOBAL_luminance {GLOW_LUMINANCE}'); p.write_text('\n'.join(L) + '\n')
     for name, refs in lit_used.items():
         refs = [r for r in refs if 'parallax_interior_rooms' not in r[0].name]
+        if few.get(name, 1) < INDOOR_LIT:            # lit signs and lamps in a room, also those the building's own model holds
+            refs = [r for r in refs if r not in indoors[name] and (r[0] in glass_files or GLASS_NAME_RE.search(r[0].name))]
         if not refs:
             kept += 1; continue
         if LAMP_RE.search(name) or name.endswith(SOFT_SUFFIX) or name.startswith('xpab_') or name.endswith(GLOW_SUFFIX):
@@ -2302,6 +2353,8 @@ def _apply(pack, log):
         if f.suffix.lower() == '.png' and f.exists():
             soften[f] = 1; relit.append((refs, name, True)); dimmed += 1
         else:                                  # emissive DDS: a factor-only facade glow -> no LIT
+            refs = [r for r in refs if not LIT_SIGN_RE.search(r[0].stem)]      # lit by their own picture (KPDX)
+            if not refs: kept += 1; continue
             relit.append((refs, name, False)); dropped += 1
     soft = dict(zip((f.name for f in soften), finish_pool.each(_soften, [(f,) for f in soften], least=4)))
     finish_pool.each(_relit, [([r], n, soft[n][0] if dim else None) for refs, n, dim in relit for r in refs])

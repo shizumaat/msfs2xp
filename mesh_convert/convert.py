@@ -21,6 +21,8 @@ import uuid
 from pathlib import Path
 
 import numpy as np
+
+import under_roof
 from PIL import Image
 
 try:
@@ -1765,6 +1767,21 @@ ROOM_LIGHT_BRIGHT = 1.5           # HDR radiance factor (stock warm floods ~1.0;
 # the package's mast class and keeps full strength, so packages whose floods are all alike (FSimStudios CYYC: 10-25,
 # reference 20) keep their ramp lights as they were.
 FLOOD_REF_PCT, SMALL_FLOOD_FRAC, SMALL_FLOOD_MIN_CD, SMALL_FLOOD_MIN_BB_CD = 90.0, 0.4, 1500, 300
+
+
+# fork: a light that shines every way and hangs in the air of a hall lights its ceiling as much as its floor (owner 2026-12-20,
+# KPDX: 73 omni lights in a 22 m grid half way up the main terminal light its wooden roof in MSFS; aimed down like a mast's,
+# the roof was black). In a hall: the model has a surface HALL_GAP_M above it, and over most points HALL_RING_M around it too
+# (a lamp under an eave or on a facade has open sky on one side; one right under a ceiling stays a downlight).
+HALL_GAP_M = 2.0
+
+
+def in_a_hall(points, builders):
+    """For each light position: does it hang free under a roof of the model's own geometry?"""
+    tris = [np.asarray(b.vertices, dtype=np.float64)[:, :3][np.asarray(b.indices, dtype=np.int64).reshape(-1, 3)] for b in builders
+            if getattr(b, "anim_pivot", None) is None and len(b.vertices) and len(b.indices)]      # indices: one triple a triangle
+    return [inside and gap >= HALL_GAP_M
+            for gap, inside in under_roof.look(points, np.concatenate(tris) if tris else np.zeros((0, 3, 3)))]
 
 
 def _gltf_json(glb_path):
@@ -4552,6 +4569,10 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
             _high = [e["pos"] for e in light_entries if e["pos"][1] >= ROOM_LIGHT_MAX_MOUNT_M]
             _hx = sum(p[0] for p in _high) / len(_high) if _high else 0.0
             _hz = sum(p[2] for p in _high) / len(_high) if _high else 0.0
+            _omni = [e for e in light_entries if e["cone_angle"] >= 359.0 and e["pos"][1] >= ROOM_LIGHT_MAX_MOUNT_M
+                     and e["intensity"] >= ROOM_LIGHT_MIN_INTENSITY and not e.get("glow_only") and not e["flash_frequency"]]
+            for e, hall in zip(_omni, in_a_hall([e["pos"] for e in _omni], builders.values())):
+                e["hall"] = hall
             for entry in light_entries:
                 # Clamped the same way every other color source in this file
                 # already is (base_color_factor, etc) -- MSFS routinely
@@ -4689,7 +4710,9 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 # _001) where `py` alone would miss.
                 _named_flood = _is_downlight_fixture(model_name)
                 _room = False
-                if dy < -0.3 and (py > 2.0 or _named_flood):
+                if entry.get("hall"):
+                    dx, dy, dz = 0.0, -1.0, 0.0              # written as a flood's candela below, shining every way
+                elif dy < -0.3 and (py > 2.0 or _named_flood):
                     _mount = max(py, 12.0) if _named_flood else py
                     _floor = 40.0 if _named_flood else 25.0
                     size = max(size, min(120.0, max(_floor, _mount * 3.0)))
@@ -4723,7 +4746,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                     # 2026-12-18: "look at how x-planes built-in ramp lights work, we should match them").
                     _ox, _oz = px - _hx, pz - _hz
                     _ol = math.hypot(_ox, _oz)
-                    if cone >= 359.0 and _ol > 5.0:
+                    if cone >= 359.0 and _ol > 5.0 and not entry.get("hall"):
                         # an omni lamp on a concourse mast or roof edge: aim it out over the apron, 60 deg below the
                         # horizon like the stock floods, away from the middle of the lights (the building it sits on);
                         # straight down it lit the roof under it and only a ring of apron
@@ -4736,6 +4759,14 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                         _k = max(float(entry["intensity"]), 0.0) / flood_ref
                         cd = int(round(max(SMALL_FLOOD_MIN_CD, cd * _k), -2))
                         bb_cd = int(round(max(SMALL_FLOOD_MIN_BB_CD, MAST_FLOOD_BB_CD * _k), -1))
+                    if entry.get("hall"):                     # as X-Plane's own all-round lights: no aim, width 1; no lamp to glow
+                        f.write(f"LIGHT_PARAM spot_params_sp_pm {px:.5f} {py:.5f} {pz:.5f} "
+                                f"{cr:.4f} {cg:.4f} {cb:.4f} 1 {cd}cd 0.00000 0.00000 0.00000 1.0000\n")
+                        light_ir_entries.append(mesh_ir_module.LightEntry(
+                            pos=(px, py, pz), dir=(0.0, 0.0, 0.0), color=(cr, cg, cb), cone_angle=360.0, size=float(cd),
+                            dataref="spot_params_sp_pm",
+                        ))
+                        continue
                     f.write(f"LIGHT_PARAM spot_params_sp_pm {px:.5f} {py:.5f} {pz:.5f} "
                             f"{cr:.4f} {cg:.4f} {cb:.4f} 1 {cd}cd {dx:.5f} {dy:.5f} {dz:.5f} {MAST_FLOOD_WIDTH:.4f}\n")
                     f.write(f"LIGHT_PARAM spot_params_bb_pm {px:.5f} {py:.5f} {pz:.5f} "

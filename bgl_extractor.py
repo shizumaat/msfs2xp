@@ -31,6 +31,7 @@ from pathlib import Path
 import cache_utils
 import line_objects
 import distance_models
+import missing_parts
 import geo_transform
 from geo_transform import decode_lonlat_dword  # noqa: F401 -- re-exported; moved there to avoid a circular import with airport_layout.py
 
@@ -884,7 +885,10 @@ def glb_lod_stats(glb):
             if prim.get("mode", 4) != 4:
                 continue
             acc_i = prim.get("indices", prim.get("attributes", {}).get("POSITION"))
-            if isinstance(acc_i, int) and acc_i < len(accessors):
+            part = (prim.get("extras") or {}).get("ASOBO_primitive") or {}
+            if "PrimitiveCount" in part:                  # fork: a mesh's primitives share one index list, each a stretch of it:
+                tris += part["PrimitiveCount"]            # counted whole for each, KPDX's terminal had twice its triangles
+            elif isinstance(acc_i, int) and acc_i < len(accessors):
                 tris += accessors[acc_i].get("count", 0) // 3
         mesh_tris.append(tris)
 
@@ -971,6 +975,11 @@ def choose_lod(lods, xml="", name=None, max_triangles=MAX_MODEL_TRIANGLES):
         if far_only and ntris < tris0 * _FAR_ONLY_MIN_SHARE:
             break
         chosen, level, tris = nxt, level + 1, ntris
+    if level and radius >= missing_parts.LEAST_RADIUS_M:      # fork: the parts of a building that level leaves out
+        try:
+            chosen, _names = missing_parts.add(first, chosen, _node_matrix, _mat_mul)
+        except (KeyError, IndexError, TypeError, ValueError):
+            pass
     return chosen, level
 
 
@@ -2034,7 +2043,7 @@ def _parse_one_bgl(bgl_path_str, models_dir_str, scan_terrain_vectors=True):
     models_dir = Path(models_dir_str)
 
     key_parts = (cache_utils.file_identity(bgl), cache_utils.module_version(__file__),
-                 cache_utils.module_version(airport_layout.__file__), cache_utils.module_version(distance_models.__file__), cache_utils.module_version(line_objects.__file__), str(scan_terrain_vectors))   # fork: layout parse changes too
+                 cache_utils.module_version(airport_layout.__file__), cache_utils.module_version(distance_models.__file__), cache_utils.module_version(line_objects.__file__), cache_utils.module_version(missing_parts.__file__), str(scan_terrain_vectors))   # fork: layout parse changes too
     cached = cache_utils.get("bgl_parse", *key_parts)
     if cached is not None:
         result, model_filenames = cached
