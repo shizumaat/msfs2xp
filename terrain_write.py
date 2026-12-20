@@ -1,8 +1,10 @@
 """Writes msfs_terrain.geojson, schema 2 (terrain_contract): which objects belong together, the ground they need, where pavement meets it."""
 import collections
+import concurrent.futures
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -204,8 +206,9 @@ def _ends(f, fwd):
 def _bodies(buildings, lanes):
     """[the area each building's walls enclose, or an empty one]. Packages draw the apron on under them, but no aircraft gets there.
     buildings: [[(points, triangles, f(points) -> the ground's height there)] of one building]"""
-    street = shapely.union_all(lanes).buffer(LANE_M) if lanes else Polygon(); out = []
-    for parts in buildings:
+    street = shapely.union_all(lanes).buffer(LANE_M) if lanes else Polygon()
+
+    def one(parts):
         walls, cells, top = [], [], 0.0
         for w, t, ground in parts:
             over = w[:, 2] - ground(w[:, :2]); low, high = (over < P.TOUCH_M) & (over > -DEEP_M), over > STRIP_M
@@ -217,13 +220,15 @@ def _bodies(buildings, lanes):
             if len(b):
                 feet = w[b[low[b]].reshape(-1, 2)][:, :, :2]; walls.append(shapely.buffer(shapely.linestrings(feet), 0.5))
         if not cells or top < WALL_HIGH_M:
-            out.append(Polygon()); continue
+            return Polygon()
         c = np.unique(np.concatenate(cells), axis=0) * P.CELL_M; walls.append(shapely.box(c[:, 0], c[:, 1], c[:, 0] + P.CELL_M, c[:, 1] + P.CELL_M))
         g = shapely.union_all(np.concatenate(walls), grid_size=0.01).buffer(BODY_CLOSE_M, join_style='mitre').buffer(-BODY_CLOSE_M, join_style='mitre')
         g = shapely.union_all([Polygon(q.exterior) for q in shapely.get_parts(g) if q.geom_type == 'Polygon'])
         g = g.buffer(-BODY_M, join_style='mitre').buffer(BODY_M, join_style='mitre').simplify(0.7)
-        out.append(g.difference(street) if g.intersects(street) else g)
-    return out
+        return g.difference(street) if g.intersects(street) else g
+    # shapely works outside Python's lock: 39 of the writer's 97 s at KDFW were here
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+        return list(pool.map(one, buildings))
 
 
 def _foot_level(parts):
