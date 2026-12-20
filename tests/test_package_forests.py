@@ -20,7 +20,7 @@ class Forests(unittest.TestCase):
     def polygons(self, feats):
         calls = []
 
-        def decode(path, unit_bits=23):
+        def decode(path, unit_bits=None):
             calls.append(unit_bits)
             return feats
         with tempfile.TemporaryDirectory() as td, mock.patch.object(msfs_terraform, 'decode', decode):
@@ -31,11 +31,7 @@ class Forests(unittest.TestCase):
         (keep, gone), calls = self.polygons([feat(VegetationDensity=31, VegetationScale=127), feat(VegetationDensity=0),
                                              feat(VegetationScale=0), feat(Layer=3)])
         self.assertEqual((len(keep), len(gone)), (1, 2))
-        self.assertEqual(calls, [23, 15])
-
-    def test_wide_coordinates_keep_their_unit(self):
-        _, calls = self.polygons([feat(bits=23, VegetationDensity=31)])
-        self.assertEqual(calls, [23])
+        self.assertEqual(calls, [None])
 
     def test_upper_layer_clears(self):
         (keep, _), _ = self.polygons([feat(VegetationDensity=31, Layer=1), feat(VegetationDensity=0, Layer=2)])

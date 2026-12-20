@@ -38,8 +38,6 @@ def polygons(pkg):
     for bgl in sorted(p for p in Path(pkg).rglob('*') if p.suffix.lower() == '.bgl'):
         try:
             feats = msfs_terraform.decode(bgl)
-            if feats and max(f['bits'] for f in feats) <= 16:
-                feats = msfs_terraform.decode(bgl, unit_bits=15)     # 16-bit coordinates count 1/32768 of the cell
         except Exception:
             continue
         for f in feats:

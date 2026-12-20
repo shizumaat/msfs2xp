@@ -69,10 +69,14 @@ def _value(name, v):
     except Exception: return v.hex()
 
 
-def decode(bgl_path, unit_bits=23):
+def decode(bgl_path, unit_bits=None):
     """[{kind: 'polygon'|'line', props: {name: value}, heights: [m MSL], points: [(lat, lon)],
-    bits: the record's bits per coordinate}]. Records of 16 bits or fewer (KPDX, LIRF, LPPT, EFHK, LSGG, KMSP) count in
-    1/2^15 of the cell: unit_bits=15 puts them where the airport is, 23 (KPHX) collapses them into the cell's corner."""
+    bits: the record's bits per coordinate}]. A file whose records all have 16 bits or fewer (KPDX, LIRF, LPPT, EFHK, LSGG, KMSP)
+    counts in 1/2^15 of the cell, the others (KPHX, KDFW) in 1/2^23: read at 23, the first kind collapses into the cell's corner.
+    unit_bits None picks by that."""
+    if unit_bits is None:
+        out = decode(bgl_path, 23)
+        return decode(bgl_path, 15) if out and max(f['bits'] for f in out) <= 16 else out
     d = Path(bgl_path).read_bytes(); out = []
     for s in B.parse_bgl(d):
         if s.type_name != 'TerrainVectorDb': continue
@@ -102,12 +106,12 @@ def decode(bgl_path, unit_bits=23):
     return out
 
 
-def decode_package(pkg_dir):
+def decode_package(pkg_dir, unit_bits=None):
     feats = []
     for f in sorted(Path(pkg_dir).rglob('*')):
         if f.suffix.lower() == '.bgl':
             try:
-                feats += decode(f)
+                feats += decode(f, unit_bits)
             except Exception:
                 pass
     return feats
@@ -145,8 +149,16 @@ def _inside(pt, ring):
 
 
 def geoid_undulation(feats):
-    """N (ellipsoid - MSL). Heightmaps are ellipsoid heights, everything else MSL: N = the heightmap's most common
-    height (its untouched ground) minus the height of the flatten polygon nearest it (KPHX -30.2, HECA +15.5)."""
+    """N (ellipsoid - MSL). Heightmaps are ellipsoid heights, flatten polygons MSL. A heightmap's line carries MSL heights of its own
+    at most airports: N = the grid's ends minus the line's (KDFW -26.7, LIRF 48.3, LPPT 54.2). Where the line repeats the grid's
+    (LSGG), N = the heightmap's most common height (its untouched ground) minus the height of the flatten polygon nearest it."""
+    ends = []
+    for f in feats:
+        if isinstance(f['props'].get('Heightmap'), (bytes, bytearray)) and len(f['heights']) > 1:
+            z = heightmap(f['props']['Heightmap']); c = z.shape[1] // 2
+            ends += [z[0, c] - f['heights'][0], z[-1, c] - f['heights'][-1]]
+    if ends and abs(np.median(ends)) > 2.0:
+        return float(np.median(ends))
     flats = [f for f in feats if classify(f) == 'flatten']; ns = []
     for f in feats:
         raw = f['props'].get('Heightmap')
@@ -168,160 +180,6 @@ def _enu(lat0, lon0):
     fwd = lambda la, lo: ((lo - lon0) * mo, (la - lat0) * ml)
     inv = lambda x, y: (lat0 + y / ml, lon0 + x / mo)
     return fwd, inv
-
-
-def _offset_ring(xy, d):
-    """outward offset of a closed ring (no repeated end) by d metres, miter capped"""
-    xy = np.asarray(xy, float); n = len(xy)
-    area = 0.5 * np.sum(xy[:, 0] * np.roll(xy[:, 1], -1) - np.roll(xy[:, 0], -1) * xy[:, 1])
-    s = 1.0 if area > 0 else -1.0; out = []
-    for i in range(n):
-        a, b, c = xy[i - 1], xy[i], xy[(i + 1) % n]
-        e1 = (b - a) / max(np.linalg.norm(b - a), 1e-9); e2 = (c - b) / max(np.linalg.norm(c - b), 1e-9)
-        n1 = s * np.array([e1[1], -e1[0]]); n2 = s * np.array([e2[1], -e2[0]])
-        m = n1 + n2; m /= max(np.linalg.norm(m), 1e-9)
-        k = min(1.0 / max(np.dot(m, n1), 0.3), 3.0)
-        out.append(b + m * d * k)
-    return np.array(out)
-
-
-PATCH_CELL_M, PATCH_CELLS = 8.0, 32      # a heightmap in the patch: no finer than this, and at most this many cells a side
-
-
-def _crosses_itself(q):
-    n = len(q); e = [(q[i], q[(i + 1) % n]) for i in range(n)]
-    side = lambda a, b, c: (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-    return any(side(*e[i], e[j][0]) * side(*e[i], e[j][1]) < 0 and side(*e[j], e[i][0]) * side(*e[j], e[i][1]) < 0
-               for i in range(n) for j in range(i + 2, n) if (i, j) != (0, n - 1))
-
-
-def _hull(q):
-    """the convex hull of points (x, y), as a ring"""
-    pts = sorted({(float(x), float(y)) for x, y in q}); out = []
-    for seq in (pts, pts[::-1]):
-        part = []
-        for p in seq:
-            while len(part) > 1 and (part[-1][0] - part[-2][0]) * (p[1] - part[-2][1]) <= (part[-1][1] - part[-2][1]) * (p[0] - part[-2][0]):
-                part.pop()
-            part.append(p)
-        out += part[:-1]
-    return out
-
-
-def features_to_rings(feats, N=None, core_at=None):
-    """[(ring [(lat, lon, alt_abs or None)], tags)] in layer order: falloff rings carry None (the DEM), or the height of the
-    plate or ramp they run into (core_at, AuthoredGround's). Heightmaps are left out while the geoid is unknown."""
-    if N is None: N = geoid_undulation(feats)
-    def outer(inv, ring):
-        if _crosses_itself(ring): ring = _hull(ring)      # Ortho4XP drops a ring that does
-        pts = [inv(*q) for q in ring]
-        hit = [core_at(*q) if core_at else None for q in pts]
-        return [(*q, h[2] if h else None) for q, h in zip(pts, hit)]
-    rings = []
-    order = sorted(range(len(feats)), key=lambda i: (feats[i]['props'].get('Layer', 0) if isinstance(feats[i]['props'].get('Layer', 0), (int, float)) else 0, i))
-    for i in order:
-        f = feats[i]; c = classify(f); p = f['props']
-        if c not in ('flatten', 'terraform_line'): continue
-        pts = f['points']; lat0, lon0 = pts[0]; fwd, inv = _enu(lat0, lon0)
-        fall = float(p.get('FlattenFalloff', 0) or 0)
-        tags = {'role': f'msfs_{c}', 'msfs_layer': str(p.get('Layer', 0)), 'msfs_falloff': f'{fall:g}'}
-        if c == 'flatten':
-            xy = np.array([fwd(a, o) for a, o in pts])
-            if np.allclose(xy[0], xy[-1]): xy = xy[:-1]
-            if len(xy) < 3: continue
-            h = f['heights'][0]
-            rings.append(([(*inv(*q), h) for q in xy], dict(tags, cst_alt_abs=f'{h:.2f}')))
-            if fall > 0.5:
-                rings.append((outer(inv, _offset_ring(xy, fall)), dict(tags, role='msfs_falloff')))
-            continue
-        # terraform line: a ribbon of the line's width; heights from the heightmap, the profile or the points
-        xy = np.array([fwd(a, o) for a, o in pts]); W = float(p.get('LineWidth', 10) or 10)
-        seg = np.linalg.norm(np.diff(xy, axis=0), axis=1); s = np.concatenate([[0], np.cumsum(seg)]); Ltot = s[-1]
-        if Ltot < 0.5: continue
-        hm = p.get('Heightmap'); prof = _profile(p.get('LineProfile'))
-        nsamp = max(2, min(200, int(Ltot / 4) + 2))
-        ss_ = np.linspace(0, Ltot, nsamp)
-        C = np.column_stack([np.interp(ss_, s, xy[:, 0]), np.interp(ss_, s, xy[:, 1])])
-        T = np.gradient(C, axis=0); T /= np.maximum(np.linalg.norm(T, axis=1, keepdims=True), 1e-9)
-        Nrm = np.column_stack([-T[:, 1], T[:, 0]])
-        if isinstance(hm, (bytes, bytearray)):
-            # footprint: a north-up square, side = LineWidth, centred on the line's midpoint; row 0 north, column 0 west
-            # (best correlation with SRTM at HECA, r 0.48; unconfirmed elsewhere)
-            if N is None: continue
-            Z = heightmap(hm) - N; nh, nw = Z.shape; cx, cy = xy.mean(axis=0)
-            X = lambda j: cx + W * (j / (nw - 1) - 0.5); Y = lambda i: cy + W * (0.5 - i / (nh - 1))
-            cells = min(PATCH_CELLS, max(2, int(W / PATCH_CELL_M)))
-            at = lambda n: sorted({int(round(k)) for k in np.linspace(0, n - 1, min(cells, n - 1) + 1)})    # edge to edge
-            cols, rows = at(nw), at(nh)
-            for j, j2 in zip(cols, cols[1:]):
-                ring = [(*inv(X(j), Y(i)), float(Z[i, j])) for i in rows] + \
-                       [(*inv(X(j2), Y(i)), float(Z[i, j2])) for i in reversed(rows)]
-                rings.append((ring, dict(tags, role='msfs_heightmap')))
-            outline = [np.array([X(0), Y(0)]), np.array([X(nw - 1), Y(0)]), np.array([X(nw - 1), Y(nh - 1)]), np.array([X(0), Y(nh - 1)])]
-        else:
-            if prof:
-                tt = [t for t, _ in prof]; hh = [h for _, h in prof]
-                Hs = np.interp(ss_ / Ltot, tt, hh)
-            else:
-                Hs = np.interp(ss_, s, f['heights'])
-            left = [C[k] + Nrm[k] * W / 2 for k in range(nsamp)]; right = [C[k] - Nrm[k] * W / 2 for k in range(nsamp)]
-            ring = [(*inv(*q), float(Hs[k])) for k, q in enumerate(left)] + \
-                   [(*inv(*q), float(Hs[k])) for k, q in reversed(list(enumerate(right)))]
-            rings.append((ring, tags))
-            outline = left + right[::-1]
-        if fall > 0.5:
-            rings.append((outer(inv, _offset_ring(np.array(outline), fall)), dict(tags, role='msfs_falloff')))
-    return rings
-
-
-def write_patch_osm(rings, path, icao=''):
-    lines = ["<?xml version='1.0' encoding='UTF-8'?>",
-             f"<osm version='0.6' upload='false' generator='msfs2xp msfs_terraform' o4_icao='{icao}'>"]
-    ways = []; nid = -1
-    for ring, tags in rings:
-        ids = []
-        for la, lo, h in ring:
-            # a tag on a line of its own: Ortho4XP reads the file line by line
-            node = f"  <node id='{nid}' visible='true' lat='{la:.9f}' lon='{lo:.9f}'"
-            lines += [node + " />"] if h is None else [node + ">", f"    <tag k='alt_abs' v='{h:.2f}' />", "  </node>"]
-            ids.append(nid); nid -= 1
-        ways.append((ids + [ids[0]], {k: v for k, v in tags.items() if k != 'cst_alt_abs'}))
-    wid = -1_000_000
-    for ids, tags in ways:
-        lines.append(f"  <way id='{wid}' visible='true'>")
-        lines += [f"    <nd ref='{i}' />" for i in ids]
-        if tags.get('role') == 'msfs_falloff': tags = dict(tags, var_alt_rel='0')
-        lines += [f"    <tag k='{k}' v='{v}' />" for k, v in tags.items()]
-        lines.append("  </way>"); wid -= 1
-    lines.append("</osm>")
-    Path(path).write_text('\n'.join(lines))
-
-
-def write_geojson(feats, path, N=None):
-    fs = []
-    for f in feats:
-        c = classify(f); pts = [[lo, la] for la, lo in f['points']]
-        geom = {'type': 'LineString', 'coordinates': pts} if f['kind'] == 'line' else \
-               {'type': 'Polygon', 'coordinates': [pts if pts[0] == pts[-1] else pts + [pts[0]]]}
-        props = {k: (v if not isinstance(v, (bytes, bytearray)) else f'<{len(v)} bytes>') for k, v in f['props'].items()}
-        fs.append({'type': 'Feature', 'geometry': geom,
-                   'properties': dict(props, msfs_class=c, heights_msl=[round(h, 3) for h in f['heights']])})
-    Path(path).write_text(json.dumps({'type': 'FeatureCollection', 'geoid_undulation_m': N, 'features': fs}))
-
-
-if __name__ == '__main__':
-    import argparse
-    from collections import Counter
-    a = argparse.ArgumentParser(description='MSFS terraforming -> GeoJSON and XPTerrainBuilder patch')
-    a.add_argument('package'); a.add_argument('out_dir'); a.add_argument('--icao', default='')
-    x = a.parse_args()
-    feats = decode_package(x.package); N = geoid_undulation(feats)
-    print(len(feats), 'features', Counter(classify(f) for f in feats), 'geoid undulation', N)
-    out = Path(x.out_dir); out.mkdir(parents=True, exist_ok=True)
-    write_geojson(feats, out / f'{x.icao or "airport"}_msfs_terrain.geojson', N)
-    rings = features_to_rings(feats, N)
-    write_patch_osm(rings, out / f'{x.icao or "airport"}_msfs.patch.osm', x.icao)
-    print(len(rings), 'patch rings written to', out)
 
 
 # ------------------------------------------------------------------ XPTerrainBuilder authored ground
@@ -366,14 +224,18 @@ def authored_ground(feats, icao='', N=None, need=None):
             out.append({'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [ring]}, 'properties': props})
         elif c == 'terraform_line' and isinstance(p.get('Heightmap'), (bytes, bytearray)):
             if N is None: continue
+            # the grid lies along its line: rows from the first point to the last, columns from left to right over the width
+            # (81 of 82 grids at LPPT have the line's proportions; neighbours agree within 0.05 m there, 0.01 m at LIRF)
             Z = heightmap(p['Heightmap']) - N; nh, nw = Z.shape; W = float(p.get('LineWidth') or 0)
-            (la, lo) = np.mean(f['points'], axis=0); fwd, inv = _enu(la, lo)
-            corners = [inv(-W / 2, W / 2), inv(W / 2, W / 2), inv(W / 2, -W / 2), inv(-W / 2, -W / 2)]
-            ring = [[round(b, 9), round(a, 9)] for a, b in corners]; ring.append(ring[0])
+            fwd, inv = _enu(*f['points'][0]); a, b = np.zeros(2), np.array(fwd(*f['points'][-1])); d = b - a
+            if np.hypot(*d) < 1.0 or W < 1.0: continue
+            r = np.array([d[1], -d[0]]) / np.hypot(*d) * W / 2
+            corners = [inv(*q) for q in (a - r, a + r, b + r, b - r)]
+            ring = [[round(o, 9), round(q, 9)] for q, o in corners]; ring.append(ring[0])
             out.append({'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [ring]},
-                        'properties': {'kind': 'heightmap', 'rows': nh, 'cols': nw, 'row0': 'north', 'col0': 'west',
+                        'properties': {'kind': 'heightmap', 'rows': nh, 'cols': nw, 'row0': 'line start', 'col0': 'left of the line',
                                        'z_m': np.round(Z, 3).ravel().tolist(), 'falloff_m': fall,
-                                       'footprint_confirmed': False, 'layer': p.get('Layer', 0), 'msfs': raw,
+                                       'footprint_confirmed': True, 'layer': p.get('Layer', 0), 'msfs': raw,
                                        # the terraform line the heightmap belongs to: [lon, lat] from its first point
                                        'line': [[round(b, 9), round(a, 9)] for a, b in f['points']],
                                        'line_width_m': W, 'line_profile': _profile(p.get('LineProfile'))}})
@@ -395,8 +257,11 @@ def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None):
     if not fc['features']:
         return None
     Path(out_path).write_text(json.dumps(fc))
-    write_patch_osm(features_to_rings(feats, fc['geoid_undulation_m'], AuthoredGround(fc).core_at),
-                    Path(out_path).with_name(f"{icao or 'airport'}_msfs.patch.osm"), icao)
+    try:
+        import msfs_patch
+        msfs_patch.write(fc, Path(out_path).with_name(f"{icao or 'airport'}_msfs.patch.osm"), icao)
+    except Exception as e:
+        log(f"(couldn't write the Ortho4XP patch: {e})")
     from collections import Counter
     log(f"MSFS terrain: {dict(Counter(f['properties']['kind'] for f in fc['features']))}, geoid {fc['geoid_undulation_m']} m "
         f"-> {Path(out_path).name}")
@@ -422,9 +287,12 @@ class AuthoredGround:
 
     @classmethod
     def from_package(cls, pkg_dirs):
+        """For the objects' heights. Read at 1/2^23 for every package: where the records count in 1/2^15 (LSGG, LPPT, KPDX, LIRF)
+        no object lies on a core then, and it keeps its height over the ground, which is right with and without the author's
+        ground in the terrain. MSL heights there would be up to 4 m under X-Plane's own ground (LSGG, 578 places)."""
         feats = []
         for d in pkg_dirs:
-            feats += decode_package(d)
+            feats += decode_package(d, 23)
         return cls(authored_ground(feats))
 
     def __bool__(self):
