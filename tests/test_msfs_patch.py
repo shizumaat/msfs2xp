@@ -107,6 +107,20 @@ class TestPatch(unittest.TestCase):
         far = np.hypot((lonlat[:, 0] - 20.0015) * 109000, (lonlat[:, 1] - 10.0015) * 111000)
         self.assertLess(far.max(), 42.0)
 
+    def test_a_road_under_a_deck_is_opened(self):
+        """a plate the taxiway's ground covers goes on top where a road lies on it under a deck, and stays below without the road"""
+        import msfs_patch as P
+        def slab(z, half):
+            v = np.array([(x, 0.0, y) for x, y in ((-half, -20.0), (half, -20.0), (half, 20.0), (-half, 20.0))])
+            return (10.0005, 20.0005, 0.0, z, 0.0, v, np.array([[0, 1, 2], [0, 2, 3]]))
+        feats = [_plate(10.0, 20.0, 0.001, 100.0, 8), _plate(9.999, 19.999, 0.003, 108.0, 10)]
+        for models, want in (([slab(108.0, 30.0), slab(101.0, 30.0)], [0]), ([slab(108.0, 30.0)], []), ([slab(101.0, 30.0)], [])):
+            fc = M.authored_ground(feats, 'TEST'); self.assertEqual(P.open_cuts(fc, models), want)
+            kept, _ = P.object_ground(fc, models); stack, _ = P.shapes(fc)
+            self.assertEqual(stack[0].feature, 0 if want else 1)
+            if want:
+                self.assertTrue(kept.buffer(0.1).contains(stack[0].area))
+
     def test_the_road_under_a_bridge_keeps_its_slopes(self):
         """A road cut 6 m into a plate under a bridge is kept whole, with banks as wide as its falloff where the ground is kept beside it"""
         import msfs_patch

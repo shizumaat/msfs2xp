@@ -46,7 +46,8 @@ def _thin(t, v, tol):
 class _Shape:
     """area: what it covers; pieces: the polygons to draw it with; z(points) -> heights"""
 
-    def __init__(self, kind, layer, pieces, z, area=None, bank=BANK_M[0]):
+    def __init__(self, kind, layer, pieces, z, area=None, bank=BANK_M[0], feature=None, cut=False):
+        self.feature, self.cut = feature, cut      # its number in the file; a cutting (open_cuts)
         self.kind, self.layer, self.pieces, self.z, self.bank = kind, layer, pieces, z, bank
         self.area = area if area is not None else shapely.union_all(pieces)
 
@@ -101,7 +102,7 @@ def shapes(fc):
     first = np.array(feats[0]['geometry']['coordinates'][0] if feats[0]['geometry']['type'] == 'Polygon'
                      else feats[0]['geometry']['coordinates'], float)[0]
     origin = (float(first[1]), float(first[0])); fwd, _ = metres(origin); out = []
-    for f in feats:
+    for number, f in enumerate(feats):
         p, c = f['properties'], f['geometry']['coordinates']; made = None
         if p['kind'] == 'flatten':
             made = _plate(fwd(np.array(c[0], float)[:, :2]), p['z_m'])
@@ -111,7 +112,7 @@ def shapes(fc):
             made = _grid(fwd(np.array(c[0], float)[:4, :2]), np.array(p['z_m'], float).reshape(p['rows'], p['cols']))
         if made and made[2].area > LEAST_M2:
             layer = p.get('layer'); out.append(_Shape(p['kind'], layer if isinstance(layer, (int, float)) else 0, *made,
-                              min(max(p.get('falloff_m') or 0.0, BANK_M[0]), BANK_M[1])))
+                              min(max(p.get('falloff_m') or 0.0, BANK_M[0]), BANK_M[1]), number, bool(p.get('cut'))))
     return sorted(out, key=lambda s: -s.layer), origin
 
 
@@ -202,6 +203,8 @@ def ground(stack, origin, models, gates=()):
     over = shapely.STRtree(shapely.points((np.array(sorted(spanned)) + 0.5) * CELL_M)) if spanned else None
     for s in stack:
         seen = s.area.difference(done); done = shapely.union_all([done, s.area])
+        if s.cut:
+            out.append(seen); continue                           # whole: what is left out stands as a wall across the road
         if s.kind == 'ribbon' and over is not None and len(over.query(seen, predicate='contains')) * CELL_M ** 2 >= LEAST_PAD_M2:
             out.append(seen); continue
         p = touched.intersection(seen)
@@ -280,6 +283,56 @@ class Seats:
             y = np.round(c[at, 2]); deck = max(set(y.tolist()), key=lambda v: a[at][y == v].sum())
             out.append(z - np.average(c[at, 2][y == deck], weights=a[at][y == deck]))
         return out
+
+
+CUT_M, ROOM_M, FLOOR_M, CUT_SHARE, CUT_M2 = 2.5, 3.5, 2.5, 0.25, 200.0
+
+
+def open_cuts(fc, models):
+    """The package's layers fill some of its own cuttings: at KDFW (32.88505, -97.04126) the raised ground of two taxiways (layer 10)
+    lies over the plate of the road under their bridge (layer 8). The models tell: where one has a floor on the lower shape (a road,
+    within FLOOR_M over it) and one a deck with ROOM_M of air over that shape, on CUT_SHARE of the deck, the lower shape goes on top.
+    Changes the layers in fc. models: see ground(). Returns the features raised."""
+    stack, origin = shapes(fc); fwd, _ = metres(origin); pairs = []
+    for i, up in enumerate(stack):
+        for low in stack[i + 1:]:
+            g = up.area.intersection(low.area)
+            if g.area < CUT_M2:
+                continue
+            q = shapely.get_coordinates(shapely.segmentize(g, 10.0))
+            if np.median(up.z(q) - low.z(q)) > CUT_M:
+                pairs.append((up, low, g, set(), set()))
+    if not pairs:
+        return []
+    boxes = shapely.STRtree([p[2] for p in pairs])
+    for lat, lon, hdg, msl, above, v, tri in models:
+        if msl is None or len(tri) == 0 or max(np.ptp(v[:, 0]), np.ptp(v[:, 2])) < BIG_M:
+            continue
+        w = _world(lat, lon, hdg, v, fwd) + [0, 0, msl]
+        hit = boxes.query(shapely.box(*w[:, :2].min(0), *w[:, :2].max(0)), predicate='intersects')
+        if not len(hit):
+            continue
+        t = w[tri]; n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]); size = np.linalg.norm(n, axis=1)
+        t = t[(np.abs(n[:, 2]) > 0.95 * size) & (size > 1.0)]
+        if not len(t):
+            continue
+        flat = shapely.polygons(t[:, :, :2]); z = t[:, :, 2].mean(1); tree = shapely.STRtree(flat)
+        for k in hit:
+            up, low, g, floor, deck = pairs[k]; x0, y0, x1, y1 = g.bounds
+            c = np.stack(np.meshgrid(np.arange(x0, x1, CELL_M * 2), np.arange(y0, y1, CELL_M * 2)), -1).reshape(-1, 2)
+            c = c[shapely.contains_xy(g, c)]
+            if not len(c):
+                continue
+            a, b = tree.query(shapely.points(c), predicate='intersects'); over = z[b] - low.z(c[a]); top = up.z(c[a]) - z[b]
+            floor |= set(map(tuple, c[a[(np.abs(over - FLOOR_M / 2) < FLOOR_M / 2 + TOUCH_M) & (top > CUT_M / 2)]].round(2).tolist()))
+            deck |= set(map(tuple, c[a[(over > ROOM_M) & (top > -CUT_M)]].round(2).tolist()))
+    top = {}
+    for up, low, _, floor, deck in pairs:
+        if len(floor & deck) * (2 * CELL_M) ** 2 >= CUT_M2 and len(floor & deck) >= CUT_SHARE * len(deck):
+            top[low.feature] = max(top.get(low.feature, -math.inf), up.layer)
+    for rank, k in enumerate(sorted(top, key=lambda k: fc['features'][k]['properties']['layer']), 1):
+        fc['features'][k]['properties'].update(layer=top[k] + rank / 1000, cut=True)
+    return sorted(top)
 
 
 def object_ground(fc, models, gates=()):

@@ -265,7 +265,16 @@ def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None, obj
     fc = authored_ground(feats, icao, need=need)
     if not fc['features']:
         return None
-    Path(out_path).write_text(json.dumps(fc)); inside = None
+    inside = None
+    try:
+        import msfs_patch
+        if objects is not None:
+            cuts = msfs_patch.open_cuts(fc, objects[0])
+            if cuts:
+                log(f"MSFS terrain: {len(cuts)} cutting(s) under bridges that the package's own layers cover, opened")
+    except Exception as e:
+        log(f"(couldn't look for covered cuttings: {e})")
+    Path(out_path).write_text(json.dumps(fc))
     try:
         import msfs_patch
         kept = None
