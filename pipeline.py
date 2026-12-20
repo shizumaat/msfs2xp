@@ -1337,6 +1337,47 @@ def _worker_terrain_setup(flat_zones, area):
         terrain_dem.set_area(area)
 
 
+def _corridor_models(gates, placements, authored, stem_of, stems_map, offsets, obj_dir):
+    """The models that may end at a gate, for jetway_mounts.container_grounds: those on ground the package shapes (container
+    None) and those attached to a container where it shapes none. Nothing when no such container is there."""
+    def container_of(p):
+        if "ground_lat" not in p or authored.core_at(p["ground_lat"], p["ground_lon"]) is not None:
+            return None
+        # (containers of one airport stand on one point to within millimetres: KDFW's terminals A and D)
+        return (round(p["ground_lat"], 5), round(p["ground_lon"], 5)) if (p.get("height_offset") or 0.0) >= authored.RAISED_M else False
+    rows = [(container_of(p), p) for p in placements if not (p.get("is_agl") is False)]
+    if not any(c for c, _ in rows):
+        return []
+    extents, verts, out = {}, {}, []
+    for container, p in rows:
+        stem = stem_of(p)
+        if container is False or not stem or stem not in stems_map:
+            continue
+        stems = tuple(stems_map[stem])
+        if stems not in extents:
+            extents[stems] = terrain_fit.model_extent(obj_dir, stems)
+        e = extents[stems]
+        if e is None or e["rigid"] is None or max(e["x1"] - e["x0"], e["z1"] - e["z0"]) < 10.0:
+            continue
+        mx, my, mz = offsets.get(stem.lower(), (0.0, 0.0, 0.0))
+        lat, lon = geo_transform.local_offset_to_latlon(p["lat"], p["lon"], p["hdg"], mx, mz)
+        reach = math.hypot(max(-e["x0"], e["x1"]), max(-e["z0"], e["z1"])) + 5.0
+        m_lon = 111320.0 * math.cos(math.radians(lat))
+        if not any(math.hypot((g[0] - lat) * 111132.0, (g[1] - lon) * m_lon) < reach for g in gates):
+            continue
+        if stems not in verts:
+            verts[stems] = [ir.positions for ir in (terrain_fit._load_ir(Path(obj_dir), s) for s in stems)
+                            if ir is not None and len(ir.positions) and not ir.draped]
+        above = p.get("height_offset") or 0.0
+        if container is None:
+            base = authored.under(p, lat, lon, above)
+            if base is None:
+                continue
+            above += base[2]
+        out += [(container, lat, lon, p["hdg"], above + my, v) for v in verts[stems]]
+    return out
+
+
 def _model_extent_worker(obj_stems, obj_dir_str):
     """Process-pool worker: terrain_fit.model_extent of one model."""
     try:
@@ -2721,9 +2762,24 @@ def _run_pipeline(opts, hooks):
             hooks.log(f"(MSFS authored ground unavailable: {e})", "warning")
         _apt_alt = native_airport_layout.alt_m if native_airport_layout is not None else None
 
+        _container_ground = {}
+
         @functools.lru_cache(maxsize=None)
         def _drawn_ground(lat, lon):
-            return terrain_dem.installed_elevation(xplane_root, lat, lon)
+            z = _container_ground.get((round(lat, 5), round(lon, 5)))
+            return z if z is not None else terrain_dem.installed_elevation(xplane_root, lat, lon)
+        if _authored is not None and _authored.shaped:
+            try:
+                import jetway_mounts
+                _gates = [jetway_rig.placed(_jw, _la, _lo, _h)[:2] for _jw, _la, _lo, _h in jetway_instances + [
+                    (jetway_models[_s], _p["lat"], _p["lon"], _p["hdg"]) for _p in all_placements
+                    for _s in (_resolve_original_stem(_p),) if _s in jetway_models]]
+                _container_ground.update(jetway_mounts.container_grounds(
+                    _gates, _corridor_models(_gates, all_placements, _authored, _resolve_original_stem, converted_stems_map,
+                                             offsets, obj_dir), _authored,
+                    lambda _la, _lo: terrain_dem.installed_elevation(xplane_root, _la, _lo), hooks.log))
+            except Exception as e:
+                hooks.log(f"Container ground from the jetways skipped ({e}).", "warning")
         # MSFS MSL off every core: kept MSL (XPTerrainBuilder's v11 check: putting near-ground ones on the ground
         # landed them +1.8 m off and split structures between MSL and ground parts). Negative = off.
         _OFFCORE_GROUND_M = -1.0

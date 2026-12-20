@@ -44,6 +44,24 @@ class TestHeights(unittest.TestCase):
         self.assertEqual([msfs_terraform._layer({"Layer": v}) for v in (4294967295, 3, 0)], [-1, 3, 0])
 
 
+class TestContainerGround(unittest.TestCase):
+    def test_the_gates_tell_the_containers_ground(self):
+        """Corridors end 3.3 m over the ground at the gates on known ground, so also where only the container's is unknown"""
+        import numpy as np
+        import jetway_mounts
+        ground = msfs_terraform.AuthoredGround({"features": [_plate(176.0, 0, -97.00, -96.98)]})
+        m_lon = 111320 * math.cos(math.radians(32.005))
+        gates = [(32.005, lon + k * 30 / m_lon) for lon in (-96.999, -96.990) for k in range(6)]
+        # a terminal whose six corridor ends lie 3.3-6.6 m over its gates' ground, with a roof at 12 m
+        verts = np.array([(k * 30.0, y, 0.0) for k in range(6) for y in (3.3, 6.6, 12.0)])
+        hung = (32.005, -96.97)
+        models = [(None, 32.005, -96.999, 0.0, 176.0, verts), (hung, 32.005, -96.990, 0.0, 3.0, verts)]
+        for first in (171.3, 172.6, 176.8):
+            got = jetway_mounts.container_grounds(gates, models, ground, lambda la, lo: first)
+            self.assertAlmostEqual(got[hung], 173.0, places=2)
+        self.assertEqual(jetway_mounts.container_grounds(gates[6:], models[1:], ground, lambda la, lo: 172.6), {})
+
+
 class TestRotundas(unittest.TestCase):
     def test_the_rotunda_faces_its_corridor(self):
         jw = NS(rotunda_xz=(0.0, 0.0), tunnel_bearing=0.0, size=1, parked_length=16.0, style=0, column=False)
