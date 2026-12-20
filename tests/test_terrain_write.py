@@ -89,6 +89,7 @@ class TestWrite(unittest.TestCase):
         self.assertEqual(run((0, 0, 80, 12, 5, 7), (0, 70, 80, 82, 5, 7)), 2)                # too far apart
 
     def test_parts_of_one_model(self):
+        W.ONE_UNIT = False; self.addCleanup(setattr, W, 'ONE_UNIT', True)
         fc, objects, apt = airport(); objects = objects + [('msl', 10, 20, 0, 102.0, *box(600, -300, 630, -270, 0, 5))]
         for parts in (None, {('a.dsf', 1): 'm', ('a.dsf', 6): 'm'}):                             # the other part stands far from the first
             doc, _, _, _ = W.build(fc, 'TEST', {'a.dsf': objects}, apt, log=lambda m: None, terrain=lambda la, lo: 99.0, parts_of=parts)

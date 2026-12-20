@@ -20,6 +20,7 @@ JOIN_M, NEAR_M, STRIP_M = 0.1, 2.0, 0.75     # pieces closer than this are one g
 SPAN_SHARE, ROOM_M, HIGH_M = 0.15, 3.5, 14.0    # a model over two structures ties them; a deck's height over its road
 DECK_M2, LAYER_SHARE, DECK_T_M, BODY_M2 = 400.0, 0.25, 1.2, 60.0
 COMPLEX_M = 150.0
+ONE_UNIT = True            # Noah 2026-12-20: first the author's airport exactly as designed, one shift for all of it
 REACH_M = 90.0             # pavement further from every taxi route, stand and runway is a road or a car park, though it joins the apron
 SAME_DECK_M, CLIMB_M = 0.12, 4.0      # faces of one surface; how far off the ground before it a bridge's deck may lie
 KERB_M, CUT_M, BESIDE_M, UPPER_M = 1.0, 2.5, 3.0, 6.0
@@ -552,6 +553,8 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
     joined = _neighbours({model: np.concatenate([fixed[k] for k in keys]) for model, keys in whole.items()},
                          {model: [(fixed[k], models[k][6]) for k in keys] for model, keys in whole.items()},
                          {model: next((stands[k] for k in keys if k in stands), None) for model, keys in whole.items()}, group, log)
+    if ONE_UNIT:                     # the author's airport as designed: all its ground at a level, and the decks, move as one
+        group.join([i for i, (_, sh, _) in enumerate(pieces) if not np.isnan(sh.z(np.zeros((1, 2)))[0])] + list(range(len(pieces), len(pieces) + len(decks))))
     # every object with a fixed height: the ground most of it stands over, else the nearest, else what it stands beside
     owner, loose = {}, []
     large = [k for k in foot if max(np.ptp(fixed[k][:, 0]), np.ptp(fixed[k][:, 1])) >= P.BIG_M]; rest = []
