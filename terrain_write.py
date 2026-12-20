@@ -307,7 +307,9 @@ def _walls(a, za, b, zb):
     """[(line, tops, feet, low side)] where two pieces that touch differ in height"""
     out = []
     for line in _chains(a.boundary.intersection(b.buffer(2 * P.SNAP_M))):
-        q = shapely.get_coordinates(shapely.segmentize(line, 25.0)); d = za(q) - zb(q); run = []
+        q = shapely.get_coordinates(shapely.segmentize(line, 25.0)); d = za(q) - zb(q); over = np.nonzero(d[:-1] * d[1:] < 0)[0]; run = []
+        if len(over):                                                        # the pieces cross: each side of that is a wall of its own
+            q = np.insert(q, over + 1, q[over] + (q[over + 1] - q[over]) * (d[over] / (d[over] - d[over + 1]))[:, None], axis=0); d = za(q) - zb(q)
         sign = [0 if not max(abs(x), abs(y)) > C.STEP_M else (1 if x + y > 0 else -1) for x, y in zip(d, d[1:])]
         for k in range(len(sign) + 1):
             if k < len(sign) and sign[k] and (not run or sign[k] == sign[run[-1]]):
@@ -560,7 +562,9 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         i = len(pieces) + k; q = np.array(g.exterior.coords); hs = top(q); ground = z_at(q)
         hs = np.where(np.abs(ground - hs) < P.TOUCH_M, ground, hs)           # where the slab lies on the ground, pavement meets that
         add('deck', group(i), q, hs, under=[round(float(x), 3) for x in np.minimum(bottom(q), hs - 0.1)])
-        for line in _chains(g.boundary.intersection(air.buffer(-0.5))):
+        for line in _chains(g.boundary.intersection(air.buffer(-0.5)).intersection(off.buffer(0.3))):      # not where a road runs beside it, below
+            if line.length < 1.0:
+                continue
             r = shapely.get_coordinates(line); edges[group(i)].append(_edge(line, r, C._along(q, hs, r), g, z_at, 'deck'))
         for j in tree.query(g, predicate='intersects'):
             if pieces[j][2] != 'floor':

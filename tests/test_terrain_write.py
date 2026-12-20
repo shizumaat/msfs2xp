@@ -77,6 +77,17 @@ class TestWrite(unittest.TestCase):
 
 
 class TestSide(unittest.TestCase):
+    def test_pieces_that_cross(self):
+        """KDFW: two ramps side by side, one higher at one end and lower at the other: two walls, each with its own low side"""
+        import shapely
+        flat = lambda q: np.full(len(q), 1.0); ramp = lambda q: np.asarray(q)[:, 0] * 0.2
+        walls = W._walls(shapely.box(0, 0, 10, 5), flat, shapely.box(0, -5, 10, 0), ramp)
+        self.assertEqual(len(walls), 2)
+        for r, top, low, side in walls:
+            east = np.mean(r, axis=0)[0] > 5; up = r[-1][0] > r[0][0]                # the ramp, south, is the low one in the west
+            self.assertEqual(side, 'left' if east == up else 'right')
+            self.assertTrue((np.asarray(top) >= np.asarray(low)).all())
+
     def test_over_the_whole_line(self):
         """KPHX: a hooked first piece put the low side of a 53 m wall on its high side; KDFW: a ring round a building"""
         import shapely
