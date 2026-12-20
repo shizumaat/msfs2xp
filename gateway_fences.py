@@ -172,9 +172,10 @@ def fit(points, gate_wall, signs_xy, feet_xy, step=0.5):
 
 
 def dsftool():
-    """Laminar's DSFTool: $DSFTOOL, then XPTerrainBuilder's copy, then PATH. None if missing."""
+    """Laminar's DSFTool: $DSFTOOL, the copy inside the packaged app, XPTerrainBuilder's, then PATH. None if missing."""
     sub, exe = {"darwin": ("mac", "DSFTool"), "win32": ("win", "DSFTool.exe")}.get(sys.platform, ("lin", "DSFTool"))
     for p in (os.environ.get("DSFTOOL"),
+              getattr(sys, "_MEIPASS", None) and os.path.join(sys._MEIPASS, "tools", sub, exe),
               os.path.join(os.environ.get("XPTB_ROOT") or os.path.expanduser("~/XPTerrainBuilder"), "Ortho4XP", "Utils", sub, exe),
               shutil.which(exe)):
         if p and os.path.isfile(p):

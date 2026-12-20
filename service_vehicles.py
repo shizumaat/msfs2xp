@@ -40,6 +40,17 @@ def read_apt(lines):
     return nodes, road, taxi, stands, trucks
 
 
+def under_aircraft(lines):
+    """points along each stand's aircraft: the startup location is at its nose"""
+    out = []
+    for l in lines:
+        w = l.split()
+        if w[:1] == ['1300'] and len(w) > 3:
+            lat, lon, a = float(w[1]), float(w[2]), math.radians(float(w[3])); ky, kx = geo_transform.metres_per_degree(lat)
+            out += [(lat - d * math.cos(a) / ky, lon - d * math.sin(a) / kx) for d in (0, 9, 18)]
+    return out
+
+
 def main_road(road):
     """the edges of the largest connected piece of the service roads"""
     parent = {}
@@ -123,7 +134,7 @@ def spots(lines, placed, ground, stock=()):
     if not road or have:
         return []
     seg = lambda E: tuple(np.array([ground.xy(*nodes[e[k]]) for e in E if e[0] in nodes and e[1] in nodes]).reshape(-1, 2) for k in (0, 1))
-    R, T = seg(road), seg(taxi); S = np.array([ground.xy(*s) for s in stands]).reshape(-1, 2)
+    R, T = seg(road), seg(taxi); S = np.array([ground.xy(*s) for s in under_aircraft(lines)]).reshape(-1, 2)
     taken, out = [], []
 
     def take(at, hdg, kind, cars):

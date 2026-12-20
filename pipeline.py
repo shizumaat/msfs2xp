@@ -4222,6 +4222,13 @@ def _run_pipeline(opts, hooks):
                 hooks.log(f"XP rules pass failed ({e}; {_at.name}, line {_at.lineno}): the lights and glass of this pack are "
                           f"not finished.", "error")
 
+        if native_airport_layout is not None:      # after xp_rules: it aims the apron floods at the package's own points
+            try:
+                import stand_points
+                stand_points.apply(out, native_airport_layout.parkings, log=hooks.log)
+            except Exception as e:
+                hooks.log(f"Startup locations not moved to X-Plane's point ({e}).", "warning")
+
         if opts.service_vehicles:
             try:
                 import service_vehicles
