@@ -82,5 +82,15 @@ class OverPavementTest(unittest.TestCase):
         self.assertEqual((g(0.0), g(0.9)), ("runways", "taxiways"))
 
 
+
+class TestTextureHeading(unittest.TestCase):
+    def test_msfs_turns_the_other_way(self):
+        import math
+        sq = ring([(0, 0), (100, 0), (100, 100), (0, 100)])
+        for deg, want in ((61, '299.00'), (0, '0.00'), (360, '0.00'), (-30, '30.00')):
+            rows = A._pavement_rows(SimpleNamespace(aprons=[SimpleNamespace(vertices=sq, rotation=math.radians(deg))]), {}, lambda p: 2)
+            self.assertEqual(rows[0].split()[:4], ['110', '2', '0.25', want])
+
+
 if __name__ == "__main__":
     unittest.main()

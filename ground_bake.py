@@ -394,6 +394,43 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
     return out
 
 
+ANGLE_NEAR, ANGLE_OWN_M2 = 4, 5000.0      # degrees that count as one direction; concrete in a second direction this large gets its own piece
+
+
+def _tri_angles(E, N, UV, T):
+    """whole degrees clockwise from north, 0-89, of the texture's axes on each triangle (255: no texture direction)"""
+    X, U = np.stack([E, N], 1)[T], UV[T]
+    d1, d2, e1, e2 = X[:, 1] - X[:, 0], X[:, 2] - X[:, 0], U[:, 1] - U[:, 0], U[:, 2] - U[:, 0]
+    det = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]; ok = np.abs(det) > 1e-3; q = np.where(ok, det, 1)
+    ge, gn = (e1[:, 0] * d2[:, 1] - e2[:, 0] * d1[:, 1]) / q, (e2[:, 0] * d1[:, 0] - e1[:, 0] * d2[:, 0]) / q
+    ok &= np.hypot(ge, gn) > 1e-6
+    return np.where(ok, np.round(np.degrees(np.arctan2(ge, gn))) % 90, 255).astype(np.uint8)
+
+
+def _fill_angles(ang, X, Y, T, A):
+    """the triangles' angles into ang (H, W), pixel coords X right, Y down"""
+    H, W = ang.shape
+    for (a, b, c), v in zip(T, A):
+        xs, ys = X[[a, b, c]], Y[[a, b, c]]
+        x0, x1 = max(int(xs.min()), 0), min(int(math.ceil(xs.max())), W - 1); y0, y1 = max(int(ys.min()), 0), min(int(math.ceil(ys.max())), H - 1)
+        d = (ys[1] - ys[2]) * (xs[0] - xs[2]) + (xs[2] - xs[1]) * (ys[0] - ys[2])
+        if x0 > x1 or y0 > y1 or abs(d) < 1e-9: continue
+        gx, gy = np.arange(x0, x1 + 1) + .5, (np.arange(y0, y1 + 1) + .5)[:, None]
+        l0 = ((ys[1] - ys[2]) * (gx - xs[2]) + (xs[2] - xs[1]) * (gy - ys[2])) / d
+        l1 = ((ys[2] - ys[0]) * (gx - xs[2]) + (xs[0] - xs[2]) * (gy - ys[2])) / d
+        ang[y0:y1 + 1, x0:x1 + 1][(l0 >= -1e-6) & (l1 >= -1e-6) & (l0 + l1 <= 1 + 1e-6)] = v
+
+
+def _directions(values, least):
+    """the directions (whole degrees, 0-89) the angles gather at, most first, each with at least this many values"""
+    h = np.bincount(values[values < 90], minlength=90).astype(float); out = []
+    while True:
+        near = sum(np.roll(h, k) for k in range(-ANGLE_NEAR, ANGLE_NEAR + 1)); k = int(near.argmax())
+        if near[k] < max(least, 1): return out
+        i = np.arange(k - ANGLE_NEAR, k + ANGLE_NEAR + 1); w = h[i % 90]; best = int(round(float((i * w).sum() / w.sum()))) % 90
+        out.append(best); h[i % 90] = 0
+
+
 def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=print):
     """A coarse top-down render of the ground's BASE materials; returns f(vertices [(lat, lon)]) -> X-Plane surface code
     (2 concrete, 1 asphalt) for the pavement those vertices enclose, or None where the package draws no pavement."""
@@ -412,6 +449,7 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
     cls = np.zeros((H, W), np.uint8)
     segs = []                                              # the pavement mesh's own outline edges, for snapping traces
     sheet = np.zeros((H, W), bool)                         # pavement sheets (pavement_sheets)
+    ang = np.full((H, W), 255, np.uint8)                   # which way the concrete's texture runs
     for (E, N), mi, UV, C, T in placed:
         if mi.get('sheet') or material_class(mi) in ('asphalt', 'concrete'):
             import pave_trace
@@ -423,6 +461,7 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
                 _raster(one, (E - e0) / res, (n1 - N) / res, mi, texs.get(mi['albedo']), UV, C, T[mi['light'] == light])
                 k = (one[..., 3] > .5) & (one[..., :3].max(-1) > SHEET_BLACK)
                 sheet |= k; cls[k] = 2 if light else 1; del one
+                if light: _fill_angles(ang, (E - e0) / res, (n1 - N) / res, T[mi['light']], _tri_angles(E, N, UV, T[mi['light']]))
             continue
         one = np.zeros((H, W, 4), np.float32)
         _raster(one, (E - e0) / res, (n1 - N) / res, mi, texs.get(mi['albedo']), UV, C, T)
@@ -431,6 +470,7 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         th = .05 if is_base_layer(mi) else .75 if material_class(mi) == 'asphalt' else .5
         cls[one[..., 3] > th] = {'asphalt': 1, 'concrete': 2}.get(material_class(mi), 3)
         del one
+        if material_class(mi) == 'concrete': _fill_angles(ang, (E - e0) / res, (n1 - N) / res, T, _tri_angles(E, N, UV, T))
     log(f'Ground bake: pavement type read from the package ground ({W} x {H} px at {res:g} m).', 'info')
 
     def classify(verts):
@@ -449,7 +489,8 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         return TRANSPARENT_SURFACE      # under the package's mesh ground: its traced pavement (pavement()) stands for it
 
     def pavement(exclude=()):
-        """The package's own pavement mesh outline as X-Plane pavement: [(surface, outer ring, [holes])] in (lat, lon),
+        """The package's own pavement mesh outline as X-Plane pavement: [(surface, outer ring, [holes], texture heading)] in (lat, lon),
+        the concrete's joints as the package's texture runs (a second direction gets its own piece, first in the list: drawn on top),
         concrete where the base material is light, asphalt where dark; exclude: [(lat, lon) rings] cut out (runways)."""
         import pave_trace
         base = (cls == 1) | (cls == 2)
@@ -460,10 +501,21 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         out = []
         for surface, m in ((1, base & ~conc), (2, base & conc)):
             m = pave_trace.clean(m, r=2, min_px=int(150 / res ** 2))
-            traced = (pave_trace.polygons_snapped(m, index, tol=0.3 / res, max_d=1.6 / res, loose=1.25 / res) if index is not None
-                      else pave_trace.polygons(m, tol=0.6 / res))
-            for outer, holes in traced:
-                out.append((surface, [_ll(p) for p in outer], [[_ll(p) for p in h] for h in holes]))
+            trace = lambda m: (pave_trace.polygons_snapped(m, index, tol=0.3 / res, max_d=1.6 / res, loose=1.25 / res) if index is not None
+                               else pave_trace.polygons(m, tol=0.6 / res))
+            least = ANGLE_OWN_M2 / res ** 2; ways = _directions(ang[m], least) if surface == 2 else []; whole = []; laid = np.full((H, W), 255, np.uint8) if len(ways) > 1 else None
+            for outer, holes in trace(m):
+                ring = [_ll(p) for p in outer]; own = ways[:1]
+                if laid is not None:
+                    k = _ring_mask(ring) & m; own = _directions(ang[k], 1)[:1]; laid[k] = own[0] if own else 0
+                whole.append((surface, ring, [[_ll(p) for p in h] for h in holes], own[0] if own else 0))
+            for way in ways if len(ways) > 1 else ():
+                near = np.array([v < 90 and abs((v - way + 45) % 90 - 45) <= ANGLE_NEAR for v in range(256)])
+                part = m & near[ang] & ~near[laid]         # not where the piece under it is laid that way already
+                part = pave_trace.clean(part, r=2, min_px=int(least))
+                if part.any():
+                    out += [(surface, [_ll(p) for p in o], [[_ll(p) for p in h] for h in hs], way) for o, hs in trace(part)]
+            out += whole
         log(f'Ground bake: package pavement traced into {len(out)} X-Plane pavement polygon(s).', 'info')
         return out
 

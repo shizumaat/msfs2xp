@@ -690,11 +690,11 @@ def _runway_quad(rw):
 
 
 def _traced_rows(polys, report):
-    """apt.dat 110 rows for traced pavement: [(surface, outer, [holes])], rings as (lat, lon)."""
+    """apt.dat 110 rows for traced pavement: [(surface, outer, [holes], texture heading)], rings as (lat, lon)."""
     rows = []
-    for surface, outer, holes in polys:
+    for surface, outer, holes, *way in polys:
         outer = _counter_clockwise(outer)
-        rows.append(f"110 {surface} 0.25 0.00 Pavement")
+        rows.append(f"110 {surface} 0.25 {way[0] if way else 0:.2f} Pavement")
         for ring, ccw in [(outer, True)] + [(h, False) for h in holes]:
             r = _counter_clockwise(ring)
             if not ccw:
@@ -773,6 +773,14 @@ def _simple_rings(verts):
     return [(ll(q), [ll(h) for h in holes]) for q, holes in made]
 
 
+def _texture_heading(poly):
+    """X-Plane's pavement texture heading, so its concrete joints run the way the author laid the package's. MSFS turns the texture
+    counter-clockwise (radians), X-Plane clockwise from true north: the edges of KPDX's and KDFW's aprons follow the first 167 to 2,
+    those of 110 rows in X-Plane airports the second 35,173 to 847 (owner 2026-12-20)."""
+    r = getattr(poly, "rotation", 0.0)
+    return round(-math.degrees(r) % 360.0, 2) % 360.0 if math.isfinite(r) else 0.0
+
+
 def _pavement_rows(layout, report, apron_surface=None):
     rows = []
     # X-Plane draws the first 110 of the file on top (KPDX, owner screenshot 2026-12-19); MSFS the highest priority
@@ -786,7 +794,7 @@ def _pavement_rows(layout, report, apron_surface=None):
             report["apron polygons that crossed themselves, untangled"] = report.get(
                 "apron polygons that crossed themselves, untangled", 0) + 1
         for outer, holes in rings:
-            rows.append(f"110 {surface} 0.25 0.00 Apron")
+            rows.append(f"110 {surface} 0.25 {_texture_heading(poly):.2f} Apron")
             if surface != TRANSPARENT:
                 report["apron polygons, X-Plane surface"] = report.get("apron polygons, X-Plane surface", 0) + 1
             for ring in [_counter_clockwise(outer)] + [_counter_clockwise(h)[::-1] for h in holes]:
