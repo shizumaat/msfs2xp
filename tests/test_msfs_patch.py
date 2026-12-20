@@ -216,6 +216,34 @@ class TestPatch(unittest.TestCase):
         seats = msfs_patch.Seats(fc); self.assertAlmostEqual(seats.ground([part], 338.2), 337.4, delta=0.01)
         self.assertIsNone(seats.ground([part], 345.0))                      # too far from the terrain to be its ground
 
+    def test_a_strip_ends_where_its_line_ends(self):
+        """Owner 2026-12-20: nothing added past a terraform line's ends (square ends of half its width covered KPHX's deck level)"""
+        import msfs_patch
+        made = msfs_patch._ramp(np.array([[0.0, 0.0, 10.0], [0.0, 11.0, 10.0]]), 210.0)
+        self.assertEqual(made[2].bounds, (-105.0, 0.0, 105.0, 11.0))
+        a = M.AuthoredGround({'features': [{'properties': {'kind': 'ribbon', 'layer': 1, 'width_m': 210.0}, 'geometry': {
+            'coordinates': [(20.0, 10.0, 10.0), (20.0, 10.0001, 10.0)]}}]})
+        self.assertIsNotNone(a.z_at(10.00005, 20.0005)); self.assertIsNone(a.z_at(10.0003, 20.0))
+
+    def test_all_the_authors_ground_is_kept(self):
+        """Owner 2026-12-20: every shape of the author's, not only the ground models stand on"""
+        import msfs_patch
+        with mock.patch.object(M, 'decode_package', return_value=[_plate(10.0, 20.0, 0.003, 100.0), _plate(10.01, 20.01, 0.001, 104.0)]):
+            fc = M.authored_ground(M.decode_package('x'), 'TEST')
+        kept, inside = msfs_patch.object_ground(fc, [])
+        self.assertTrue(inside(10.0105, 20.0105)); self.assertTrue(inside(10.0015, 20.0015))
+
+    def test_a_base_rests_on_the_lowest_ground_it_covers(self):
+        """KPHX's taxiway bridges: origin off every shape, base on the road they span, a ramp rising into the abutment"""
+        import msfs_patch
+        shape = lambda o, z: {'type': 'Feature', 'properties': {'kind': 'flatten', 'layer': 1, 'z_m': z, 'falloff_m': 0}, 'geometry': {
+            'type': 'Polygon', 'coordinates': [[(o, 10.0), (o + 0.0002, 10.0), (o + 0.0002, 10.0002), (o, 10.0002), (o, 10.0)]]}}
+        seats = msfs_patch.Seats({'features': [shape(20.0, 337.5), shape(20.0003, 339.5)]})
+        base = np.array([(x, 0.0, -z) for x in np.arange(0.0, 60.0, 2.0) for z in np.arange(0.0, 20.0, 2.0)])
+        tri = np.array([(i, i + 1, i + 10) for i in range(len(base) - 11)])
+        self.assertAlmostEqual(seats.feet([(10.0, 20.0, 0.0, 0.0, base, tri)]), 337.5, delta=0.01)
+        self.assertIsNone(msfs_patch.Seats({'features': [shape(21.0, 337.5)]}).feet([(10.0, 20.0, 0.0, 0.0, base, tri)]))
+
     def test_pieces_of_a_raised_model_share_its_ground(self):
         a = M.AuthoredGround({'features': [{'properties': {'kind': 'flatten', 'layer': 1, 'z_m': 182.8}, 'geometry': {
             'coordinates': [[(20.0, 10.0), (20.001, 10.0), (20.001, 10.001), (20.0, 10.001), (20.0, 10.0)]]}}]})

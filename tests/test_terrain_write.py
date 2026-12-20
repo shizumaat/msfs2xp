@@ -116,6 +116,41 @@ class TestWrite(unittest.TestCase):
         meets, off = W._one_pavement([edge(0, 5.0, 100, True)]); self.assertEqual((meets, off[0][1].tolist()), ([], [9.0, 9.0]))
 
 
+    def test_the_whole_airport_is_one_unit(self):
+        """Owner 2026-12-20: all the author's levelled ground, its decks and every object of fixed height move as one; ground with
+        no height of the author's (the hangar's) gets none guessed and stays apart"""
+        fc, objects, apt = airport()
+        doc, air, _, routes = W.build(fc, 'TEST', {'a.dsf': objects}, apt, log=lambda m: None, terrain=lambda la, lo: 99.0)
+        self.assertEqual(C.check(doc, airside=shapely.transform(air, C.metres(doc)), routes=shapely.transform(routes, C.metres(doc))), [])
+        held = {f['properties']['structure'] for f in doc['features'] if f['properties'].get('z') is not None or f['properties']['kind'] != 'pad'}
+        self.assertEqual(len(held), 1); self.assertEqual(set(doc['objects']['a.dsf']['fixed']), {str(min(held))})
+        free = [f for f in doc['features'] if f['properties']['kind'] == 'pad' and f['properties'].get('z') is None]
+        self.assertTrue(all(f['properties']['structure'] not in held and 'z_from' not in f['properties'] for f in free))
+
+    def test_a_ramp_keeps_the_heights_of_its_line(self):
+        """Owner 2026-12-20: a bent ramp is written as the author drew it, each point at its own height, not cut into planes"""
+        fc, objects, apt = airport()
+        fc['features'][2] = {'type': 'Feature', 'geometry': {'type': 'LineString', 'coordinates': [at(230, -100, 95), at(260, 50, 98), at(230, 200, 101)]},
+                             'properties': {'kind': 'ribbon', 'width_m': 30.0, 'layer': 1, 'falloff_m': 0}}
+        doc, _, _, _ = W.build(fc, 'TEST', {'a.dsf': objects[:2]}, apt, log=lambda m: None, terrain=lambda la, lo: 99.0)
+        floors = [np.array(f['geometry']['coordinates'][0]) for f in doc['features'] if f['properties']['kind'] == 'floor']
+        z = np.concatenate([f[:, 2] for f in floors])
+        self.assertAlmostEqual(z.min(), 95.0, delta=0.05); self.assertAlmostEqual(z.max(), 101.0, delta=0.05)
+        self.assertLessEqual(len(floors), 2)                                  # one piece each side of the bend
+        p = (np.concatenate([f[:, :2] for f in floors]) - [20, 10]) * K                 # ends where the line ends: no square caps
+        for start, nxt in (((230, -100), (260, 50)), ((230, 200), (260, 50))):
+            d = np.subtract(nxt, start) / np.hypot(*np.subtract(nxt, start))
+            self.assertGreater(((p - start) @ d).min(), -0.5)
+
+    def test_a_deck_over_a_narrow_strip(self):
+        """KPHX TaxiwayBridgeB: two faces of 10006 m2 over a road strip 14 m wide; the faces' sample points miss it"""
+        road = lambda q: np.where(np.abs(np.asarray(q)[:, 1] - 24.5) <= 7.0, 95.0, np.nan)          # between the sample rows
+        v = np.array([(0, 0, 101), (100, 0, 101), (100, 100, 101), (0, 100, 101)], float)
+        slab = (v, np.array([(0, 1, 2), (0, 2, 3)]))
+        lanes = [shapely.LineString([(50, -50), (50, 150)])]; strip = shapely.box(-50, 17.5, 150, 31.5)
+        self.assertEqual(W._decks([slab], road, lanes, road), [])                                   # by sample points alone
+        d = W._decks([slab], road, lanes, road, strip); self.assertEqual(len(d), 1); self.assertGreater(d[0][0].area, 9000)
+
 
 class TestSide(unittest.TestCase):
     def test_pieces_that_cross(self):
