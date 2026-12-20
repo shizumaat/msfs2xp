@@ -66,6 +66,29 @@ class TestNormalMetalness(unittest.TestCase):
         _, px = _convert(True, normal_scale=1.0)
         self.assertEqual(px[:2], (100, 106))
 
+    def test_indoor_metal_is_no_mirror(self):
+        """KPDX's polished steel posts: metal indoors gets at most the gloss of X-Plane's own terminals, the rest keeps its own"""
+        C = sys.modules["mesh_convert.convert"]
+        self.assertEqual(C.metal_gloss_cap({"name": "kpdx_nxt_b_int04"}), 0.60)
+        self.assertEqual(C.metal_gloss_cap({"name": "steel"}, "kpdx_terminal_int_c_LOD0"), 0.60)
+        self.assertIsNone(C.metal_gloss_cap({"name": "painted_steel"}, "kpdx_hangar"))
+        with tempfile.TemporaryDirectory() as td:
+            Image.new("RGB", (2, 1), (128, 128, 255)).save(Path(td) / "n.png")
+            comp = Image.new("RGB", (2, 1), (255, 40, 255))
+            comp.putpixel((1, 0), (255, 40, 0))
+            comp.save(Path(td) / "c.png")
+            name = C.make_normal_metalness(td, "n.png", "c.png", 1.0, 1.0, metal_gloss=0.6)
+            self.assertNotEqual(name, C.make_normal_metalness(td, "n.png", "c.png", 1.0, 1.0))
+            im = Image.open(Path(td) / name)
+            self.assertEqual((im.getpixel((0, 0))[3], im.getpixel((1, 0))[3]), (153, 215))
+
+    def test_window_frames_are_not_glass(self):
+        C = sys.modules["mesh_convert.convert"]
+        self.assertEqual(C.unstated_roughness({"name": "window_frames_dk"}, True), 1.0)
+        self.assertEqual(C.unstated_roughness({"name": "window_frames", "alphaMode": "BLEND"}, True), 0.05)
+        self.assertEqual(C.unstated_roughness({"name": "window_pane"}, True), 0.05)
+        self.assertEqual(C.unstated_roughness({"name": "wall"}, False), 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

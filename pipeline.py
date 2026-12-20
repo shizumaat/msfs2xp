@@ -2081,6 +2081,7 @@ class PipelineOptions:
     exclude_roads: bool = False
     exclude_vegetation: bool = False
     package_trees: bool = False
+    mapped_trees: bool | None = None  # fork: the trees MSFS grows by itself, from a public tree map (mapped_trees.py); None = as package_trees
     parked_cars: str = 'convert'      # fork: 'xplane' = X-Plane's own cars for the package's block cars (parked_cars.py)
     service_vehicles: bool = True     # fork: parking for X-Plane's own fuel, food and baggage vehicles (service_vehicles.py)
     close_detail: bool = True         # fork: a fine grain over coarse wall and roof textures (close_detail.py)
@@ -3691,6 +3692,11 @@ def _run_pipeline(opts, hooks):
         if not _footprint_stats.get("footprints"):
             shaped_rects = []  # nothing of our own: use the airport-wide fallbacks below
         _used_per_object_rects = bool(shaped_rects)
+        # fork (owner 2026-12-20, KPDX without trees): an MSFS exclusion rectangle removes the simulator's objects and
+        # buildings, never its trees. X-Plane's forests are cleared under the converted models alone.
+        _forest_rects = None
+        if _used_per_object_rects and _package_rects:
+            _forest_rects = _per_object_exclusion_rects(obj_dir, _footprint_exclusion_candidates, **EXCLUSION_GRID)
         _footprint_rect_count = len(shaped_rects)
         kept_package_rects = len(_package_rects) if _used_per_object_rects else 0
         if not shaped_rects and opts.exclusions:
@@ -3735,6 +3741,14 @@ def _run_pipeline(opts, hooks):
                 if _used_per_object_rects:
                     superseded_count = 0
                 all_exclusions = list(shaped_rects)
+                if _forest_rects is not None:
+                    for r in shaped_rects:
+                        r["categories"] = tuple(k for k in _non_road_categories if k != "for")
+                    for r in _forest_rects:
+                        r["categories"] = ("for",)
+                    all_exclusions += _forest_rects
+                    hooks.log(f"X-Plane's forests are cleared only under the converted models ({len(_forest_rects)} "
+                              "rectangle(s)): the package's own exclusion rectangles leave MSFS's trees standing.", "info")
             else:
                 reference_bbox["categories"] = tuple(dsf_compiler.EXCLUSION_PROP_KEYS.keys())
                 all_exclusions = [reference_bbox]
@@ -3808,7 +3822,7 @@ def _run_pipeline(opts, hooks):
                 "sections, if any, apply.", "warning")
 
         # fork: the package's own trees (package_forests.py)
-        tile_forests = {}
+        tile_forests, _planted, _cleared = {}, [], []
         if opts.package_trees:
             try:
                 import default_forests
@@ -3837,6 +3851,43 @@ def _run_pipeline(opts, hooks):
                     hooks.log("The package plants no trees of its own.", "info")
             except Exception as e:
                 hooks.log(f"The package's trees skipped ({e}).", "warning")
+
+        # fork: the trees MSFS grows from its satellite pictures, which no package contains (mapped_trees.py)
+        if opts.package_trees if opts.mapped_trees is None else opts.mapped_trees:
+            try:
+                import default_forests
+                import mapped_trees
+                import package_forests
+                _ring = boundary_points
+                if apt_native.is_usable(native_airport_layout):
+                    _ring = apt_native.airport_boundary(native_airport_layout, airport_boundary_points) or boundary_points
+                _ground = _polygon_interior_exclusion_rects(_ring) if _ring else []
+                if dsf_tiles:
+                    _ground += _built_up_exclusion_rects([e["lat"] for o in dsf_tiles.values() for e in o],
+                                                         [e["lon"] for o in dsf_tiles.values() for e in o], cell_m=100.0,
+                                                         dilate=1, max_rects=400)
+                _under = _per_object_exclusion_rects(obj_dir, _footprint_exclusion_candidates, cell_m=2.0, pad_m=1.0)
+                _near = {}
+                if xplane_root is not None and _ground:
+                    try:
+                        _near = default_forests.around(xplane_root, _ground[0]["south"], _ground[0]["west"])
+                    except Exception as e:
+                        hooks.log(f"X-Plane's local forest types unknown ({e}); temperate trees are used.", "warning")
+                _local = package_forests.species("", _near)
+                _trees = mapped_trees.plant(_ground, _under, [f["points"] for f in _planted + _cleared], _near,
+                                            _local if re.search(r"_v?hot_", _local) else None, app_paths.cache_dir() / "canopy")
+                if _trees:
+                    for k, v in package_forests.by_tile(_trees).items():
+                        tile_forests.setdefault(k, []).extend(v)
+                    if opts.exclusions:              # they stand for X-Plane's own forests on the same ground
+                        for r in _ground:
+                            all_exclusions.append(dict(r, categories=("for",)))
+                    hooks.log(f"Mapped trees: {sum(len(t[2]) for t in _trees)} single tree(s) where MSFS grows its own "
+                              "(canopy height map (c) Meta and World Resources Institute, CC BY 4.0).", "info")
+                else:
+                    hooks.log("The tree map shows no trees at the airport.", "info")
+            except Exception as e:
+                hooks.log(f"Mapped trees skipped ({e}); X-Plane's own forests stay.", "warning")
 
         tile_exclusions = {}
         for ex in all_exclusions:

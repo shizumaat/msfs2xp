@@ -1485,8 +1485,28 @@ def casts_no_shadow(mat, model_name=""):
     return mat.get("alphaMode") == "BLEND" or bool(_INDOORS.search(f"{model_name} {mat.get('name') or ''}"))
 
 
+INDOOR_METAL_GLOSS = 0.60       # the gloss of the metal on X-Plane's own terminals (terminals_1_NML)
+
+
+def metal_gloss_cap(mat, model_name=""):
+    """fork: the most gloss a metal surface indoors gets, or None. An X-Plane room is lit by many spill lights, and each
+    draws its own highlight on smooth metal: KPDX's steel posts (metal 1, gloss 0.84) blinded at night (owner 2026-12-20)."""
+    return INDOOR_METAL_GLOSS if _INDOORS.search(f"{model_name} {mat.get('name') or ''}") else None
+
+
+_SOLID_FRAME = re.compile(r"frame|mullion", re.I)
+
+
+def unstated_roughness(mat, is_glass):
+    """Roughness of a material that states none: glass is smooth; anything else, and the solid frames that only have 'window'
+    in their name, has glTF's fully rough default."""
+    pbr = mat.get("pbrMetallicRoughness") or {}
+    frame = mat.get("alphaMode") != "BLEND" and _SOLID_FRAME.search(mat.get("name") or "")
+    return 0.05 if is_glass and not frame and not pbr.get("metallicRoughnessTexture") else 1.0
+
+
 def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor, roughness_factor,
-                          normal_scale=1.0):
+                          normal_scale=1.0, metal_gloss=None):
     """X-Plane normal map in its NORMAL_METALNESS layout: red/green the
     tangent-space normal (as the MSFS normal map has it), blue the
     metalness, alpha the smoothness (white = smooth). glTF/MSFS keep
@@ -1505,6 +1525,7 @@ def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor,
     normal are multiplied by it). OBJ8 has no equivalent, so it is baked
     into red/green here; ignoring it rendered low-strength maps at full
     strength.
+    metal_gloss caps the gloss (0-1) of the metal texels (metal_gloss_cap).
     Returns the new texture name, or `normal_name` unchanged if it can't
     be read."""
     textures_dir = Path(textures_dir)
@@ -1512,7 +1533,8 @@ def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor,
     m8, r8 = int(round(metallic_factor * 255)), int(round(roughness_factor * 255))
     normal_scale = max(0.0, min(float(normal_scale), 4.0))
     scale_tag = "" if abs(normal_scale - 1.0) < 1e-3 else f"s{int(round(normal_scale * 100))}"
-    new_name = f"{Path(normal_name).stem}{comp_tag}_m{m8}r{r8}{scale_tag}_nm.png"
+    gloss_tag = "" if metal_gloss is None else f"g{int(round(metal_gloss * 100))}"
+    new_name = f"{Path(normal_name).stem}{comp_tag}_m{m8}r{r8}{scale_tag}{gloss_tag}_nm.png"
     new_path = textures_dir / new_name
     with _TEXTURE_LOCK:
         if new_path.exists() and new_path.stat().st_size > 100 and _is_valid_image(new_path):
@@ -1545,6 +1567,9 @@ def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor,
     else:
         out[..., 2] = m8
         out[..., 3] = 255 - r8
+    if metal_gloss is not None:
+        metal = out[..., 2] >= 128
+        out[..., 3][metal] = np.minimum(out[..., 3][metal], int(round(metal_gloss * 255)))
     try:
         temp_path = new_path.with_name(f"{new_name}.tmp_{_unique_suffix()}")
         Image.fromarray(out, "RGBA").save(temp_path, "PNG", compress_level=PNG_LEVEL)
@@ -3336,7 +3361,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                     _rough = float(_pbr.get("roughnessFactor", 1.0 if comp_name else 0.5))
                                     builder.normal_texture_name = make_normal_metalness(
                                         textures_dir, normal_name, comp_name, _metal, _rough,
-                                        normal_scale=float(normal_tex.get("scale", 1.0) or 0.0))
+                                        normal_scale=float(normal_tex.get("scale", 1.0) or 0.0),
+                                        metal_gloss=metal_gloss_cap(mat, glb_path.stem))
                                     builder.normal_metalness = builder.normal_texture_name != normal_name
 
                         if not builder.normal_texture_name:
@@ -3344,7 +3370,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                             # rough). At a flat 0.5 KPDX's concrete garage decks mirrored the sun.
                             _pbr = mat.get("pbrMetallicRoughness", {}) or {}
                             # glass that states no roughness is smooth, not glTF's fully rough default
-                            _rough = float(_pbr.get("roughnessFactor", 0.05 if builder.is_glass and not _pbr.get("metallicRoughnessTexture") else 1.0))
+                            _rough = float(_pbr.get("roughnessFactor", unstated_roughness(mat, builder.is_glass)))
                             _mr_tex = _pbr.get("metallicRoughnessTexture")
                             if _mr_tex and "index" in _mr_tex:
                                 _mr_idx, _ = texture_image_index(gltf, _mr_tex["index"])
@@ -3357,7 +3383,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                     _flat = flat_normal_for(textures_dir, _comp, float(_pbr.get("metallicFactor", 1.0)), _rough)
                                     if _flat:
                                         builder.normal_texture_name = make_normal_metalness(
-                                            textures_dir, _flat, _comp, float(_pbr.get("metallicFactor", 1.0)), _rough)
+                                            textures_dir, _flat, _comp, float(_pbr.get("metallicFactor", 1.0)), _rough,
+                                            metal_gloss=metal_gloss_cap(mat, glb_path.stem))
                                         builder.normal_metalness = builder.normal_texture_name != _flat
                                         if not builder.normal_metalness:
                                             builder.normal_texture_name = None
