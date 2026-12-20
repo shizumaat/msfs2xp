@@ -102,6 +102,10 @@ class TestWrite(unittest.TestCase):
             owner = {'hall': 7}; W._resting({'hall': hall[0], 'crate': crate[0]}, {'hall': (0,) * 6 + (hall[1],), 'crate': (0,) * 6 + (crate[1],)}, ['hall'], owner, {}, ['hall'])
             self.assertEqual(owner.get('crate'), 7 if rests else None)
 
+    def test_taxi_routes_cross_deck_ends(self):
+        deck = shapely.box(0, 0, 70, 140); lanes = [shapely.LineString([(35, -50), (35, 200)]), shapely.LineString([(-50, 70), (-10, 70)])]
+        self.assertEqual(sorted(tuple(sorted(r[:, 1])) for r in W._crossed(deck, lanes)), [(0.0, 0.0), (140.0, 140.0)])
+
     def test_airside_edges_lie_within_the_slope(self):
         def edge(x, z, weight, cut=False):
             q = np.array([[x, 0.0], [x, 10.0]]); return {'q': q, 'p': q, 'h': np.full(2, z), 'z': np.full(2, z), 'weight': weight, 'cut': cut, 'out': 9.0, 'side': 'left'}

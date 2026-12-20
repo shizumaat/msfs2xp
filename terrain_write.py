@@ -286,6 +286,24 @@ def _level_with(q, z, g, z_at, lanes=None):
     return runs + ([np.array(run)] if run else [])
 
 
+def _crossed(g, lanes):
+    """The sides of a deck g that taxi routes cross, whole: pavement meets them at the deck's height, whatever lies below"""
+    q = np.array(g.exterior.coords); out = []
+    for k in range(len(q) - 1):
+        side = LineString(q[k:k + 2]); d = q[k + 1] - q[k]; size = np.hypot(*d)
+        if size < 1.0:
+            continue
+        for lane in lanes:
+            x = lane.intersection(side)
+            if x.is_empty:
+                continue
+            c = shapely.get_coordinates(lane); j = int(np.argmin(np.hypot(*(c[:-1] + c[1:] - 2 * shapely.get_coordinates(x)[0]).T)))
+            u = c[min(j + 1, len(c) - 1)] - c[j]
+            if abs(u @ d) < 0.7 * max(np.hypot(*u) * size, 1e-9):           # across the side, not along it
+                out.append(q[k:k + 2]); break
+    return out
+
+
 def _edge(line, q, z, g, z_at, kind):
     """What _one_pavement needs of an edge where a piece g (kind) and aircraft pavement lie side by side"""
     p = shapely.get_coordinates(shapely.segmentize(line, 10.0)); m, d = (q[0] + q[1]) / 2, q[1] - q[0]; n = np.array([-d[1], d[0]]) / max(np.hypot(*d), 1e-9)
@@ -699,7 +717,11 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         i = len(pieces) + k; q = np.array(g.exterior.coords); hs = top(q); ground = z_at(q)
         hs = np.where(np.abs(ground - hs) < P.TOUCH_M, ground, hs)           # where the slab lies on the ground, pavement meets that
         add('deck', group(i), q, hs, under=[round(float(x), 3) for x in np.minimum(bottom(q), hs - 0.1)])
-        for line in _chains(g.boundary.intersection(air.buffer(-0.5)).intersection(off.buffer(0.3))):      # not where a road runs beside it, below
+        ends = _crossed(g, lanes)                                            # where a taxi route runs onto it: always airside
+        for r in ends:
+            edges[group(i)].append(_edge(LineString(r), r, C._along(q, hs, r), g, z_at, 'deck'))
+        crossed = shapely.union_all([LineString(r).buffer(0.5) for r in ends]) if ends else Polygon()
+        for line in _chains(g.boundary.intersection(air.buffer(-0.5)).intersection(off.buffer(0.3)).difference(crossed)):      # not where a road runs beside it, below
             if line.length < 1.0:
                 continue
             for r in _level_with(shapely.get_coordinates(line), lambda p: C._along(q, hs, p), g, z_at, lanes):    # not its long sides over a road
