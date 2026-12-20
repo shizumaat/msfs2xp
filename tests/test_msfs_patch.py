@@ -151,6 +151,22 @@ class TestPatch(unittest.TestCase):
         self.assertAlmostEqual(seats.ground([part], 182.4), 171.8, delta=0.3)
         self.assertIsNone(seats.ground([(10.005, *part[1:])], 182.4))       # nowhere near shaped ground
 
+    def test_a_track_runs_on_in_the_same_section(self):
+        """KPHX's Sky Train: six levels, all one step apart; with one level different nothing is said"""
+        import msfs_patch, pipeline
+        heights = [15.0, 14.2, 13.0, 11.1, 9.0, 7.4]
+        def track(x0, x1, hs):
+            v = np.concatenate([[(x, y, z) for x in (x0 + 10 * i, x0 + 10 * i + 10) for z in (-2.0, 2.0)] for y in hs for i in range(int(x1 - x0) // 10)])
+            return v, np.concatenate([[(q, q + 1, q + 2), (q + 1, q + 3, q + 2)] for q in range(0, len(v), 4)])
+        seats = msfs_patch.Seats({'features': [{'type': 'Feature', 'properties': {'kind': 'flatten', 'layer': 1, 'z_m': 1.0, 'falloff_m': 1.0}, 'geometry': {
+            'type': 'Polygon', 'coordinates': [[(21.0, 10.0), (21.001, 10.0), (21.001, 10.001), (21.0, 10.0)]]}}]})
+        for hs, moved in ((heights, 1), (heights[:5] + [5.0], 0)):
+            p, r = {}, {}; part = lambda m: [(10.0, 20.0, 0.0, 0.0, *m)]
+            n = pipeline._join_sections([([('a', p)], part(track(0, 100, heights)), 339.3, False, False), ([('b', r)], part(track(100, 200, hs)), 335.7, True, True)], seats)
+            self.assertEqual(n, moved); self.assertNotIn('ground_z', r)
+            if moved:
+                self.assertAlmostEqual(p['ground_z'], 335.7, delta=0.02)
+
     def test_a_raised_track_joins_the_next_one(self):
         """KDFW's Skylink: its point lies on terrain 7 m over the author's; the railway it runs on into and the ground beside that point agree"""
         import msfs_patch, pipeline

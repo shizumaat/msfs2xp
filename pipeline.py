@@ -1406,12 +1406,12 @@ def _small_ones_on_terrain(dsf_tiles, obj_dir, authored, on_kept):
     return count
 
 
-def _seat_on_shapes(placements, authored, stem_of, stems_map, offsets, obj_dir, containers, terrain):
+def _seat_on_shapes(placements, authored, stem_of, stems_map, offsets, obj_dir, containers, terrain, log=None):
     """Sets p["ground_z"] on the placements of large models whose origin no shape of the package covers, where the model itself tells
     the ground's height (msfs_patch.Seats). What stands on one point (a split model's pieces, its distant version, its clutter) has one
     ground. Returns how many points."""
     import msfs_patch
-    whole, seats, count, loose = {}, None, 0, []
+    whole, seats, count, loose, free = {}, None, 0, [], []
     for p in placements:
         if p.get("lat") is None or p.get("is_agl") is False or "ground_lat" in p:
             continue
@@ -1450,14 +1450,42 @@ def _seat_on_shapes(placements, authored, stem_of, stems_map, offsets, obj_dir, 
             continue
         parts = meshes(rows)
         seats = seats or msfs_patch.Seats(authored.fc)
-        z = seats.ground(parts, guess)
+        z = seats.ground(parts, guess); free.append((rows, parts, guess if z is None else z, seats.sure, z is not None))
         if z is not None:
             count += 1
             for _, p in rows:
                 p["ground_z"] = z
         elif above >= authored.RAISED_M:
             loose.append((rows, parts, guess))
-    return count + _join_raised(loose, whole, authored, seats, containers, large, meshes)
+    count += _join_raised(loose, whole, authored, seats, containers, large, meshes)
+    return count + _join_sections(free, seats, log)
+
+
+def _join_sections(free, seats, log=None):
+    """Two models over ground no shape covers that run on into each other with one cross-section (msfs_patch.same_section) get one
+    height: the one whose decks told its ground keeps it, else the larger. free: [(rows, parts, ground, its decks told, seated)]."""
+    import msfs_patch
+    items = []
+    for rows, parts, ground, sure, seated in free:
+        ground = rows[0][1].get("ground_z", ground)
+        tris = [np.take(msfs_patch._world(la, lo, h, v, seats.fwd) + [0, 0, above + ground], t, axis=0) for la, lo, h, above, v, t in parts if len(t)]
+        c, a = msfs_patch.level_faces(tris) if tris else (np.zeros((0, 3)), np.zeros(0))
+        if len(a):
+            items.append((sure, float(a.sum()), rows, ground, c, a, seated))
+    items.sort(key=lambda i: i[:2], reverse=True); count = 0
+    for k, (_, _, rows, ground, c, a, seated) in enumerate(items):
+        for _, _, first, _, d, b, _ in items[:k]:
+            if (c[:, :2].min(0) > d[:, :2].max(0) + 8).any() or (d[:, :2].min(0) > c[:, :2].max(0) + 8).any():
+                continue
+            step = msfs_patch.same_section((c, a), (d, b))
+            if step is not None and abs(step) > 0.05:
+                for _, p in rows:
+                    p["ground_z"] = ground + step
+                c[:, 2] += step; count += not seated
+                if log:
+                    log(f"{rows[0][0]} runs on into {first[0][0]}: moved {step:+.2f} m to meet it.", "info")
+                break
+    return count
 
 
 def _join_raised(loose, whole, authored, seats, containers, large, meshes):
@@ -2957,7 +2985,7 @@ def _run_pipeline(opts, hooks):
                 hooks.log(f"Container ground from the jetways skipped ({e}).", "warning")
             try:
                 _n = _seat_on_shapes(all_placements, _authored, _resolve_original_stem, converted_stems_map, offsets, obj_dir,
-                                     _container_ground, _drawn_ground)
+                                     _container_ground, _drawn_ground, hooks.log)
                 if _n:
                     hooks.log(f"{_n} bridge(s) and other large model(s) whose origin is off the ground the package shapes are seated "
                               f"where their decks meet it.", "info")

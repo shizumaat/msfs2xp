@@ -262,6 +262,7 @@ class Seats:
         """parts: [(lat, lon, heading, height over the ground, vertices, triangles)] of one model; guess: the terrain's height
         at its origin. The ground's height MSL, or None where the model does not tell. A track's deck 8 m up met a plateau far off, and
         KPHX's Sky Train stood 8.7 m in the ground: a height far from the terrain has to be one the package gives the ground round the origin."""
+        self.sure = False                                                    # the decks themselves told
         tris = [np.take(_world(la, lo, h, v, self.fwd) + [0, 0, above], t, axis=0) for la, lo, h, above, v, t in parts if len(t)]
         if not tris:
             return None
@@ -283,6 +284,7 @@ class Seats:
                 known[:] = True                                              # the plainest answer stands
             score = np.where(known, score, 0.0); best = at[score.argmax()]; rest = score[np.abs(at - best) > 1.0].max()
             if score.max() >= self.LEAST_M2 and (score.max() >= self.CLEAR * rest and score.max() >= self.SHARE * a.sum() or abs(ends - best) < self.ENDS_M):
+                self.sure = True
                 return float(best)
         z = self._feet(tris, guess)
         if z is None and over >= self.LEAST_M2:                              # one height all round the origin, far from X-Plane's terrain
@@ -323,6 +325,32 @@ def level_faces(tris):
     """(centres, areas) of the level triangles of a model, world metres"""
     t = np.concatenate(tris); n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]); a = np.linalg.norm(n, axis=1) / 2; k = (np.abs(n[:, 2]) > 1.9 * a) & (a > 0.3)
     return t[k].mean(1), a[k]
+
+
+def same_section(loose, fixed, reach=40.0, gap=8.0, least=5, same=0.12):
+    """How far a model has to rise to run on in another of the same cross-section: where the two meet, every level of the one (rail
+    beds, kerbs, undersides) is a level of the other, all by one step. KPHX's Sky Train goes on from tracks_5 to tracks_6 with six levels,
+    3.6 m lower. None for anything less than all of them."""
+    (c, a), (d, b) = loose, fixed
+    if len(a) < least or len(b) < least:
+        return None
+    (i, _), far = shapely.STRtree(shapely.points(d[:, :2])).query_nearest(shapely.points(c[:, :2]), return_distance=True, all_matches=False)
+    if far.min() > gap:
+        return None
+    o = c[i[far.argmin()], :2]; found = []
+    for p, w in (loose, fixed):
+        k = np.hypot(*(p[:, :2] - o).T) < reach; z, w = p[k, 2], w[k]; h = np.round(z / 0.1).astype(int); levels = []
+        for q in np.unique(h):
+            if w[h == q].sum() > 0.01 * w.sum() and (not levels or z[h == q].mean() - levels[-1] > 0.15):
+                levels.append(z[h == q].mean())
+        found.append(np.array(levels))
+    u, v = found
+    if len(u) != len(v) or len(u) < least:
+        return None
+    step = float(np.median(v - u)); other = np.unique((v[None] - u[:, None]).round(2)); other = other[np.abs(other - step) > 0.35]
+    if np.abs(v - u - step).max() > same or any((np.abs(u[:, None] + x - v[None]).min(1) < same).sum() > len(u) / 2 for x in other):
+        return None
+    return step
 
 
 def joint_step(loose, fixed):
