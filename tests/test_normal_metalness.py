@@ -44,7 +44,7 @@ class TestNormalMetalness(unittest.TestCase):
     def test_with_metal_roughness_texture(self):
         text, px = _convert(True)
         self.assertIn("NORMAL_METALNESS", text)
-        self.assertEqual(px, (100, 150, 200, 255 - 64))
+        self.assertEqual(px, (100, 256 - 150, 200, 255 - 64))      # green turned over: X-Plane's points up
 
     def test_factors_scale_the_texture(self):
         _, px = _convert(True, {"metallicFactor": 0.5, "roughnessFactor": 0.5})
@@ -62,9 +62,9 @@ class TestNormalMetalness(unittest.TestCase):
         """normalTexture.scale 0.2 (a glass pane's faint ripple): red/green
         move a fifth of the way from flat (127.5) to the map's values."""
         _, px = _convert(True, normal_scale=0.2)
-        self.assertEqual(px[:2], (round(127.5 + (100 - 127.5) * 0.2), round(127.5 + (150 - 127.5) * 0.2)))
+        self.assertEqual(px[:2], (round(127.5 + (100 - 127.5) * 0.2), 256 - round(127.5 + (150 - 127.5) * 0.2)))
         _, px = _convert(True, normal_scale=1.0)
-        self.assertEqual(px[:2], (100, 150))
+        self.assertEqual(px[:2], (100, 106))
 
 
 if __name__ == "__main__":

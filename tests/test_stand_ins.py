@@ -7,10 +7,14 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import ground_materials as gm
-from mesh_convert import stand_ins
+from mesh_convert import stand_ins, xp_materials
 
 
 class TestStandIns(unittest.TestCase):
+    def setUp(self):
+        xp_materials.use('/nowhere')                    # the drawn ones, as on a machine without X-Plane
+        self.addCleanup(xp_materials.use, None)
+
     def test_kinds(self):
         for stem, pattern in (('microsoft_r_tile_metalsheets_01_albd', 'ribs12'), ('microsoft_r_tile_brickwall_01_albd', 'bricks12'),
                               ('microsoft_r_tile_widesteelprofiledsheet_01_albd', 'ribs12'), ('microsoft_r_decal_leakings_02_albd', 'clear'),
@@ -22,16 +26,17 @@ class TestStandIns(unittest.TestCase):
     def test_every_pattern_draws_in_its_colour(self):
         for words, pattern, colour, relief in stand_ins.KINDS:
             stem = words.split('|')[0].replace('$', '')
-            im = np.asarray(stand_ins.colour(stem)); self.assertEqual(im.shape, (256, 256, 4))
+            im = np.asarray(stand_ins.colour(stem)); self.assertEqual(im.shape[2], 4)
             p, c, r = stand_ins.kind(stem); n = stand_ins.normal(stem)
             self.assertEqual(n is None, not r)
-            if p != 'clear':
+            if p != 'clear' and stand_ins.real(stem) is None:
                 self.assertLess(np.abs(im[..., :3].mean((0, 1)) - c).max(), 14, stem)
             if n is not None:
                 self.assertGreater(np.asarray(n)[..., 2].mean(), 170, stem)
 
     def test_decals_are_see_through(self):
-        self.assertEqual(np.asarray(stand_ins.colour('microsoft_decal_dirt_02_albd'))[..., 3].max(), 0)
+        a = np.asarray(stand_ins.colour('microsoft_decal_dirt_02_albd'))[..., 3]
+        self.assertLess(a.max(), 110); self.assertEqual(a.min(), 0)
 
     def test_colour_and_normal_share_a_pattern(self):
         self.assertEqual(stand_ins._family('microsoft_r_tile_metalsheets_01_albd'), stand_ins._family('microsoft_r_tile_metalsheets_01_norm'))

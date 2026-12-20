@@ -5,6 +5,9 @@ MSFS packages borrow the simulator's own shared materials (MICROSOFT_R_TILE_Meta
 image of that kind (ribs, bricks, roofing, plaster), in a neutral colour the material's own tint is then multiplied over, and a
 normal map of the same relief. What can't be guessed from a name (a decal's stains, a sign's text) is left out: see-through.
 
+Where X-Plane is installed the walls and roofs are real ones, cut from its own buildings (xp_materials); the drawn patterns
+below stay for a machine without it. Stains are drawn: streaks under a ledge, blotches on a roof, see-through between them.
+
 The stand-in must not carry the tint itself. It used to: the tint was applied a second time over it, and every other material
 sharing the image got the first one's tint as well (KMRY's hangars came out black, 19 of 255).
 """
@@ -14,7 +17,22 @@ import zlib
 import numpy as np
 from PIL import Image
 
+from . import xp_materials
+
 SIDE = 256
+# the same names to X-Plane's materials: (words, piece, metres the missing image covers on a building; measured at KMRY)
+REAL = [
+    (r'wheel|tyre|tire|cable|wirefence|chainlink|decal|grunge|leaking|dirt|rust|detail|alpha_|sign|sticker|puddle|blinds|glass|window', None, 0),
+    (r'black|asset|trim_|props|gliderbuild|pushback|interior_|interior$|airportsinterior|fireprotection|extinguisher|plastic|tent|gastank|metalpaint|metalpure|alumin', 'paint', 4.27),
+    (r'metalrooftile', 'steel_seam', 8), (r'rooftilesstone', 'tiles_grey', 3.5), (r'rooftile', 'tiles', 3.5),
+    (r'bitumen|roofold|gravelroof|tile_roof', 'roof_grey', 7),
+    (r'limestone|stone(?!tile)|pebble|rock', 'stone', 3.8), (r'stonetile|interiorfloor|floortile|concretepanel|slab|concretestripe', 'slabs', 5),
+    (r'brick', 'brick', 4.4), (r'metalpanel|panel_metal|metalsheet\d*x', 'panels', 4),
+    (r'widesteel|profiled', 'steel', 3.1), (r'corrugat|metalsheet|metalstripe', 'steel_fine', 5), (r'steel|metal', 'steel_seam', 5),
+    (r'concrete|curb|cement', 'concrete', 6), (r'plaster|paintedwall|stucco|wall', 'plaster', 4.5),
+    (r'wood|plank|board', 'wood', 4), (r'asphalt|tarmac', 'asphalt', 5), (r'grass|lawn|moss', 'grass', 30),
+]
+REAL_SIDE = 1024
 # (words in the name, pattern, sRGB colour, relief): the first match counts
 KINDS = [
     (r'wheel|tyre|tire|cable', 'plain', (42, 42, 43), 0),
@@ -99,19 +117,83 @@ def _rng(stem):
     return np.random.default_rng(zlib.crc32(_family(stem).encode()))
 
 
+def real(stem):
+    """X-Plane's material for this name (xp_materials.tile), or None"""
+    s = stem.lower(); piece, metres = next(((p, m) for words, p, m in REAL if re.search(words, s)), ('paint', 4.27))
+    return xp_materials.tile(piece, float(metres)) if piece else None
+
+
+def _stains(stem, rng):
+    """(rgb 0-1, alpha 0-1) of a stain overlay, tileable: streaks that run down for leaks and rust on walls, blotches for roofs and
+    dirt. Faint: what the package lays it over must still be seen."""
+    s = stem.lower(); n = REAL_SIDE; v = np.arange(n)[:, None] / n
+
+    def noise(fy, fx):
+        f = np.fft.fft2(rng.standard_normal((n, n))); ky, kx = np.meshgrid(*[np.fft.fftfreq(n, 1 / n)] * 2, indexing='ij')
+        a = np.fft.ifft2(f * np.exp(-(ky / fy) ** 2 - (kx / fx) ** 2)).real
+        return (a - a.mean()) / (a.std() or 1)
+    if re.search(r'leak|corrugat|hullrust|streak', s):
+        a = (.5 * noise(1.5, 60) + .35 * noise(3, 160) + .5 * noise(4, 5) - .5).clip(0, 2) / 2 * (.9 + .1 * noise(90, 200)); most = .4
+    elif re.search(r'grunge|dirt|rust|puddle', s):
+        a = (.6 * noise(4, 4) + .4 * noise(14, 14) + .25 * noise(60, 60) - .35).clip(0, 2) / 2 * (.9 + .1 * noise(200, 200)); most = .35
+    else:
+        return None
+    c = np.array((.40, .24, .13) if 'rust' in s else (.22, .20, .17))
+    return np.broadcast_to(c, (n, n, 3)) * (1 + .06 * noise(40, 40))[..., None], most * (1 - np.exp(-1.4 * a))
+
+
+def _windows(rng):
+    """trim_glasswindows: rows of separate windows, nine across and four down (read from how KMRY's walls use them)"""
+    n = REAL_SIDE; rgb = np.full((n, n, 3), .62); gloss = np.full((n, n), .4)
+    for y0, y1 in ((.02, .19), (.26, .48), (.52, .71), (.78, .97)):
+        for k in range(9):
+            x0 = .006 + k * .1105; X0, X1, Y0, Y1 = [int(q * n) for q in (x0, x0 + .1, y0, y1)]; b = max(3, n // 170)
+            rgb[Y0:Y1, X0:X1] = .74; g = slice(Y0 + b, Y1 - b), slice(X0 + b, X1 - b); h = Y1 - Y0 - 2 * b
+            sky = np.linspace(1.15, .8, h)[:, None, None] * rng.uniform(.85, 1.1)
+            rgb[g] = np.array((.20, .25, .29)) * sky; gloss[g] = .95
+            rgb[Y0 + (Y1 - Y0) // 2:Y0 + (Y1 - Y0) // 2 + b, X0:X1] = .72; gloss[Y0 + (Y1 - Y0) // 2:Y0 + (Y1 - Y0) // 2 + b, X0:X1] = .4
+    return rgb, gloss
+
+
 def colour(stem):
     """RGBA image to stand for the missing base colour texture"""
-    p, c, _ = kind(stem); _, shade, a = _pattern(p, _rng(stem))
-    rgb = np.array(c, float)[None, None] * shade[..., None]
-    return Image.fromarray(np.dstack([rgb, a * 255]).clip(0, 255).round().astype(np.uint8), 'RGBA')
+    p, c, _ = kind(stem); t = real(stem); rng = _rng(stem)
+    if 'glasswindows' in stem.lower():
+        return _rgba(_windows(rng)[0], None)
+    if t is not None:                                  # X-Plane's material, its colour moved to the named one's: a tint may follow
+        rgb = t[0]; m = rgb.mean((0, 1)); want = np.array(c) / 255.0
+        want = want if p not in ('bricks6', 'bricks12', 'tiles', 'planks') else .5 * want + .5 * m
+        return _rgba(rgb * (want / np.maximum(m, .02)), None)
+    if p == 'clear':
+        s = _stains(stem, rng)
+        if s is not None:
+            return _rgba(*s)
+    _, shade, a = _pattern(p, rng)
+    return _rgba(np.array(c, float)[None, None] / 255 * shade[..., None], a)
+
+
+def _rgba(rgb, a):
+    a = np.ones(rgb.shape[:2]) if a is None else a
+    return Image.fromarray((np.dstack([rgb, a]) * 255).clip(0, 255).round().astype(np.uint8), 'RGBA')
+
+
+def comp(stem):
+    """MSFS's occlusion/roughness/metal image for the missing one, or None"""
+    if 'glasswindows' in stem.lower():
+        g = _windows(_rng(stem))[1]; return _rgba(np.dstack([np.ones_like(g), 1 - g, g * 0]), None)
+    t = real(stem)
+    return None if t is None else _rgba(np.dstack([np.ones_like(t[3]), 1 - t[3], t[2]]), None)
 
 
 def normal(stem):
     """normal map (MSFS's own layout) of the same relief, or None when it is flat"""
+    t = real(stem)
+    if t is not None:
+        x, y = t[1][..., 0], -t[1][..., 1]; z = np.sqrt((1 - x * x - y * y).clip(.05))
+        return _rgba(np.dstack([x, y, z]) * .5 + .5, None)
     p, _, relief = kind(stem)
     if not relief:
         return None
     h = _pattern(p, _rng(stem))[0] * relief * 2.0
     x, y = [(np.roll(h, 1, k) - np.roll(h, -1, k)) / 2 for k in (1, 0)]; z = 1 / np.sqrt(1 + x * x + y * y)
-    out = np.dstack([x * z, y * z, z]) * 127.5 + 127.5
-    return Image.fromarray(np.dstack([out, np.full(h.shape, 255.0)]).clip(0, 255).round().astype(np.uint8), 'RGBA')
+    return _rgba(np.dstack([x * z, y * z, z]) * .5 + .5, None)

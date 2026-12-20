@@ -1493,6 +1493,10 @@ def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor,
     roughness in the metal/roughness ("comp") texture's green channel and
     metalness in its blue, each multiplied by the material's factor.
 
+    Green is turned over: MSFS authors relief with green pointing down the image (126 of the 145 maps of KMSP, ESSA and KDFW
+    that show it, by how brightness and relief go together), X-Plane's own maps have it pointing up. Left as it was, every
+    horizontal joint, ledge and bolt was lit from below.
+
     Without this, X-Plane read the normal map's blue as the normal's Z and
     its alpha as shininess -- an RGB normal map has alpha 255, so every
     normal-mapped surface was drawn fully glossy.
@@ -1525,6 +1529,7 @@ def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor,
     else:
         out[..., 0] = normal[..., 0]
         out[..., 1] = normal[..., 1]
+    out[..., 1] = np.minimum(256 - out[..., 1].astype(np.int16), 255)        # 128 stays flat; fork: MSFS's maps count green down the image, X-Plane's count it up (see above)
     comp = None
     if comp_name:
         try:
@@ -2203,7 +2208,7 @@ def extract_image(gltf, buffers, image_index, glb_path, textures_dir, external_t
                     f"{Path(glb_path).name}: texture '{image.get('uri') or name_hint or base_stem}' "
                     f"could not be resolved ({failure_reason}) -- substituting a flat placeholder"
                 )
-                img = {"colour": stand_ins.colour, "normal": stand_ins.normal}.get(stand_in, lambda _s: None)(base_stem)
+                img = {"colour": stand_ins.colour, "normal": stand_ins.normal, "comp": stand_ins.comp}.get(stand_in, lambda _s: None)(base_stem)
                 img = img or Image.new("RGBA", (2, 2), fallback_color)
                 temp_path = out_png_path.with_name(f"{out_png_path.name}.tmp_{_unique_suffix()}")
                 img.save(str(temp_path), "PNG", compress_level=PNG_LEVEL)
@@ -3322,7 +3327,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                         if _mr_idx is not None:
                                             comp_name = extract_image(
                                                 gltf, buffers, _mr_idx, glb_path, textures_dir, external_textures_dir,
-                                                image_cache, (255, 255, 0, 255), allow_dds_passthrough=False)
+                                                image_cache, (255, 255, 0, 255), allow_dds_passthrough=False, stand_in="comp")
                                     # Without a texture, only factors the
                                     # material actually states count (the
                                     # glTF default metallic 1.0 would make

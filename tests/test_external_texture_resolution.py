@@ -93,7 +93,7 @@ class TestExternalTextureResolution(unittest.TestCase):
             png_files = list(tex_dir.glob("*.png"))
             self.assertTrue(png_files)
             with Image.open(png_files[0]) as placeholder:
-                self.assertEqual(placeholder.size, (256, 256), "expected a stand-in of the missing image's kind (stand_ins.py)")
+                self.assertIn(placeholder.size, ((256, 256), (1024, 1024)), "expected a stand-in of the missing image's kind (stand_ins.py)")
 
     def test_multiple_roots_searched_in_priority_order(self):
         """external_textures_dir now accepts a LIST of roots (main.py
