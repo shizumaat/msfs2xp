@@ -63,7 +63,9 @@ def _ramp(xyz, width):
     if len(xy) < 2 or width < 1.0:
         return None
     s = np.r_[0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]; line = LineString(xy)
-    area = line.buffer(width / 2, cap_style='square', join_style='mitre')
+    # square ends, but not on a strip wider than it is long (KPHX: 210 m wide, 11 m long; its ends would cover 105 m of the deck
+    # level beside it, owner 2026-12-20)
+    area = line.buffer(width / 2, cap_style='square' if width <= line.length else 'flat', join_style='mitre')
     z = lambda q: np.interp(shapely.line_locate_point(line, shapely.points(q)), s, xyz[:, 2])
     cuts = []
     for k in _thin(s, xyz[:, 2], LINE_TOL_M):
