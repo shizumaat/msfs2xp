@@ -151,6 +151,17 @@ class TestPatch(unittest.TestCase):
         self.assertAlmostEqual(seats.ground([part], 182.4), 171.8, delta=0.3)
         self.assertIsNone(seats.ground([(10.005, *part[1:])], 182.4))       # nowhere near shaped ground
 
+    def test_a_far_height_has_to_be_round_the_origin(self):
+        """KPHX's Sky Train: its track, 8 m up, level with a plateau far from its origin; the ground there is the terrain's"""
+        import msfs_patch
+        plate = lambda o, p, z: {'type': 'Feature', 'properties': {'kind': 'flatten', 'layer': 1, 'z_m': z, 'falloff_m': 1.0}, 'geometry': {
+            'type': 'Polygon', 'coordinates': [[(o, 10.0), (p, 10.0), (p, 10.001), (o, 10.001), (o, 10.0)]]}}
+        x = np.arange(0.0, 401.0, 10.0); k = len(x); deck = np.column_stack([np.r_[x, x], np.full(2 * k, 8.0), np.repeat([-5.0, 5.0], k)])
+        tri = np.array([t for i in range(k - 1) for t in ((i, i + 1, i + k), (i + 1, i + k + 1, i + k))]); part = (10.0005, 20.0, 0.0, 0.0, deck, tri)
+        far = plate(20.003, 20.004, 343.5); near = plate(19.99955, 19.99958, 349.0)
+        self.assertAlmostEqual(msfs_patch.Seats({'features': [far]}).ground([part], 344.2), 335.5, delta=0.3)      # nothing says otherwise
+        self.assertIsNone(msfs_patch.Seats({'features': [far, near]}).ground([part], 344.2))
+
     def test_a_bridge_is_seated_by_its_feet(self):
         """Origin between two roads of one height, its piers on both: the roads' ground, not X-Plane's 0.8 m above"""
         import msfs_patch

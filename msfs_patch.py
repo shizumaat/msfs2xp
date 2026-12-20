@@ -247,13 +247,21 @@ class Seats:
     LEAST_M2, SHARE, CLEAR = 50.0, 0.3, 2.0     # a clear answer: so much area, of all the faces over shapes, against the next best
     FEET_M, FEET_NEAR_M = 0.3, 3.0              # the lowest points, the spread of the ground under them; no further from the terrain
     ENDS_M = 1.0                                # or an answer both ends of the deck give too
+    FAR_M, ROUND_M, BESIDE_M, AGREE_M = 3.0, 200.0, 50.0, 0.5       # so far from the terrain only a height the package shapes round the origin counts
 
     def __init__(self, fc):
         self.stack, origin = shapes(fc); self.fwd = metres(origin)[0]; self.z_at = _on_shapes(self.stack)
 
+    def _round(self, parts, reach):
+        """The heights of the shaped ground round a model's origin"""
+        o = self.fwd(np.array([[parts[0][1], parts[0][0]]]))[0]; way = np.arange(0, 2 * math.pi, math.pi / 24); way = np.column_stack([np.cos(way), np.sin(way)])
+        z = self.z_at(np.concatenate([o[None], *[o + way * r for r in np.arange(5.0, reach + 1, 5.0)]]))
+        return z[~np.isnan(z)]
+
     def ground(self, parts, guess):
         """parts: [(lat, lon, heading, height over the ground, vertices, triangles)] of one model; guess: the terrain's height
-        at its origin. The ground's height MSL, or None where the model does not tell."""
+        at its origin. The ground's height MSL, or None where the model does not tell. A track's deck 8 m up met a plateau far off, and
+        KPHX's Sky Train stood 8.7 m in the ground: a height far from the terrain has to be one the package gives the ground round the origin."""
         tris = [np.take(_world(la, lo, h, v, self.fwd) + [0, 0, above], t, axis=0) for la, lo, h, above, v, t in parts if len(t)]
         if not tris:
             return None
@@ -262,19 +270,26 @@ class Seats:
         if not len(w) or max(np.ptp(w[..., 0]), np.ptp(w[..., 1])) < BIG_M:
             return None
         q = np.concatenate([w.mean(1), w[:, 0], w[:, 1], w[:, 2]]); a = np.tile(np.minimum(area, 25.0) / 4, 4)
-        d = self.z_at(q[:, :2]) - q[:, 2]; near = np.abs(d - guess) < self.SPAN_M; d, a = d[near], a[near]
-        if a.sum() < self.LEAST_M2:
-            return self._feet(tris, guess)
-        order = np.argsort(d); d = d[order]; run = np.r_[0, np.cumsum(a[order])]
-        at = np.arange(guess - self.SPAN_M, guess + self.SPAN_M, self.STEP_M)
-        score = run[np.searchsorted(d, at + self.SAME_M)] - run[np.searchsorted(d, at - self.SAME_M)]
-        best = at[score.argmax()]; rest = score[np.abs(at - best) > 1.0].max()
-        if score.max() < self.LEAST_M2:
-            return self._feet(tris, guess)
-        if score.max() >= self.CLEAR * rest and score.max() >= self.SHARE * a.sum():
-            return float(best)
-        ends = self._ends(w.mean(1), area)
-        return float(best) if len(ends) == 2 and abs(sum(ends) / 2 - best) < self.ENDS_M else self._feet(tris, guess)
+        d = self.z_at(q[:, :2]) - q[:, 2]; over = float(a[~np.isnan(d)].sum()); near = np.abs(d - guess) < self.SPAN_M; d, a = d[near], a[near]
+        if a.sum() >= self.LEAST_M2:
+            order = np.argsort(d); d = d[order]; run = np.r_[0, np.cumsum(a[order])]
+            at = np.arange(guess - self.SPAN_M, guess + self.SPAN_M, self.STEP_M)
+            score = run[np.searchsorted(d, at + self.SAME_M)] - run[np.searchsorted(d, at - self.SAME_M)]
+            round_ = np.unique(self._round(parts, self.ROUND_M).round(1)); known = np.abs(at - guess) <= self.FAR_M
+            if len(round_):
+                known |= np.abs(at[:, None] - round_[None]).min(1) <= self.AGREE_M
+            ends = self._ends(w.mean(1), area); ends = sum(ends) / 2 if len(ends) == 2 else math.nan
+            if known[score.argmax()] or not len(round_) or abs(ends - at[score.argmax()]) < self.ENDS_M:
+                known[:] = True                                              # the plainest answer stands
+            score = np.where(known, score, 0.0); best = at[score.argmax()]; rest = score[np.abs(at - best) > 1.0].max()
+            if score.max() >= self.LEAST_M2 and (score.max() >= self.CLEAR * rest and score.max() >= self.SHARE * a.sum() or abs(ends - best) < self.ENDS_M):
+                return float(best)
+        z = self._feet(tris, guess)
+        if z is None and over >= self.LEAST_M2:                              # one height all round the origin, far from X-Plane's terrain
+            beside = self._round(parts, self.BESIDE_M)
+            if len(beside) >= 24 and np.ptp(np.percentile(beside, [5, 95])) < 1.0 and abs(np.median(beside) - guess) > self.FAR_M:
+                z = float(np.median(beside))
+        return z
 
     def _feet(self, tris, guess):
         """The shaped ground under the model's lowest points, where they stand on its zero height and that ground is level: KPHX's

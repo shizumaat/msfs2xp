@@ -19,6 +19,7 @@ JOIN_M, NEAR_M, STRIP_M = 0.1, 2.0, 0.75     # pieces closer than this are one g
 SPAN_SHARE, ROOM_M, HIGH_M = 0.15, 3.5, 14.0    # a model over two structures ties them; a deck's height over its road
 DECK_M2, LAYER_SHARE, DECK_T_M, BODY_M2 = 400.0, 0.25, 1.2, 60.0
 COMPLEX_M = 150.0
+REACH_M = 90.0             # pavement further from every taxi route, stand and runway is a road or a car park, though it joins the apron
 SAME_DECK_M, CLIMB_M = 0.12, 4.0      # faces of one surface; how far off the ground before it a bridge's deck may lie
 KERB_M, CUT_M, BESIDE_M, UPPER_M = 1.0, 2.5, 3.0, 6.0
 PLANE_M, KINK_M2, JOINT_M, JOINTS = 0.02, 20.0, 4.0, 20     # a floor's corners off its plane; floors that meet, searched round the guess
@@ -66,7 +67,7 @@ def pavement(lines, fwd):
     close()
     g = shapely.union_all([p for p in polys if not p.is_empty], grid_size=0.01); reach = shapely.union_all(seeds + lineal)
     g = shapely.union_all([p for p in shapely.get_parts(g) if p.intersects(reach)])
-    return g, lineal
+    return g, lineal, reach
 
 
 def _runways(lines, fwd):
@@ -334,7 +335,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
     OBJECT_AGL before anything else (the document counts them as such, at their place). terrain(lat, lon) -> the height X-Plane draws;
     facades, agp: {DSF: number}; kept: P.ground's answer, where it is known"""
     apt_lines = list(apt_lines)
-    stack, origin = P.shapes(fc); fwd, back = P.metres(origin); z_at = P._on_shapes(stack); air, lanes = pavement(apt_lines, fwd)
+    stack, origin = P.shapes(fc); fwd, back = P.metres(origin); z_at = P._on_shapes(stack); air, lanes, reach = pavement(apt_lines, fwd); shapely.prepare(reach)
     rows = [(name, n, r) for name, rs in tiles.items() for n, r in enumerate(rs)]
     models = {}
     for name, n, (kind, la, lo, h, z, v, t) in rows:
@@ -520,6 +521,22 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
             a = near[todo.pop()]
             for g in [g for g in left if a.distance(near[g]) < COMPLEX_M and not shapely.shortest_line(a, near[g]).intersects(runways)]:
                 left.discard(g); todo.append(g); group.join((start, g))
+    # ground no object of fixed height stands on: part of the complex beside it, else no level of the package's has to be kept there
+    whole = collections.defaultdict(list)
+    for i, (_, s, _) in enumerate(pieces):
+        if not np.isnan(s.z(np.zeros((1, 2)))[0]):
+            whole[group(i)].append(polys[i])
+    full = {group(g) for g, n in count.items() if n}; ground_of = {g: shapely.union_all(p) for g, p in whole.items() if g in full}
+    for g, p in whole.items():
+        if g in full:
+            continue
+        p = shapely.union_all(p); d, n = min(((a.distance(p), n) for n, a in ground_of.items()), default=(math.inf, None))
+        if d < COMPLEX_M and not shapely.shortest_line(p, ground_of[n]).intersects(runways):
+            group.join((n, g))
+        elif not any(group(i) == g and kind == 'floor' for i, (_, _, kind) in enumerate(pieces)):
+            for i, (a, _, kind) in enumerate(pieces):
+                if group(i) == g:
+                    pieces[i] = (a, P._Shape('building', -math.inf, [a], level(math.nan)), kind)
     owner = {k: group(g) for k, g in owner.items()}
     ids = {}; number = lambda g: ids.setdefault(g, len(ids) + 1)
     for i in range(len(pieces)):
@@ -579,6 +596,12 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
                 if (z < bottom(r) - 1.0).all():
                     add('portal', group(j), r, z, roof=[round(float(x), 3) for x in bottom(r)])
     for g, lines in edges.items():
+        far = [reach.distance(shapely.LineString(e['q'])) > REACH_M for e in lines]
+        for e in (e for e, x in zip(lines, far) if x):
+            add('contact', g, e['q'], e['z'], meets='road')
+        lines = [e for e, x in zip(lines, far) if not x]
+        if not lines:
+            continue
         meets, off_level = _one_pavement(lines)
         for e in meets:
             add('contact', g, e['q'], e['z'], meets='airside')
