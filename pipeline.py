@@ -1450,7 +1450,10 @@ def _seat_on_shapes(placements, authored, stem_of, stems_map, offsets, obj_dir, 
             continue
         parts = meshes(rows)
         seats = seats or msfs_patch.Seats(authored.fc)
-        z = seats.ground(parts, guess); free.append((rows, parts, guess if z is None else z, seats.sure, z is not None))
+        z = seats.ground(parts, guess)
+        if z is None:
+            z = seats.feet(parts)                            # its lowest points on the author's shapes
+        free.append((rows, parts, guess if z is None else z, seats.sure, z is not None))
         if z is not None:
             count += 1
             for _, p in rows:

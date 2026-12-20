@@ -251,6 +251,7 @@ class Seats:
     LEAST_M2, SHARE, CLEAR = 50.0, 0.3, 2.0     # a clear answer: so much area, of all the faces over shapes, against the next best
     FEET_M, FEET_NEAR_M = 0.3, 3.0              # the lowest points, the spread of the ground under them; no further from the terrain
     ENDS_M = 1.0                                # or an answer both ends of the deck give too
+    FEET_N = 3                                  # base points on one height that tell the ground (feet())
     FAR_M, ROUND_M, BESIDE_M, AGREE_M = 3.0, 200.0, 50.0, 0.5       # so far from the terrain only a height the package shapes round the origin counts
 
     def __init__(self, fc):
@@ -261,6 +262,21 @@ class Seats:
         o = self.fwd(np.array([[parts[0][1], parts[0][0]]]))[0]; way = np.arange(0, 2 * math.pi, math.pi / 24); way = np.column_stack([np.cos(way), np.sin(way)])
         z = self.z_at(np.concatenate([o[None], *[o + way * r for r in np.arange(5.0, reach + 1, 5.0)]]))
         return z[~np.isnan(z)]
+
+    def feet(self, parts):
+        """The ground's height MSL from the model's own lowest points: where most of those that lie over the author's shapes find one
+        height (within SAME_M), that is the ground the model was built on. KPHX's taxiway bridges stand on the road under them, their
+        origins beside it, off every shape (owner 2026-12-20: the author's shapes exactly, nothing extended to reach them). None else."""
+        w = np.concatenate([_world(la, lo, h, v, self.fwd) + [0, 0, above] for la, lo, h, above, v, t in parts if len(t)] or [np.zeros((0, 3))])
+        if not len(w):
+            return None
+        low = w[w[:, 2] < w[:, 2].min() + self.FEET_M]; z = self.z_at(low[:, :2]); k = ~np.isnan(z)
+        g = np.sort(z[k] - low[k, 2])                    # the lowest ground its base covers at FEET_N points: a bridge's base on
+        for c in g:                                      # the road it spans, the ramps beside rising into its abutments
+            near = g[(g >= c) & (g <= c + self.SAME_M)]
+            if len(near) >= self.FEET_N:
+                return float(np.median(near))
+        return None
 
     def ground(self, parts, guess):
         """parts: [(lat, lon, heading, height over the ground, vertices, triangles)] of one model; guess: the terrain's height
