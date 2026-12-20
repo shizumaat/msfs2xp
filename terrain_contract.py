@@ -40,7 +40,7 @@ from shapely.geometry import LineString, Polygon
 SCHEMA = 'xptb.authored_ground/2'
 GROUND = ('pad', 'floor')
 SHAPES = {'pad': 'Polygon', 'floor': 'Polygon', 'deck': 'Polygon', 'wall': 'LineString', 'portal': 'LineString', 'contact': 'LineString'}
-OVERLAP_M2, STEP_M, NEAR_M, SLOPE, THIN_M, AWAY_M = 0.5, 0.05, 0.6, 0.05, 0.1, 5.0
+OVERLAP_M2, STEP_M, NEAR_M, SLOPE, THIN_M, AWAY_M = 0.5, 0.05, 0.6, 0.015, 0.1, 5.0
 
 
 def _points(f):
@@ -171,7 +171,7 @@ def check(doc, pack=None, airside=None, routes=None):
             over = np.abs(a[k:k + 500, None, 2] - a[None, :, 2]) - SLOPE * np.hypot(a[k:k + 500, None, 0] - a[None, :, 0], a[k:k + 500, None, 1] - a[None, :, 1])
             count += int((over > STEP_M).sum()); worst = max(worst, (float(over.max()), k))
         if count:
-            bad.append(f'structure {s}: {count // 2} pairs of airside contacts no pavement of {SLOPE:.0%} can join, by up to {worst[0]:.2f} m')
+            bad.append(f'structure {s}: {count // 2} pairs of airside contacts no pavement of {SLOPE:.1%} can join, by up to {worst[0]:.2f} m')
     for n, s, line, xy, z in lines['contact']:
         if airside is not None and doc['features'][n]['properties']['meets'] == 'airside' and line.distance(airside) > AWAY_M:
             bad.append(f'feature {n} (contact) is {line.distance(airside):.0f} m from all airside pavement')

@@ -4128,7 +4128,7 @@ def _run_pipeline(opts, hooks):
                     _shaped["fc"], native_airport_layout.ident if native_airport_layout is not None else "", _rows, _lines,
                     gates=[jetway_rig.placed(_jw, _la, _lo, _h)[:2] for _jw, _la, _lo, _h in jetway_instances],
                     log=lambda m: hooks.log(m, "info"), terrain=_ground_at(ground, xplane_root) if xplane_root is not None else None,
-                    converter=_converter_version(), kept=_shaped.get("kept"))
+                    converter=_converter_version(), kept=_shaped.get("kept"), parts_of=terrain_write.parts_of(dsf_tiles, _rows))
                 for (_name, _k), _objs in zip(_rows.items(), dsf_tiles.values()):
                     for _n, _o in enumerate(_objs):
                         if (_name, _n) in _follow:

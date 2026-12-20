@@ -4,6 +4,7 @@ import concurrent.futures
 import hashlib
 import json
 import math
+import re
 import os
 from pathlib import Path
 
@@ -25,6 +26,7 @@ KERB_M, CUT_M, BESIDE_M, UPPER_M = 1.0, 2.5, 3.0, 6.0
 PLANE_M, KINK_M2, JOINT_M, JOINTS = 0.02, 20.0, 4.0, 20     # a floor's corners off its plane; floors that meet, searched round the guess
 WALL_M, SIDE_M = 0.5, 0.4
 LINE_M = 0.3
+SPAN_M, LINE_DEG, TOUCHES_M, LONG_M = 50.0, 20.0, 0.3, 250.0     # a bridge's spans in line; buildings that touch; a track
 WALL_HIGH_M, BODY_CLOSE_M, BODY_M, LANE_M, DEEP_M = 2.0, 8.0, 3.0, 12.0, 8.0     # a building's walls, their gaps, its least half width; a taxiway's middle; foundations
 
 
@@ -266,18 +268,18 @@ def _edge(line, q, z, g, z_at, kind):
     left = _side(q, g) == 'left'; beyond = m + n * (-1.5 if left else 1.5)
     out = z_at(beyond[None])[0]; level = float(np.interp(0.5, np.linspace(0, 1, len(z)), z))
     weight = line.length * {'deck': 1000.0, 'pad': 1.0, 'floor': 0.2}[kind] * (10.0 if abs(out - level) < P.TOUCH_M else 0.1 if abs(out - level) > CUT_M else 1.0)
-    return {'q': q, 'z': np.asarray(z, float), 'p': p, 'h': C._along(q, z, p), 'weight': weight, 'side': 'left' if left else 'right'}
+    return {'q': q, 'out': out, 'cut': kind == 'floor' and out - level > KERB_M, 'z': np.asarray(z, float), 'p': p, 'h': C._along(q, z, p), 'weight': weight, 'side': 'left' if left else 'right'}
 
 
 def _one_pavement(lines):
     """(the edges of one structure that one pavement can meet without more than C.SLOPE between any two, [(another edge, the
-    pavement's height along it)]). Where two disagree the one with the less to say goes"""
+    pavement's height along it)]). Where two disagree the one with the less to say goes; a road's floor in a cut never counts"""
     p = np.concatenate([e['p'] for e in lines]); h = np.concatenate([e['h'] for e in lines]); of = np.repeat(np.arange(len(lines)), [len(e['p']) for e in lines])
     w = np.array([e['weight'] for e in lines]); clash = np.zeros((len(lines), len(lines)), bool)
     for a in range(0, len(p), 500):
         dist = np.hypot(p[a:a + 500, None, 0] - p[None, :, 0], p[a:a + 500, None, 1] - p[None, :, 1])
         i, j = np.nonzero(np.abs(h[a:a + 500, None] - h[None]) > C.SLOPE * dist + C.STEP_M - 0.002); clash[of[a + i], of[j]] = True
-    clash |= clash.T; inside = clash.diagonal().copy(); np.fill_diagonal(clash, False); left = ~inside
+    clash |= clash.T; inside = clash.diagonal().copy(); np.fill_diagonal(clash, False); left = ~(inside | np.array([e['cut'] for e in lines]))
     while True:
         against = (clash & left[None]) @ w * left
         if not against.any():
@@ -288,7 +290,57 @@ def _one_pavement(lines):
         e = lines[k]
         if good.any():
             out.append((e, h[good][np.argmin(np.hypot(e['q'][:, None, 0] - p[good][None, :, 0], e['q'][:, None, 1] - p[good][None, :, 1]), axis=1)]))
+        elif e['cut']:
+            out.append((e, np.full(len(e['q']), e['out'])))                  # no pavement to go by: the package's ground beside it
     return [lines[k] for k in np.nonzero(left)[0]], out
+
+
+def _samples(parts, box):
+    """Points every metre along the edges of a model's triangles within box"""
+    out = []
+    for w, t in parts:
+        T = w[t]; k = (T[..., 0].max(1) >= box[0]) & (T[..., 0].min(1) <= box[2]) & (T[..., 1].max(1) >= box[1]) & (T[..., 1].min(1) <= box[3]); T = T[k]
+        a, b = T.reshape(-1, 3), T[:, [1, 2, 0]].reshape(-1, 3)
+        if not len(a):
+            continue
+        e = np.unique(np.sort(np.stack([a, b], 1).round(2).view([('', float)] * 3).reshape(-1, 2), axis=1), axis=0).view(float).reshape(-1, 2, 3)
+        n = np.minimum(np.ceil(np.linalg.norm(e[:, 1] - e[:, 0], axis=1)).astype(int), 2000) + 1; i = np.repeat(np.arange(len(e)), n)
+        f = (np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)) / np.maximum(n[i] - 1, 1); q = e[i, 0] + (e[i, 1] - e[i, 0]) * f[:, None]
+        out.append(q[(q[:, 0] >= box[0]) & (q[:, 0] <= box[2]) & (q[:, 1] >= box[1]) & (q[:, 1] <= box[3])])
+    return np.concatenate(out) if out else np.zeros((0, 3))
+
+
+def _neighbours(points, parts, stands, group, log):
+    """Joins the ground of buildings that touch and of a bridge's spans in line (road between them). What is long and narrow (a track,
+    a viaduct) joins nothing by touching: its two ends are different places. Returns how many pairs it joined"""
+    from scipy.spatial import cKDTree
+    keys = [k for k, p in points.items() if stands[k] is not None and np.ptp(p[:, :2], axis=0).max() >= P.BIG_M]; box = []
+    for k in keys:
+        r = shapely.get_coordinates(shapely.MultiPoint(points[k][:, :2]).minimum_rotated_rectangle)
+        if len(r) < 5:
+            box.append(None); continue
+        d = r[1:3] - r[:2]; e = np.hypot(*d.T); i = int(e.argmax()); box.append((shapely.Polygon(r), e[i], e[1 - i], d[i] / e[i], r[:4].mean(0)))
+    keys, box = [k for k, b in zip(keys, box) if b], [b for b in box if b]; done = 0
+    if not keys:
+        return 0
+    tree = shapely.STRtree([b[0] for b in box]); label = lambda k: str(k[0])[:40]
+    for i, j in sorted(zip(*tree.query([b[0] for b in box], predicate='dwithin', distance=SPAN_M))):
+        if i >= j or group(stands[keys[i]]) == group(stands[keys[j]]):
+            continue
+        (g, la, wa, da, ca), (h, lb, wb, db, cb) = box[i], box[j]; a, b = points[keys[i]], points[keys[j]]; why = None
+        line = cb - ca; line = line / max(np.hypot(*line), 1e-9); near = math.cos(math.radians(LINE_DEG))
+        if all(l >= 3 * w and w >= 6 and np.ptp(p[:, 2]) <= 4.0 for l, w, p in ((la, wa, a), (lb, wb, b))) and abs(da @ db) > near \
+                and abs(da @ line) > near and abs(db @ line) > near and abs(a[:, 2].max() - b[:, 2].max()) <= 2.0:
+            why = 'in line with'
+        elif g.distance(h) < TOUCHES_M and not any(l >= LONG_M and l >= 4 * w for l, w in ((la, wa), (lb, wb))):
+            x0, y0, x1, y1 = g.buffer(TOUCHES_M).intersection(h.buffer(TOUCHES_M)).bounds
+            p, q = (_samples(parts[keys[k]], (x0, y0, x1, y1)) for k in (i, j))
+            if len(p) and len(q) and (cKDTree(q).query(p, distance_upper_bound=TOUCHES_M)[0] <= TOUCHES_M).sum() >= 3:
+                why = 'touches'
+        if why:
+            group.join((stands[keys[i]], stands[keys[j]])); done += 1
+            log(f'MSFS terrain 2: {label(keys[i])} {why} {label(keys[j])}: one structure')
+    return done
 
 
 def _corners(pieces):
@@ -328,12 +380,12 @@ def _walls(a, za, b, zb):
     return out
 
 
-def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades=None, agp=None, converter='', kept=None):
+def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades=None, agp=None, converter='', kept=None, parts_of=None):
     """tiles: {DSF path in the pack: [(kind, lat, lon, heading, height, vertices, triangles)] in the order of its rows}, kind 'ground',
     'agl' or 'msl'; vertices None for an object without a mesh. Returns the document, without the DSFs' sha256, the pavement pads stay off, as
     [lon, lat], and {(DSF, row): height over the ground} of the fixed rows that touch none of the ground and the taxi routes: the caller writes those rows
     OBJECT_AGL before anything else (the document counts them as such, at their place). terrain(lat, lon) -> the height X-Plane draws;
-    facades, agp: {DSF: number}; kept: P.ground's answer, where it is known"""
+    facades, agp: {DSF: number}; kept: P.ground's answer, where it is known; parts_of: {(DSF, row): the model the row is a part of}"""
     apt_lines = list(apt_lines)
     stack, origin = P.shapes(fc); fwd, back = P.metres(origin); z_at = P._on_shapes(stack); air, lanes, reach = pavement(apt_lines, fwd); shapely.prepare(reach)
     rows = [(name, n, r) for name, rs in tiles.items() for n, r in enumerate(rs)]
@@ -427,6 +479,16 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
             hit = {i for i, a in share.items() if a > SPAN_SHARE * hull.area}
         if len({group(i) for i in hit}) > 1:
             tied += 1; group.join(hit)
+    # the parts of one model (an object for each material) never come apart
+    whole = collections.defaultdict(list)
+    for key in fixed:
+        name, n = key; kind, la, lo, h, z, _, _ = tiles[name][n]; model = (parts_of or {}).get(key)
+        whole[(model, round(la, 7), round(lo, 7), round(h, 2), round(z, 2)) if model else key].append(key)
+    for keys in whole.values():
+        group.join({stands[k] for k in keys if k in stands})
+    joined = _neighbours({model: np.concatenate([fixed[k] for k in keys]) for model, keys in whole.items()},
+                         {model: [(fixed[k], models[k][6]) for k in keys] for model, keys in whole.items()},
+                         {model: next((stands[k] for k in keys if k in stands), None) for model, keys in whole.items()}, group, log)
     # every object with a fixed height: the ground most of it stands over, else the nearest, else what it stands beside
     owner, loose = {}, []
     large = [k for k in foot if max(np.ptp(fixed[k][:, 0]), np.ptp(fixed[k][:, 1])) >= P.BIG_M]; rest = []
@@ -450,6 +512,13 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
             owner[key] = group(near[0])
         else:
             loose.append(key)
+    for keys in whole.values():
+        own = [k for k in keys if k in owner]
+        if own and len(keys) > 1:
+            g = owner[max(own, key=lambda k: (k in stands, foot[k].area))]
+            for k in keys:
+                owner[k] = g
+    loose = [k for k in loose if k not in owner]
     follow, at_ground = {}, {}
 
     def over_ground(name, n):
@@ -613,7 +682,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
             add('wall', g, e['q'], np.maximum(z, e['z']), foot=[round(float(x), 3) for x in np.minimum(z, e['z'])], low=side, thickness_m=WALL_M, flush=bool(below))
     doc = {'type': 'FeatureCollection', 'schema': C.SCHEMA, 'converter': converter, 'icao': icao,
            'structures': [{'id': n, 'name': f'structure {n}'} for n in sorted(ids.values())], 'objects': objects, 'features': feats}
-    log(f"MSFS terrain 2: {len(ids)} structures ({tied} models tie several grounds together), {dict(collections.Counter(f['properties']['kind'] for f in feats))}, "
+    log(f"MSFS terrain 2: {len(ids)} structures ({tied} models tie several grounds together, {joined} pairs touch or lie in line), {dict(collections.Counter(f['properties']['kind'] for f in feats))}, "
         f"{len(owner)} fixed objects, {len(follow)} off all ground now follow the terrain, "
         f"level of {sum(sources.values())} building groups by {dict(sources)}")
     doc_routes = shapely.transform(shapely.union_all(lanes), back) if lanes else None
@@ -638,6 +707,17 @@ def follow_terrain(doc, tiles, follow):
                     new.append([n, n])
             doc['objects'][name]['fixed'][key] = new
     return order
+
+
+def parts_of(dsf_tiles, names):
+    """{(DSF, row): the MSFS model} for objects made of one model, one for each material: its name up to its id. names: rows' keys"""
+    out = {}
+    for name, objects in zip(names, dsf_tiles.values()):
+        for n, o in enumerate(objects):
+            m = re.match(r'.*?_[0-9a-f]{32}', Path(o.get('name') or '').name)
+            if m:
+                out[name, n] = m.group(0)
+    return out
 
 
 def rows(dsf_tiles, obj_dir):

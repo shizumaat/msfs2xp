@@ -75,6 +75,34 @@ class TestWrite(unittest.TestCase):
         self.assertEqual(W.follow_terrain(doc, tiles, {('a', 0): 2.0}), {'a': [1, 2, 3, 0, 4]})
         self.assertEqual(doc['objects']['a']['fixed'], {'1': [[0, 0], [2, 2]], '2': [[1, 1]]})
 
+    def test_what_shares_a_structure(self):
+        def run(*boxes):
+            group = W._Groups(len(boxes)); mesh = [(v[:, [0, 2, 1]] * [1, -1, 1], t) for v, t in (box(*b) for b in boxes)]; keys = [(str(n),) for n in range(len(boxes))]
+            W._neighbours({k: m[0] for k, m in zip(keys, mesh)}, {k: [m] for k, m in zip(keys, mesh)}, {k: n for n, k in enumerate(keys)}, group, lambda m: None)
+            return len({group(n) for n in range(len(boxes))})
+        self.assertEqual(run((0, 0, 50, 40, 0, 10), (50.1, 10, 90, 30, 0, 8)), 1)            # two halls wall to wall
+        self.assertEqual(run((0, 0, 50, 40, 0, 10), (52, 10, 90, 30, 0, 8)), 2)
+        self.assertEqual(run((0, 0, 50, 40, 0, 10), (50.1, 10, 900, 30, 0, 8)), 2)           # a hall and a track that leads far away
+        self.assertEqual(run((0, 0, 80, 12, 5, 7), (110, 0, 190, 12, 6, 8)), 1)              # two spans of one bridge
+        self.assertEqual(run((0, 0, 80, 12, 5, 7), (110, 0, 190, 12, 12, 14)), 2)            # one road over another
+        self.assertEqual(run((0, 0, 80, 12, 5, 7), (0, 30, 80, 42, 5, 7)), 2)                # side by side
+
+    def test_parts_of_one_model(self):
+        fc, objects, apt = airport(); objects = objects + [('msl', 10, 20, 0, 102.0, *box(600, -300, 630, -270, 0, 5))]
+        for parts in (None, {('a.dsf', 1): 'm', ('a.dsf', 6): 'm'}):                             # the other part stands far from the first
+            doc, _, _, _ = W.build(fc, 'TEST', {'a.dsf': objects}, apt, log=lambda m: None, terrain=lambda la, lo: 99.0, parts_of=parts)
+            f = {n: k for k, runs in doc['objects']['a.dsf']['fixed'].items() for a, b in runs for n in range(a, b + 1)}
+            self.assertEqual(f[1] == f[6], parts is not None)
+
+    def test_airside_edges_lie_within_the_slope(self):
+        def edge(x, z, weight, cut=False):
+            q = np.array([[x, 0.0], [x, 10.0]]); return {'q': q, 'p': q, 'h': np.full(2, z), 'z': np.full(2, z), 'weight': weight, 'cut': cut, 'out': 9.0, 'side': 'left'}
+        a, b, c = edge(0, 10.0, 5), edge(100, 11.4, 1), edge(100, 13.0, 1)
+        self.assertEqual(len(W._one_pavement([a, b])[0]), 2); meets, off = W._one_pavement([a, c])
+        self.assertTrue(meets == [a] and off[0][0] is c)
+        meets, off = W._one_pavement([edge(0, 5.0, 100, True)]); self.assertEqual((meets, off[0][1].tolist()), ([], [9.0, 9.0]))
+
+
 
 class TestSide(unittest.TestCase):
     def test_pieces_that_cross(self):
