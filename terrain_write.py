@@ -660,8 +660,8 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         if g in mixed and key in fixed:
             both[g].append((fixed[key], models[key][6]))
     for g, members in mixed.items():
-        if g not in with_rows:
-            continue
+        if g not in with_rows or ONE_UNIT:     # one unit: ground the author left unshaped gets no guessed height (KPHX's fire
+            continue                           # station got the road's, 6 m under the apron it stands at)
         area = shapely.union_all([polys[i] for i in members]); c = back(shapely.get_coordinates(area.centroid))[0]
         ws = [(follows[k][1], follows[k][2]) for k in boxes.query(area, predicate='intersects')]
         beside = [float(np.median(pieces[j][1].z(shapely.get_coordinates(polys[j])))) for i in members
