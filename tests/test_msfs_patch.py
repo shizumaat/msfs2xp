@@ -151,6 +151,28 @@ class TestPatch(unittest.TestCase):
         self.assertAlmostEqual(seats.ground([part], 182.4), 171.8, delta=0.3)
         self.assertIsNone(seats.ground([(10.005, *part[1:])], 182.4))       # nowhere near shaped ground
 
+    def test_a_raised_track_joins_the_next_one(self):
+        """KDFW's Skylink: its point lies on terrain 7 m over the author's; the railway it runs on into and the ground beside that point agree"""
+        import msfs_patch, pipeline
+        from types import SimpleNamespace as NS
+        def deck(x0, x1):
+            x = np.arange(x0, x1 + 1, 5.0); k = len(x); v = np.concatenate([np.column_stack([np.r_[x, x], np.full(2 * k, y), np.repeat([-3.0, 3.0], k)]) for y in (10.0, 8.5)])
+            t = np.array([q for i in range(k - 1) for q in ((i, i + 1, i + k), (i + 1, i + k + 1, i + k))]); return v, np.concatenate([t, t + 2 * k])
+        ground = [{'type': 'Feature', 'properties': {'kind': 'flatten', 'layer': 1, 'z_m': 175.0, 'falloff_m': 1.0}, 'geometry': {
+            'type': 'Polygon', 'coordinates': [[(19.9995, 10.0), (19.9999, 10.0), (19.9999, 10.001), (19.9995, 10.001), (19.9995, 10.0)]]}}]
+        models = {'track': deck(0, 100), 'rail': deck(70, 200)}
+        for beside, found in ((ground, 1), ([], 0)):
+            seats = msfs_patch.Seats({'features': beside or [{**ground[0], 'geometry': {'type': 'Polygon', 'coordinates': [[(21.0, 10.0), (21.001, 10.0), (21.001, 10.001), (21.0, 10.0)]]}}]})
+            p, r = ({'lat': 10.0005, 'lon': 20.0} for _ in range(2)); r['ground_z'] = 175.0
+            parts = lambda rows: [(10.0005, 20.0, 0.0, 15.0, *models[s]) for s, _ in rows]
+            rows = [('track', p)]; authored = NS(core_at=lambda la, lo: None)
+            n = pipeline._join_raised([(rows, parts(rows), 182.2)], {1: rows, 2: [('rail', r)]}, authored, seats, {}, lambda s: True, parts)
+            self.assertEqual(n, found)
+            if found:
+                self.assertAlmostEqual(p['ground_z'], 175.0, delta=0.05)
+            else:
+                self.assertNotIn('ground_z', p)                                # the joint alone does not tell
+
     def test_a_far_height_has_to_be_round_the_origin(self):
         """KPHX's Sky Train: its track, 8 m up, level with a plateau far from its origin; the ground there is the terrain's"""
         import msfs_patch

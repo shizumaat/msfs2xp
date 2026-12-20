@@ -1411,7 +1411,7 @@ def _seat_on_shapes(placements, authored, stem_of, stems_map, offsets, obj_dir, 
     the ground's height (msfs_patch.Seats). What stands on one point (a split model's pieces, its distant version, its clutter) has one
     ground. Returns how many points."""
     import msfs_patch
-    whole, seats, count = {}, None, 0
+    whole, seats, count, loose = {}, None, 0, []
     for p in placements:
         if p.get("lat") is None or p.get("is_agl") is False or "ground_lat" in p:
             continue
@@ -1425,6 +1425,18 @@ def _seat_on_shapes(placements, authored, stem_of, stems_map, offsets, obj_dir, 
             e = terrain_fit.model_extent(obj_dir, stems_map[stem])
             extents[stem] = e is not None and max(e["x1"] - e["x0"], e["z1"] - e["z0"]) >= msfs_patch.BIG_M
         return extents[stem]
+
+    def meshes(rows):
+        parts = []
+        for stem, p in rows:
+            if distance_models.is_far(stem):
+                continue
+            mx, my, mz = offsets.get(stem.lower(), (0.0, 0.0, 0.0)); hdg = p["hdg"]
+            la, lo = geo_transform.local_offset_to_latlon(p["lat"], p["lon"], hdg, mx, mz)
+            for ir in (terrain_fit._load_ir(Path(obj_dir), s) for s in stems_map[stem]):
+                if ir is not None and not ir.draped and len(ir.indices):
+                    parts.append((la, lo, hdg, (p.get("height_offset") or 0.0) + my, np.asarray(ir.positions), np.asarray(ir.indices).reshape(-1, 3)))
+        return parts
     for rows in whole.values():
         if not any(p.get("_split") or large(stem) for stem, p in rows):
             continue
@@ -1436,21 +1448,59 @@ def _seat_on_shapes(placements, authored, stem_of, stems_map, offsets, obj_dir, 
         guess = terrain(lat, lon)
         if guess is None:
             continue
-        parts = []
-        for stem, p in rows:
-            if distance_models.is_far(stem):
-                continue
-            mx, my, mz = offsets.get(stem.lower(), (0.0, 0.0, 0.0)); hdg = p["hdg"]
-            la, lo = geo_transform.local_offset_to_latlon(p["lat"], p["lon"], hdg, mx, mz)
-            for ir in (terrain_fit._load_ir(Path(obj_dir), s) for s in stems_map[stem]):
-                if ir is not None and not ir.draped and len(ir.indices):
-                    parts.append((la, lo, hdg, (p.get("height_offset") or 0.0) + my, np.asarray(ir.positions), np.asarray(ir.indices).reshape(-1, 3)))
+        parts = meshes(rows)
         seats = seats or msfs_patch.Seats(authored.fc)
         z = seats.ground(parts, guess)
         if z is not None:
             count += 1
             for _, p in rows:
                 p["ground_z"] = z
+        elif above >= authored.RAISED_M:
+            loose.append((rows, parts, guess))
+    return count + _join_raised(loose, whole, authored, seats, containers, large, meshes)
+
+
+def _join_raised(loose, whole, authored, seats, containers, large, meshes):
+    """Sets p["ground_z"] on raised models over ground no shape covers, from the models of known ground they run on into
+    (msfs_patch.joint_step). KDFW's Skylink track counts its 15 m from a point 145 m beside it, where X-Plane's terrain lay 7 m over the
+    author's. The joint alone does not tell, garages side by side step by a storey: the height has to be what the package gives
+    the ground beside that point too, or be no more off than terrains differ. Returns how many."""
+    if not loose:
+        return 0
+    import msfs_patch
+    import numpy as np
+
+    def faces(parts, ground):
+        tris = [np.take(msfs_patch._world(la, lo, h, v, seats.fwd) + [0, 0, above + ground], t, axis=0) for la, lo, h, above, v, t in parts if len(t)]
+        return msfs_patch.level_faces(tris) if tris else None
+    waiting = [(rows, f, guess) for rows, parts, guess in loose if (f := faces(parts, guess)) is not None and len(f[0])]
+    boxes = [(f[0][:, :2].min(0) - msfs_patch.JOINT_REACH_M, f[0][:, :2].max(0) + msfs_patch.JOINT_REACH_M) for _, f, _ in waiting]
+    mine = {id(rows) for rows, _, _ in waiting}; known = []
+    for rows in whole.values():
+        if id(rows) in mine or not any(large(stem) for stem, _ in rows):
+            continue
+        p = rows[0][1]; core = authored.core_at(p["lat"], p["lon"]); ground = p["ground_z"] if "ground_z" in p else core[2] if core else None
+        if ground is None:
+            ground = next((z for (a, o), z in containers.items() if abs(a - p["lat"]) < 1e-4 and abs(o - p["lon"]) < 1e-4), None)
+        f = faces(meshes(rows), ground) if ground is not None else None
+        if f is not None and len(f[0]) and any((f[0][:, :2].min(0) < hi).all() and (f[0][:, :2].max(0) > lo).all() for lo, hi in boxes):
+            known.append(f)
+    count = 0
+    while waiting and known:
+        c, a = (np.concatenate(x) for x in zip(*known)); found = None
+        for k, (rows, f, guess) in enumerate(waiting):
+            step = msfs_patch.joint_step(f, (c, a))
+            if step is None:
+                continue
+            p = rows[0][1]; beside = seats._round([(p["lat"], p["lon"])], 50.0)
+            if abs(step) < 1.5 or len(beside) and np.abs(beside - guess - step).min() < 0.5:
+                found = k, step
+                break
+        if found is None:
+            break
+        k, step = found; rows, f, guess = waiting.pop(k); known.append((f[0] + [0, 0, step], f[1])); count += 1
+        for _, p in rows:
+            p["ground_z"] = guess + step
     return count
 
 

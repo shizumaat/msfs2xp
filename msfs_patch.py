@@ -316,6 +316,36 @@ class Seats:
         return out
 
 
+JOINT_REACH_M, JOINT_ALIKE, JOINT_MAX_M, JOINT_M2, JOINT_BIN_M = 6.0, 0.8, 15.0, 100.0, 0.2
+
+
+def level_faces(tris):
+    """(centres, areas) of the level triangles of a model, world metres"""
+    t = np.concatenate(tris); n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]); a = np.linalg.norm(n, axis=1) / 2; k = (np.abs(n[:, 2]) > 1.9 * a) & (a > 0.3)
+    return t[k].mean(1), a[k]
+
+
+def joint_step(loose, fixed):
+    """How far a model has to rise (negative: sink) to meet models of known height it runs on into, by the level faces of one size
+    lying beside each other: a track's deck, its kerbs and its underside all step by the same height. None where they do not say
+    so plainly. loose, fixed: level_faces()."""
+    c, a = loose; d, b = fixed
+    if len(a) < 3 or len(b) < 3:
+        return None
+    i, j = shapely.STRtree(shapely.points(d[:, :2])).query(shapely.points(c[:, :2]), predicate='dwithin', distance=JOINT_REACH_M)
+    step = d[j, 2] - c[i, 2]; k = (np.abs(step) < JOINT_MAX_M) & (a[i] > JOINT_ALIKE * b[j]) & (b[j] > JOINT_ALIKE * a[i])
+    step, w = step[k], np.minimum(a[i], b[j])[k]
+    if not len(step):
+        return None
+    o = np.argsort(step); step, run = step[o], np.r_[0, np.cumsum(w[o])]
+    at = np.arange(-JOINT_MAX_M, JOINT_MAX_M, JOINT_BIN_M); near = run[np.searchsorted(step, at + 0.4)] - run[np.searchsorted(step, at - 0.4)]
+    best = at[near.argmax()]; rest = near[np.abs(at - best) > 1.0].max()
+    if near.max() < JOINT_M2 or near.max() < 2 * rest:
+        return None
+    k = np.abs(step - best) < 0.4
+    return float(np.average(step[k], weights=w[o][k]))
+
+
 CUT_M, ROOM_M, FLOOR_M, CUT_SHARE, CUT_M2 = 2.5, 3.5, 2.5, 0.25, 200.0
 
 
