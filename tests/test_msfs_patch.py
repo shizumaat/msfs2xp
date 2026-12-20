@@ -91,6 +91,7 @@ class TestPatch(unittest.TestCase):
 
     def test_only_the_ground_under_big_models(self):
         """A 60 m hall on a 330 m plate: flat under it, interior too, nothing around it; small ones leave no mark"""
+        import msfs_patch; msfs_patch.WHOLE = False; self.addCleanup(setattr, msfs_patch, 'WHOLE', True)
         import msfs_patch
         with mock.patch.object(M, 'decode_package', return_value=[_plate(10.0, 20.0, 0.003, 100.0)]):
             fc = M.authored_ground(M.decode_package('x'), 'TEST')

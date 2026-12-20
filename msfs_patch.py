@@ -26,6 +26,7 @@ SNAP_M = 0.01
 BIG_M, TOUCH_M, CELL_M = 16.0, 0.6, 2.0     # a model this long is stood on its own ground; within this of the ground it touches it
 CLOSE_M, GATE_M, LEAST_PAD_M2 = 15.0, 35.0, 60.0    # gaps between touching parts are filled; ground kept round a jetway
 LEAST_M2, LEAST_WIDTH_M = 2.0, 0.3       # pieces smaller than this are left to the terrain
+WHOLE = True        # owner 2026-12-20: all the author's ground is kept, not only what models stand on (ground() is then unused)
 
 
 def _thin(t, v, tol):
@@ -63,9 +64,9 @@ def _ramp(xyz, width):
     if len(xy) < 2 or width < 1.0:
         return None
     s = np.r_[0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]; line = LineString(xy)
-    # square ends, but not on a strip wider than it is long (KPHX: 210 m wide, 11 m long; its ends would cover 105 m of the deck
-    # level beside it, owner 2026-12-20)
-    area = line.buffer(width / 2, cap_style='square' if width <= line.length else 'flat', join_style='mitre')
+    # ends exactly where the author's line ends: nothing added past them (owner 2026-12-20, after square ends of half the width
+    # covered KPHX's deck level with a 210 m wide road strip)
+    area = line.buffer(width / 2, cap_style='flat', join_style='mitre')
     z = lambda q: np.interp(shapely.line_locate_point(line, shapely.points(q)), s, xyz[:, 2])
     cuts = []
     for k in _thin(s, xyz[:, 2], LINE_TOL_M):
@@ -428,7 +429,8 @@ def open_cuts(fc, models):
 
 def object_ground(fc, models, gates=()):
     """(ground() of the shapes of fc, f(lat, lon) -> whether a point is on it)"""
-    stack, origin = shapes(fc); kept = ground(stack, origin, models, gates); fwd = metres(origin)[0]
+    stack, origin = shapes(fc); fwd = metres(origin)[0]
+    kept = shapely.union_all([s.area for s in stack]) if WHOLE else ground(stack, origin, models, gates)
     shapely.prepare(kept)
     return kept, lambda lat, lon: bool(shapely.contains_xy(kept, *fwd(np.array([[lon, lat]]))[0]))
 

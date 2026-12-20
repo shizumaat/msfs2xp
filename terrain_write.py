@@ -690,7 +690,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         p = shapely.union_all(p); d, n = min(((a.distance(p), n) for n, a in ground_of.items()), default=(math.inf, None))
         if d < COMPLEX_M and not shapely.shortest_line(p, ground_of[n]).intersects(runways):
             group.join((n, g))
-        elif not any(group(i) == g and kind == 'floor' for i, (_, _, kind) in enumerate(pieces)):
+        elif not ONE_UNIT and not any(group(i) == g and kind == 'floor' for i, (_, _, kind) in enumerate(pieces)):
             for i, (a, _, kind) in enumerate(pieces):
                 if group(i) == g:
                     pieces[i] = (a, P._Shape('building', -math.inf, [a], level(math.nan)), kind)

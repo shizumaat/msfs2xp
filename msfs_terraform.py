@@ -376,9 +376,9 @@ class AuthoredGround:
                 if _inside((lat, lon), [(b, a) for a, b in g[:-1]]): return fid, kind, z
             else:
                 fwd, _ = _enu(lat, lon); xy = np.array([fwd(b, a) for a, b in g[:, :2]])
-                cap = w / 2 if w <= float(np.hypot(*np.diff(xy, axis=0).T).sum()) else 0.0     # none on a strip wider than long
+                cap = 0.0                                   # the author's line ends where it ends (owner 2026-12-20)
                 for i in range(len(xy) - 1):
-                    # square caps: the segment extended by W/2 at each end of the line, W wide
+                    # the segment, W wide; nothing past its ends
                     a, b = xy[i], xy[i + 1]; d = b - a; L = float(np.hypot(*d)) or 1e-9; u = d / L
                     s_ = float(-(a @ u)); off = abs(float(a[0] * u[1] - a[1] * u[0]))
                     lo_ = -cap if i == 0 else 0.0; hi_ = L + cap if i == len(xy) - 2 else L
