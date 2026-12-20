@@ -28,7 +28,9 @@ Every feature has properties.kind and properties.structure (an id):
            No two airside contacts of a structure differ by more than SLOPE of their distance: what lies beside pavement at another
            level has a wall there
 Pads and floors never overlap, and stay off taxiways, aprons and runways except under a deck or inside a building's walls (packages
-draw the apron on under those: there the pad counts, not the pavement)."""
+draw the apron on under those: there the pad counts, not the pavement).
+With all the author's ground as one unit (the converter's first version) pads and floors also lie under the aprons and taxiways the
+package shaped, never on runways: the pavement the file then names as airside is what lies outside the author's ground."""
 import hashlib
 import math
 from pathlib import Path

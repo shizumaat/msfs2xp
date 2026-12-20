@@ -79,6 +79,15 @@ def _runways(lines, fwd):
     return shapely.union_all([LineString(fwd(np.array([[float(w[10]), float(w[9])], [float(w[19]), float(w[18])]]))) for w in ends] or [Polygon()])
 
 
+def _runway_areas(lines, fwd):
+    """the runways of an apt.dat's lines, as their paved strips"""
+    out = []
+    for w in (l.split() for l in lines if l.startswith('100 ')):
+        line = LineString(fwd(np.array([[float(w[10]), float(w[9])], [float(w[19]), float(w[18])]])))
+        out.append(line.buffer(float(w[1]) / 2, cap_style='flat'))
+    return shapely.union_all(out) if out else Polygon()
+
+
 class _Groups:
     def __init__(self, n):
         self.up = list(range(n))
@@ -510,10 +519,20 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
     # a taxi route on the package's ground without a bridge (the slabs before a bridge, where apt.dat has no pavement) is pavement too
     ways = shapely.union_all(lanes).buffer(LANE_M, cap_style='flat').intersection(shapely.union_all([s.area for s in stack if s.kind != 'flatten' or s.cut])) if lanes else Polygon()
     air = shapely.union_all([air, ways], grid_size=0.01)
-    off = air.difference(shapely.union_all([cover, body, *[s.area for s in extra]])); pieces, done = [], Polygon()     # (polygon, shape, kind)
+    if ONE_UNIT:                     # all the author's ground, under aprons and taxiways too; never on a runway
+        strips = _runway_areas(apt_lines, fwd); author = shapely.union_all([s.area for s in stack])
+        if author.intersection(strips).area > 1.0:
+            c = back(shapely.get_coordinates(author.intersection(strips).representative_point()))[0]
+            log(f'MSFS terrain 2: {author.intersection(strips).area:.0f} m2 of the package\'s ground lie on runways (e.g. {c[1]:.5f}, {c[0]:.5f}): left out')
+        off = air.difference(shapely.union_all([author, cover, body, *[s.area for s in extra]]))
+        clip = lambda a: a.difference(strips)
+    else:
+        off = air.difference(shapely.union_all([cover, body, *[s.area for s in extra]]))
+        clip = lambda a: a.intersection(kept).difference(off)
+    pieces, done = [], Polygon()                                             # (polygon, shape, kind)
     for s in stack:
         area = s.area.difference(done); done = shapely.union_all([done, s.area])
-        area = area.intersection(kept).difference(off)
+        area = clip(area)
         for piece in s.pieces if len(s.pieces) > 1 else [area]:
             for q in P._polygons(piece.intersection(area) if len(s.pieces) > 1 else piece):
                 for g in P._no_holes(q):
