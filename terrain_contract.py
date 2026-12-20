@@ -40,7 +40,7 @@ from shapely.geometry import LineString, Polygon
 SCHEMA = 'xptb.authored_ground/2'
 GROUND = ('pad', 'floor')
 SHAPES = {'pad': 'Polygon', 'floor': 'Polygon', 'deck': 'Polygon', 'wall': 'LineString', 'portal': 'LineString', 'contact': 'LineString'}
-OVERLAP_M2, STEP_M, NEAR_M, SLOPE = 0.5, 0.05, 0.6, 0.05
+OVERLAP_M2, STEP_M, NEAR_M, SLOPE, THIN_M, AWAY_M = 0.5, 0.05, 0.6, 0.05, 0.1, 5.0
 
 
 def _points(f):
@@ -117,7 +117,7 @@ def check(doc, pack=None, airside=None, routes=None):
         extra = {'wall': 'foot', 'portal': 'roof', 'deck': 'under'}.get(kind)
         if extra and (len(p.get(extra) or []) != len(xy) or (np.sign(np.array(z) - p[extra]) == (1 if kind == 'portal' else -1)).any()):
             bad.append(f"{what}: '{extra}' needs a height at each point, on the right side of the line's own"); continue
-        if kind == 'wall' and (p.get('low') not in ('left', 'right') or not p.get('thickness_m', 0) > 0):
+        if kind == 'wall' and (p.get('low') not in ('left', 'right') or not p.get('thickness_m', 0) >= THIN_M):
             bad.append(f'{what}: which side is low, and how thick it is'); continue
         if kind == 'contact' and p.get('meets') not in ('airside', 'road'):
             bad.append(f"{what}: what it meets"); continue
@@ -172,6 +172,43 @@ def check(doc, pack=None, airside=None, routes=None):
             count += int((over > STEP_M).sum()); worst = max(worst, (float(over.max()), k))
         if count:
             bad.append(f'structure {s}: {count // 2} pairs of airside contacts no pavement of {SLOPE:.0%} can join, by up to {worst[0]:.2f} m')
+    for n, s, line, xy, z in lines['contact']:
+        if airside is not None and doc['features'][n]['properties']['meets'] == 'airside' and line.distance(airside) > AWAY_M:
+            bad.append(f'feature {n} (contact) is {line.distance(airside):.0f} m from all airside pavement')
+    plane = lambda g, q: float(g[4][0] if np.ptp(g[4]) < 1e-6 else np.r_[q - g[3].mean(0), 1] @ np.linalg.lstsq(
+        np.column_stack([g[3] - g[3].mean(0), np.ones(len(g[3]))]), np.array(g[4]), rcond=None)[0])
+    for n, s, line, xy, z in lines['wall']:                                  # the ground on the low side is at the foot, not at the top
+        p = doc['features'][n]['properties']; right = wrong = 0.0
+        for i in range(len(xy) - 1):
+            d = xy[i + 1] - xy[i]; size = float(np.hypot(*d)); top, foot = (z[i] + z[i + 1]) / 2, (p['foot'][i] + p['foot'][i + 1]) / 2
+            if size < 0.5 or top - foot < 0.3:
+                continue
+            n_ = np.array([-d[1], d[0]]) / size * (1 if p['low'] == 'left' else -1)
+            for out in (0.03, p['thickness_m'] + 0.1):                       # right beside the line, else past a gap
+                q = (xy[i] + xy[i + 1]) / 2 + n_ * out
+                beside = [k for k in tree.query(shapely.Point(q), predicate='intersects') if ground[k][1] == s and ground[k][4] is not None]
+                if beside:
+                    break
+            for k in beside:
+                if abs(plane(ground[k], q) - foot) <= abs(plane(ground[k], q) - top):
+                    right += size
+                else:
+                    wrong += size
+        if wrong > right:
+            bad.append(f'feature {n} (wall): the ground on its low side is at its top')
+    for n, s, g, xy, z in decks:
+        under = doc['features'][n]['properties']['under']
+        for k in tree.query(g, predicate='intersects'):
+            m, t, h, xy2, z2 = ground[k]; both = g.intersection(h)
+            if both.area < 5.0:
+                continue
+            if s != t:
+                bad.append(f'feature {n} (deck) of structure {s} lies over feature {m} of structure {t}')
+            if z2 is None:
+                continue
+            q = np.array(both.representative_point().coords[0]); low = plane(ground[k], q); floor_at = _along(xy, under, q[None])[0]; top = _along(xy, z, q[None])[0]
+            if floor_at < low < top - 0.5:
+                bad.append(f'feature {m} stands {low - floor_at:.2f} m into the deck over it, feature {n}')
     if routes is not None:
         for n, _, g, _, _ in ground:
             x = g.intersection(routes).difference(cover.buffer(NEAR_M))

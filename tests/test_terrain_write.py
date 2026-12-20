@@ -76,5 +76,16 @@ class TestWrite(unittest.TestCase):
         self.assertEqual(doc['objects']['a']['fixed'], {'1': [[0, 0], [2, 2]], '2': [[1, 1]]})
 
 
+class TestSide(unittest.TestCase):
+    def test_over_the_whole_line(self):
+        """KPHX: a hooked first piece put the low side of a 53 m wall on its high side; KDFW: a ring round a building"""
+        import shapely
+        road = shapely.box(0, -10, 50, 0)
+        self.assertEqual(W._side([(0.0, -0.02), (0.0, 0.0), (50.0, 0.0)], road), 'right')
+        ring = [(0, 0), (80, 0), (80, 60), (0, 60), (0, 0)]
+        self.assertEqual(W._side(ring, shapely.box(0, 0, 80, 60)), 'left')
+        self.assertEqual(W._side(ring, shapely.box(-20, -20, 100, 80).difference(shapely.box(0, 0, 80, 60))), 'right')
+
+
 if __name__ == '__main__':
     unittest.main()

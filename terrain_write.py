@@ -20,7 +20,7 @@ COMPLEX_M = 150.0
 SAME_DECK_M, CLIMB_M = 0.12, 4.0      # faces of one surface; how far off the ground before it a bridge's deck may lie
 KERB_M, CUT_M, BESIDE_M, UPPER_M = 1.0, 2.5, 3.0, 6.0
 PLANE_M, KINK_M2, JOINT_M, JOINTS = 0.02, 20.0, 4.0, 20     # a floor's corners off its plane; floors that meet, searched round the guess
-WALL_M = 0.5
+WALL_M, SIDE_M = 0.5, 0.4
 LINE_M = 0.3
 WALL_HIGH_M, BODY_CLOSE_M, BODY_M, LANE_M, DEEP_M = 2.0, 8.0, 3.0, 12.0, 8.0     # a building's walls, their gaps, its least half width; a taxiway's middle; foundations
 
@@ -246,10 +246,18 @@ def _chains(g):
     return _parts(ops.linemerge(g)) if len(g) > 1 else _parts(shapely.union_all(g)) if g else []
 
 
+def _side(q, g):
+    """On which side of the line q the piece g lies, over the line's whole length"""
+    q = shapely.get_coordinates(shapely.segmentize(shapely.LineString(q), 5.0)); d = np.diff(q, axis=0); size = np.hypot(*d.T); long = size > 1e-6
+    m = (q[:-1] + q[1:])[long] / 2; n = np.column_stack([-d[:, 1], d[:, 0]])[long] / size[long, None] * SIDE_M
+    left, right = (float(size[long][shapely.intersects(g, shapely.points(m + k * n))].sum()) for k in (1, -1))
+    return 'left' if left > right else 'right'
+
+
 def _edge(line, q, z, g, z_at, kind):
     """What _one_pavement needs of an edge where a piece g (kind) and aircraft pavement lie side by side"""
     p = shapely.get_coordinates(shapely.segmentize(line, 10.0)); m, d = (q[0] + q[1]) / 2, q[1] - q[0]; n = np.array([-d[1], d[0]]) / max(np.hypot(*d), 1e-9)
-    left = g.distance(shapely.Point(m + n * 0.2)) < g.distance(shapely.Point(m - n * 0.2)); beyond = m + n * (-1.5 if left else 1.5)
+    left = _side(q, g) == 'left'; beyond = m + n * (-1.5 if left else 1.5)
     out = z_at(beyond[None])[0]; level = float(np.interp(0.5, np.linspace(0, 1, len(z)), z))
     weight = line.length * {'deck': 1000.0, 'pad': 1.0, 'floor': 0.2}[kind] * (10.0 if abs(out - level) < P.TOUCH_M else 0.1 if abs(out - level) > CUT_M else 1.0)
     return {'q': q, 'z': np.asarray(z, float), 'p': p, 'h': C._along(q, z, p), 'weight': weight, 'side': 'left' if left else 'right'}
@@ -306,9 +314,8 @@ def _walls(a, za, b, zb):
                 run.append(k); continue
             if run:
                 r = q[run[0]:run[-1] + 2]; s = sign[run[0]]; hi, lo = (za(r), zb(r)) if s > 0 else (zb(r), za(r))
-                low = b if s > 0 else a; m = (r[0] + r[1]) / 2; n = np.array([-(r[1] - r[0])[1], (r[1] - r[0])[0]]); n /= max(np.hypot(*n), 1e-9)
-                side = 'left' if low.distance(shapely.Point(m + n * 0.2)) < low.distance(shapely.Point(m - n * 0.2)) else 'right'
-                out.append((r, np.maximum(hi, lo), np.minimum(hi, lo), side))
+                low = b if s > 0 else a
+                out.append((r, np.maximum(hi, lo), np.minimum(hi, lo), _side(r, low)))
             run = [k] if k < len(sign) and sign[k] else []
     return out
 

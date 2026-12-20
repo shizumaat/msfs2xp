@@ -58,6 +58,13 @@ class TestContract(unittest.TestCase):
         self.assertIn('a pad without one', self.wrong(lambda d, f: f[0]['properties'].update(z=None)))
         self.assertIn('off one plane', self.wrong(lambda d, f: f[1]['geometry']['coordinates'][0][2].__setitem__(2, 97.0)))
 
+    def test_walls_and_decks(self):
+        self.assertIn('low side is at its top', self.wrong(lambda d, f: f[3]['properties'].update(low='right')))
+        self.assertIn('how thick', self.wrong(lambda d, f: f[3]['properties'].update(thickness_m=0.01)))
+        self.assertIn('from all airside pavement', self.wrong(lambda d, f: None, airside=box(5000, 0, 5100, 100)))
+        self.assertIn('into the deck', self.wrong(lambda d, f: f[4]['properties'].update(under=[95.5] * 5)))
+        self.assertIn('of structure 2 lies over', self.wrong(lambda d, f: (d['structures'].append({'id': 2, 'name': 'b'}), f[4]['properties'].update(structure=2))))
+
     def test_ground_without_a_level(self):
         self.assertEqual(self.wrong(lambda d, f: (d.update(features=[f[0]]), f[0]['properties'].update(z=None), d.update(objects={}))), '')
 

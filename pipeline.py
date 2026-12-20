@@ -1333,6 +1333,11 @@ def _converter_version():
     """The commit of this converter: the app says it, else git, else ''"""
     if os.environ.get("MSFS2XP_COMMIT"):
         return os.environ["MSFS2XP_COMMIT"]
+    if getattr(sys, "frozen", False):                        # XPAirportBuilder lists there what it was built from
+        try:
+            return str(json.loads((Path(sys._MEIPASS) / "BUILD_INFO").read_text()).get("msfs2xp") or "")[:10]
+        except (AttributeError, OSError, ValueError):
+            return ""
     try:
         import subprocess
         return subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "--short=10", "HEAD"],
