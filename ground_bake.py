@@ -550,11 +550,16 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         if c.size == 0 or (c > 0).mean() < .3: return None     # not the package's mesh ground: the caller decides
         return TRANSPARENT_SURFACE      # under the package's mesh ground: its traced pavement (pavement()) stands for it
 
+    traced = {}
+
     def pavement(exclude=()):
         """The package's own pavement mesh outline as X-Plane pavement: [(surface, outer ring, [holes], texture heading)] in (lat, lon),
         the concrete's joints as the package's texture runs (a second direction gets its own piece, first in the list: drawn on top),
         concrete where the base material is light, asphalt where dark; exclude: [(lat, lon) rings] cut out (runways)."""
         import pave_trace
+        key = tuple(tuple((round(float(a), 9), round(float(b), 9)) for a, b in ring) for ring in exclude)
+        if key in traced:                                  # asked twice: for msfs_terrain.geojson, then for apt.dat (100 s at KDFW)
+            return list(traced[key])
         base = (cls == 1) | (cls == 2)
         for ring in exclude:
             base &= ~_ring_mask(ring)
@@ -579,6 +584,7 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
                     out += [(surface, [_ll(p) for p in o], [[_ll(p) for p in h] for h in hs], way) for o, hs in trace(part)]
             out += whole
         log(f'Ground bake: package pavement traced into {len(out)} X-Plane pavement polygon(s).', 'info')
+        traced[key] = tuple(out)
         return out
 
     def _ll(p):
