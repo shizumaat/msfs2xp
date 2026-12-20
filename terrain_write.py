@@ -152,6 +152,9 @@ def _joint_level(loose, fixed, guess):
     return float(np.median([x for x in d if abs(x - best) < 0.15]))
 
 
+_SPREAD = np.array([(a, b, 6 - a - b) for a in range(7) for b in range(7 - a)], float) / 6     # points over a triangle
+
+
 def _decks(models, z_at, lanes, surface_at):
     """[(polygon, f(points) -> its top, f(points) -> its underside)]: what taxiways cross over ground the package shapes"""
     if not lanes:
@@ -163,8 +166,8 @@ def _decks(models, z_at, lanes, surface_at):
         T, a = _level(w, t)
         if not len(T):
             continue
-        over = T[:, :, 2].reshape(-1) - z_at(T[:, :, :2].reshape(-1, 2)); over = np.column_stack([over.reshape(-1, 3), T[:, :, 2].mean(1) - z_at(T[:, :, :2].mean(1))])
-        k = ((over > ROOM_M) & (over < HIGH_M)).any(axis=1)          # a slab half on the apron, half over the road: both its triangles
+        q = np.einsum('sk,tkd->tsd', _SPREAD, T); over = (q[..., 2] - z_at(q[..., :2].reshape(-1, 2)).reshape(len(T), -1))
+        k = ((over > ROOM_M) & (over < HIGH_M)).any(axis=1)          # a slab over a road only between its corners: KPHX TaxiwayBridgeC
         tris.append(T[k])
     tris = np.concatenate(tris) if tris else np.zeros((0, 3, 3))
     if not len(tris):
@@ -263,11 +266,18 @@ def _side(q, g):
     return 'left' if left > right else 'right'
 
 
-def _level_with(q, z, g, z_at):
-    """The runs of the line q (on the edge of g) where the ground just outside lies within CUT_M of z(points)"""
+def _level_with(q, z, g, z_at, lanes=None):
+    """The runs of the line q (on the edge of g) where the ground just outside lies within CUT_M of z(points). Where the package
+    shapes none there (KPHX: the gap between two taxiway bridges), the runs that cross a taxi route, not those along it"""
     q = shapely.get_coordinates(shapely.segmentize(LineString(q), 5.0)); d = np.diff(q, axis=0); size = np.maximum(np.hypot(*d.T), 1e-9)
     m = (q[:-1] + q[1:]) / 2; n = np.column_stack([-d[:, 1], d[:, 0]]) / size[:, None] * 1.5
-    out = np.where(shapely.contains_xy(g, *(m + n).T)[:, None], m - n, m + n); ok = ~(z(m) - z_at(out) > CUT_M); runs, run = [], []
+    out = np.where(shapely.contains_xy(g, *(m + n).T)[:, None], m - n, m + n); beside = z_at(out); ok = ~(z(m) - beside > CUT_M)
+    if lanes is not None and np.isnan(beside).any():
+        tree = shapely.STRtree(lanes); j = tree.query_nearest(shapely.points(m), return_distance=False)[1]
+        a = np.array([shapely.get_coordinates(lanes[x])[[0, -1]] for x in j]); u = a[:, 1] - a[:, 0]
+        along = np.abs((u * d).sum(1)) / np.maximum(np.hypot(*u.T) * size, 1e-9) > 0.5
+        ok &= ~(np.isnan(beside) & along)
+    runs, run = [], []
     for k in range(len(m)):
         if ok[k]:
             run = run or [q[k]]; run.append(q[k + 1])
@@ -692,7 +702,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         for line in _chains(g.boundary.intersection(air.buffer(-0.5)).intersection(off.buffer(0.3))):      # not where a road runs beside it, below
             if line.length < 1.0:
                 continue
-            for r in _level_with(shapely.get_coordinates(line), lambda p: C._along(q, hs, p), g, z_at):    # not its long sides over a road
+            for r in _level_with(shapely.get_coordinates(line), lambda p: C._along(q, hs, p), g, z_at, lanes):    # not its long sides over a road
                 edges[group(i)].append(_edge(LineString(r), r, C._along(q, hs, r), g, z_at, 'deck'))
         for j in tree.query(g, predicate='intersects'):
             if pieces[j][2] != 'floor':
