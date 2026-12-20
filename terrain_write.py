@@ -707,7 +707,12 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
     owner = {k: group(g) for k, g in owner.items()}
     if ONE_UNIT:                     # ground without a height that touches the unit stays apart from it: it follows the terrain
         unit = set(owner.values()); group_of = group
-        group = lambda i: ('free', i) if i < len(pieces) and group_of(i) in unit and np.isnan(pieces[i][1].z(np.zeros((1, 2)))[0]) else group_of(i)
+        free = [i for i in range(len(pieces)) if group_of(i) in unit and np.isnan(pieces[i][1].z(np.zeros((1, 2)))[0])]
+        apart = _Groups(len(pieces)); ft = shapely.STRtree([polys[i] for i in free])
+        for a_, b_ in zip(*ft.query([polys[i] for i in free], predicate='dwithin', distance=JOIN_M)):
+            apart.join((free[a_], free[b_]))                     # free pads that touch each other are one
+        free = set(free)
+        group = lambda i: ('free', apart(i)) if i in free else group_of(i)
     ids = {}; number = lambda g: ids.setdefault(g, len(ids) + 1)
     for i in range(len(pieces)):
         number(group(i))
