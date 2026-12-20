@@ -8,20 +8,25 @@ A GeoJSON FeatureCollection; coordinates are [lon, lat] or [lon, lat, metres MSL
   schema      SCHEMA
   icao        str
   structures  [{id: int, name: str}]
-  objects     {DSF file, relative to the pack: {sha256, rows, fixed: {structure id: [[first, last], ...]}}}
+  converter   the msfs2xp commit that wrote it
+  objects     {DSF file, relative to the pack: {sha256, rows, msl_rows, agp, facades, fixed: {structure id: [[first, last], ...]}}}
               rows: how many OBJECT, OBJECT_AGL and OBJECT_MSL lines DSFTool's dump of it has; a row is its 0-based place among them.
-              fixed: the OBJECT_MSL rows, which move with their structure. All others follow the drawn terrain. No row is left to
+              msl_rows: its OBJECT_MSL rows;
+              agp, facades: how many of its rows are .agp and how many facades it has, all of them on the drawn terrain.
+              fixed: every OBJECT_MSL row, once; they move with their structure, which always has ground. All others follow the drawn terrain. No row is left to
               XPTerrainBuilder to place.
 Every feature has properties.kind and properties.structure (an id):
-  pad      Polygon, z: the ground under buildings; null where the package has none: XPTerrainBuilder picks the level
-  floor    Polygon with heights: a road or rail bed in a cut or tunnel, a ramp
+  pad      Polygon, z: the ground under buildings; null where the package has none and nothing on
+           it has a fixed height: XPTerrainBuilder picks the level. z_from: how a level the package does not give was found: 'joints'
+           (floors shared with objects of fixed height), 'beside' (the ground next to it) or 'terrain' (X-Plane's)
+  floor    Polygon with heights: a road or rail bed in a cut or tunnel, a ramp. Its corners lie in one plane
   wall     LineString with the heights of its top; foot: [height at each point]; low: 'left' or 'right' of the line; thickness_m;
            flush: the top meets pavement and takes that pavement's height
-  portal   LineString with the floor's heights, where a floor goes under a roof; roof: [height at each point]
-  deck     Polygon with the heights of a bridge's top; under: [height at each point]. Never ground
+  portal   LineString with the floor's heights, on the edge of what a floor goes under; roof: its underside, [height at each point]
+  deck     Polygon with the heights of the surface a bridge carries, at each corner; under: [height at each point]. Never ground
   contact  LineString with heights, where pavement outside meets the structure; meets: 'airside' or 'road'
 Pads and floors never overlap, and stay off taxiways, aprons and runways except under a deck or inside a building's walls (packages
-draw the apron on under those: there the pad counts, not the pavement). A structure without ground has no shift."""
+draw the apron on under those: there the pad counts, not the pavement)."""
 import hashlib
 import math
 from pathlib import Path
@@ -78,12 +83,24 @@ def check(doc, pack=None, airside=None):
             if a <= last or b < a or b >= d['rows']:
                 bad.append(f'{name}: rows {a}-{b} are listed twice or not in the file')
             last = max(last, b)
+        if len(rows) and sum(b - a + 1 for a, b, _ in rows) != d.get('msl_rows') or not rows and d.get('msl_rows'):
+            bad.append(f"{name}: {d.get('msl_rows')} OBJECT_MSL rows, but {sum(b - a + 1 for a, b, _ in rows)} in structures")
         if pack is not None:
             p = Path(pack) / name
             if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != d['sha256']:
                 bad.append(f'{name} is not the file this was written for')
     if not doc.get('features'):
         return bad
+    level = {}
+    for f in doc['features']:
+        p = f['properties']
+        if p.get('kind') in GROUND:
+            level.setdefault(p.get('structure'), []).append(p['kind'] == 'pad' and p.get('z') is None)
+    for k in sorted({int(k) for d in doc.get('objects', {}).values() for k in d['fixed']}):
+        if k not in level:
+            bad.append(f'structure {k} has objects but no ground')
+        elif any(level[k]):
+            bad.append(f'structure {k} has objects of fixed height and a pad without one')
     to_m = metres(doc); ground, lines, decks = [], {'wall': [], 'contact': [], 'portal': []}, []
     for n, f in enumerate(doc['features']):
         p = f['properties']; kind = p.get('kind'); what = f'feature {n} ({kind})'
@@ -105,6 +122,10 @@ def check(doc, pack=None, airside=None):
             g = Polygon(xy)
             if not g.is_valid or f['geometry']['coordinates'][1:]:
                 bad.append(f'{what}: the outline crosses itself or has holes'); continue
+            if kind == 'floor':
+                a = np.column_stack([xy - xy.mean(0), np.ones(len(xy))]); out = np.abs(a @ np.linalg.lstsq(a, np.array(z), rcond=None)[0] - z).max()
+                if out > STEP_M:
+                    bad.append(f'{what}: its corners are {out:.2f} m off one plane')
             (ground if kind in GROUND else decks).append((n, p['structure'], g, xy, z))
         else:
             lines[kind].append((n, p['structure'], LineString(xy), xy, z))

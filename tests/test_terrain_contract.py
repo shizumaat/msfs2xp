@@ -20,7 +20,7 @@ def airport():
     def f(kind, shape, c, **p):
         return {'type': 'Feature', 'geometry': {'type': shape, 'coordinates': c}, 'properties': {'kind': kind, 'structure': 1, **p}}
     return {'type': 'FeatureCollection', 'schema': T.SCHEMA, 'icao': 'TEST', 'structures': [{'id': 1, 'name': 'terminal'}],
-            'objects': {'a.dsf': {'sha256': '', 'rows': 10, 'fixed': {'1': [[0, 3], [7, 7]]}}}, 'features': [
+            'objects': {'a.dsf': {'sha256': '', 'rows': 10, 'msl_rows': 5, 'fixed': {'1': [[0, 3], [7, 7]]}}}, 'features': [
         f('pad', 'Polygon', ring((0, 0), (100, 0), (100, 50), (0, 50)), z=102.0),
         f('floor', 'Polygon', ring((0, 50, 96), (100, 50, 96), (100, 70, 96), (0, 70, 96))),
         f('floor', 'Polygon', ring((100, 50, 96), (200, 50, 101), (200, 70, 101), (100, 70, 96))),
@@ -53,8 +53,13 @@ class TestContract(unittest.TestCase):
         self.assertIn('no heights', self.wrong(lambda d, f: f[1]['geometry'].update(coordinates=[[q[:2] for q in f[1]['geometry']['coordinates'][0]]])))
         self.assertIn('not the file', self.wrong(lambda d, f: None, pack='/nowhere'))
 
+    def test_rows_and_planes(self):
+        self.assertIn('6 OBJECT_MSL rows, but 5', self.wrong(lambda d, f: d['objects']['a.dsf'].update(msl_rows=6)))
+        self.assertIn('a pad without one', self.wrong(lambda d, f: f[0]['properties'].update(z=None)))
+        self.assertIn('off one plane', self.wrong(lambda d, f: f[1]['geometry']['coordinates'][0][2].__setitem__(2, 97.0)))
+
     def test_ground_without_a_level(self):
-        self.assertEqual(self.wrong(lambda d, f: (d.update(features=[f[0]]), f[0]['properties'].update(z=None))), '')
+        self.assertEqual(self.wrong(lambda d, f: (d.update(features=[f[0]]), f[0]['properties'].update(z=None), d.update(objects={}))), '')
 
 
 if __name__ == '__main__':
