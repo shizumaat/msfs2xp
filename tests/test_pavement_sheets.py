@@ -64,14 +64,15 @@ class TestMarkingStack(unittest.TestCase):
 
 
 class TestBuriedHelper(unittest.TestCase):
-    def test_only_deep_untextured_blended_quads(self):
+    def test_only_deep_untextured_quads(self):
         from mesh_convert.mesh_ir import MeshIR
         ir = lambda **k: MeshIR(**{**dict(name='m', texture='../textures/x_flat.png', draped=True, authored_alpha_mode='BLEND',
                                           authored_height=-53.9), **k})
         self.assertTrue(D._buried_helper(ir()))
         self.assertFalse(D._buried_helper(ir(authored_height=0.0)))
         self.assertFalse(D._buried_helper(ir(texture='../textures/paint.png')))
-        self.assertFalse(D._buried_helper(ir(authored_alpha_mode='OPAQUE')))
+        self.assertFalse(D._buried_helper(ir(authored_alpha_mode='OPAQUE', authored_height=-8.0)))      # a pit's floor
+        self.assertTrue(D._buried_helper(ir(authored_alpha_mode='OPAQUE', authored_height=-82.0)))      # KMSP's light anchors
 
 
 class TestPavementDetail(unittest.TestCase):

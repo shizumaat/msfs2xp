@@ -466,7 +466,7 @@ def _model_cover(p, glass_files):
     if key not in _covers:
         cells = []
         for q in _piece_files(p.parent, key):
-            if q in glass_files:
+            if q in glass_files or '_framelines' in q.name:          # mullions.py: frames in the pane's plane furnish nothing
                 continue
             V, spans, I = _tris(q.read_text(errors='replace').splitlines())
             if not len(V) or not I:
@@ -518,7 +518,7 @@ def _model_furnished(p, glass_files):
     if key not in _furnished:
         grid, xs, zs, parts = {}, [], [], []
         for q in _piece_files(p.parent, key):
-            if q in glass_files:
+            if q in glass_files or '_framelines' in q.name:          # mullions.py: frames in the pane's plane furnish nothing
                 continue
             V, spans, I = _tris(q.read_text(errors='replace').splitlines())
             I = I[:len(I) // 3 * 3]
@@ -1031,8 +1031,8 @@ BULB_OPEN, BULB_M2 = 0.3, 0.03           # a small ball's faces cancel out: its 
 
 
 @functools.lru_cache(maxsize=16)
-def _lens_map(f, _mtime):
-    return np.asarray(Image.open(f).convert('RGB')).max(2) >= FIXTURE_LIT_MIN
+def _lens_map(f, _mtime, least):
+    return np.asarray(Image.open(f).convert('RGB')).max(2) >= least
 
 
 def _lens_floods(obj_dir, tex_dir, sparse):
@@ -1047,8 +1047,10 @@ def _obj_lens_floods(q, tex_dir, sparse):
         lit = next((l.split(None, 1)[1].strip() for l in L if l.startswith('TEXTURE_LIT ')), None)
         if not lit or any(l.startswith('LIGHT_PARAM spot_params_sp_pm') for l in L): continue
         f = tex_dir / lit.split('/')[-1]
-        if f.suffix.lower() != '.png' or not f.exists() or f.name not in sparse: continue
-        A = _lens_map(str(f), f.stat().st_mtime_ns); H, W = A.shape
+        if f.suffix.lower() != '.png' or not f.exists(): continue
+        dimmed = f.name.endswith(SOFT_SUFFIX) and _lamps_dimmed('\n'.join(L), f.name, _read_tris(q))
+        if not dimmed and f.name not in sparse: continue
+        A = _lens_map(str(f), f.stat().st_mtime_ns, FIXTURE_LIT_MIN * (SOFT if dimmed else 1)); H, W = A.shape
         rows = [l.split() for l in L if l.startswith('VT ')]
         if not rows: continue
         V = np.array([[float(x) for x in r[1:9]] for r in rows])
@@ -1435,6 +1437,39 @@ LENS_FACING, LENS_LIT, LENS_REACH_M, LENS_MAX_M, LENS_AHEAD_M = 0.7, 0.2, 1.5, 2
 FIXTURE_MAX_M, FIXTURE_REACH_M = 1.6, 0.6     # an unlit lamp housing's size, and how near its light must be
 
 
+# Lamps in a dimmed night texture (owner 2026-12-20, KMSP and KDFW: ramp masts "have no light or a single light even for masts with
+# multiple lenses"). Windows and lamps of a package share a night texture, so it was dimmed as a whole and its lenses no longer
+# counted as lit. A material the author drives LAMP_FACTOR times or more ('_ef100p00_...' in its texture's name), or an object
+# that is nothing but lamp-sized pieces (KDFW's 140 lenses on Terminal D's 28 masts), is lamps: it counts at full brightness.
+# Moving objects (KDFW's trains) are left alone: a light added to one would hang where it started.
+LAMP_FACTOR, LAMP_PIECES = 60, .9
+_FACTOR_RE = re.compile(r'_ef(\d+)p\d+_(\d+)p\d+_(\d+)p\d+' + re.escape(SOFT_SUFFIX) + '$')
+
+
+def _lamps_dimmed(txt, name, T=None):
+    """whether a dimmed night texture is an object's lamps (its OBJ text, the texture's name, its triangles)"""
+    if not name.endswith(SOFT_SUFFIX) or 'ANIM_begin' in txt:
+        return False
+    if (m := _FACTOR_RE.search(name)):
+        return max(int(x) for x in m.groups()) >= LAMP_FACTOR
+    if T is None or not len(T) or INTERIOR_RE.search(name):
+        return False
+    A = np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1) / 2
+    if A[np.linalg.norm(np.ptp(T, axis=1), axis=1) <= MAST_LENS_M[1]].sum() < LAMP_PIECES * A.sum():
+        return False                                      # quick: single triangles larger than a lamp already say no
+    group = _touching(T); small = 0.0
+    for g in np.unique(group):
+        m = group == g
+        if np.linalg.norm(T[m].max((0, 1)) - T[m].min((0, 1))) <= MAST_LENS_M[1]:
+            small += A[m].sum()
+    return small >= LAMP_PIECES * A.sum()
+
+
+def _read_tris(path):
+    mesh = _read_mesh(path)
+    return mesh[1][:, :3][mesh[2]] if mesh is not None and len(mesh[2]) else np.zeros((0, 3, 3))
+
+
 def _obj_lens_data(path):
     """(T, lit): an OBJ's triangles as _obj_tris gives them, and each one's mean brightness (0..1) in its night texture, or None
     when it has none."""
@@ -1450,6 +1485,8 @@ def _obj_lens_data(path):
         UV = V[:, 6:8][I]
     except Exception:
         return T, None
+    if _lamps_dimmed(txt, m.group(1).split('/')[-1], T):
+        im = np.minimum(im / SOFT, 1)
     H, W = im.shape; n = 5; tot = np.zeros(len(UV)); k = 0
     for a in range(n):
         for b in range(n - a):
@@ -1661,8 +1698,11 @@ def _brighten(L, pick, whole):
     """The OBJ's lines with the picked triangles at MAST_LENS_NITS at night, or None when its layout isn't a plain one."""
     if any(l.startswith(('GLOBAL_luminance', 'ATTR_light_level', 'ANIM_begin')) for l in L):
         return None
+    k = next((i for i, l in enumerate(L) if l.startswith('TEXTURE_LIT')), None); dimmed = k is not None and L[k].rstrip().endswith(SOFT_SUFFIX)
+    nits = round(MAST_LENS_NITS / SOFT) if dimmed else MAST_LENS_NITS       # in a dimmed texture a lamp makes up for it
     if whole:
-        k = next(i for i, l in enumerate(L) if l.startswith('TEXTURE_LIT'))
+        if dimmed:                                        # nothing but lamps: the package's own texture, as bright as it is
+            return L[:k] + [L[k].rstrip()[:-len(SOFT_SUFFIX)] + '.png', f'GLOBAL_luminance {MAST_LENS_NITS}'] + L[k + 1:]
         return L[:k + 1] + [f'GLOBAL_luminance {MAST_LENS_NITS}'] + L[k + 1:]
     I = [int(x) for l in L if l.startswith(('IDX ', 'IDX10 ')) for x in l.split()[1:]]
     if len(I) != 3 * len(pick):
@@ -1687,7 +1727,7 @@ def _brighten(L, pick, whole):
         if rest:
             res.append(f'TRIS {len(idx)} {3 * len(rest)}'); idx += [x for i in rest for x in I[3 * i:3 * i + 3]]
         if lens:
-            res += [f'ATTR_light_level 0 1 {LIGHTS_ON} {MAST_LENS_NITS}', f'TRIS {len(idx)} {3 * len(lens)}', 'ATTR_light_level_reset']
+            res += [f'ATTR_light_level 0 1 {LIGHTS_ON} {nits}', f'TRIS {len(idx)} {3 * len(lens)}', 'ATTR_light_level_reset']
             idx += [x for i in lens for x in I[3 * i:3 * i + 3]]
     last = max(i for i, l in enumerate(res) if l.startswith('VT ')) + 1
     rows = ['IDX10 ' + ' '.join(map(str, idx[i:i + 10])) for i in range(0, len(idx) - len(idx) % 10, 10)]

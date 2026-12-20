@@ -145,6 +145,7 @@ _WEAR_KEYWORDS = ("decal", "dirt", "crack", "stain", "leak", "grud", "grunge", "
                   "tileseam", "manhole", "gutter", "grate", "drain")
 
 
+_TURF_KEYWORDS = ("grass", "turf", "moss")
 _MARKING_MODEL_KEYWORDS = ("marking", "_lines", "lines_", "stripe", "paint")
 
 
@@ -203,6 +204,10 @@ def _draped_group_for_texture(texture, names=None, alpha_mode=None, area=None, d
         if alpha_mode in ("MASK", "BLEND") and opaque_frac is not None and opaque_frac < _OPAQUE_BASE_MIN_FRAC:
             return _DRAPED_GROUP_WEAR
         return _DRAPED_GROUP_BASE
+    # an opaque grass sheet is the ground itself, not wear (KMSP's lies under the whole airport, 456 ha, and covered its pavement)
+    if (alpha_mode == "OPAQUE" and (area or 0.0) >= _OPAQUE_BASE_MIN_M2 and any(k in name for k in _TURF_KEYWORDS)
+            and not _is_marking_model(names)):
+        return _DRAPED_GROUP_GROUND
     if any(k in name for k in _WEAR_KEYWORDS):
         return _DRAPED_GROUP_WEAR
     if (area or 0.0) >= _OPAQUE_BASE_MIN_M2 and not _is_marking_model(names):
@@ -489,9 +494,9 @@ _MAX_MERGED_VERTS = 1_000_000
 
 def _buried_helper(ir):
     """An untextured blended quad authored metres underground: the helper mesh that carries a light model's bounds (LSGG
-    'jsd_lsgg_light_yellow': 'Material #1749', 54 m down). MSFS never shows it; draped, it is a solid white sheet."""
+    'jsd_lsgg_light_yellow': 'Material #1749', 54 m down; KMSP's light 'anchors', opaque, 82-114 m down). MSFS never shows it; draped, it is a solid white sheet."""
     h = getattr(ir, "authored_height", None)
-    return (h is not None and h < -5.0 and getattr(ir, "authored_alpha_mode", None) == "BLEND"
+    return (h is not None and (h < -20.0 or h < -5.0 and getattr(ir, "authored_alpha_mode", None) == "BLEND")
             and Path(ir.texture or "").name.endswith("_flat.png"))
 
 
@@ -1721,7 +1726,9 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                     if ir is None:
                         continue
                     pos, uv, idx, t = ir.positions, ir.uvs, ir.indices, ir.texture
-                if len(idx):
+                if any(g in Path(t).name.lower() for g in _TURF_KEYWORDS):
+                    texel[k] = 1e3                    # grass under every other sheet, however fine its texture (KMSP's roads)
+                elif len(idx):
                     texel[k] = _texel_size_m(pos, uv, idx, (Path(obj_dir) / t).resolve())
         offsets_by_stem.update(_rank_band_by_family(band_areas, family_by_stem, cutout_stems, draw_order_by_stem,
                                                     texel, band, all(

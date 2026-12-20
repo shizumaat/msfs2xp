@@ -161,7 +161,7 @@ def material_class(mi):
         return 'asphalt' if re.search(r'as?h?phalt|tarmac', b.group(0), re.I) else 'concrete'
     for cls, rx in (('ground', GROUND_RE), ('concrete', CONCRETE_RE), ('asphalt', ASPHALT_RE)):
         if rx.search(n) or rx.search(t): return cls
-    if mi['mode'] == 'OPAQUE':                  # an opaque pavement material is the pavement (KDFW 'ini_GEN_GP_4x4_Asphalt_01')
+    if mi['mode'] == 'OPAQUE' or mi.get('solid'):   # an opaque pavement material is the pavement (KDFW 'ini_GEN_GP_4x4_Asphalt_01')
         if PAVE_ASPHALT_RE.search(n) or PAVE_ASPHALT_RE.search(t): return 'asphalt'
         if PAVE_CONCRETE_RE.search(n) or PAVE_CONCRETE_RE.search(t): return 'concrete'
     return 'detail'
@@ -217,6 +217,68 @@ def layer_model(glb):
     # flat: CYYC's layers follow a 4.4 m grade over 5.9 km; a sky-train path or a bridge rises far more for its length
     if np.ptp(Y) > max(FLAT_M, LAYER_GRADE * float(np.ptp(XZ, 0).max())): return None
     return prims
+
+
+# Pavement drawn as a nearly solid blend (owner 2026-12-20, KMSP "has issues with pavement overlay layering"): Flightbeam lays an
+# opaque concrete sheet, then blended ones of 85-98 % alpha over it (dark concrete, light concrete, asphalt, shoulders). They hid
+# X-Plane's pavement wherever they lay. In a package whose base already gives way to X-Plane's pavement they do too, and so does
+# a see-through layer the package draws under them: X-Plane's pavement lies in their place, and would show it.
+SOLID_ALPHA, UNDER_SOLID = .8, .9
+LAYER_RE = re.compile(r'layer_?(\d+)', re.I)
+
+
+def _layer_no(stem):
+    m = LAYER_RE.search(stem); return int(m.group(1)) if m else None
+
+
+def solid_layers(models, texs):
+    """Mark (mi['solid']) the blended pavement materials of flat layers {stem: primitives} that are nearly solid. Returns the
+    stems that have one."""
+    out = set()
+    for st, prims in models.items():
+        for mi, P, UV, C, T in prims:
+            if mi['mode'] != 'BLEND' or not mi['albedo'] or is_paint(mi) or material_class(mi) not in ('detail', 'asphalt', 'concrete'): continue
+            t = f"{mi['name']} {mi['albedo']}"; known = material_class(mi) != 'detail'
+            if not known and not (PAVE_ASPHALT_RE.search(t) or PAVE_CONCRETE_RE.search(t)): continue
+            tex = texs.get(mi['albedo'])
+            if tex is None or float(tex[..., 3].mean()) * mi['factor'][3] < SOLID_ALPHA: continue
+            mi['solid'] = True
+            if not known: out.add(st)
+    return out
+
+
+def hidden_layers(models, placements, res=1.0):
+    """{(stem, material name)} of blended pavement details the package draws under its own solid pavement (a higher layer number)
+    over at least UNDER_SOLID of their area."""
+    from PIL import ImageDraw
+    over, under = [], []
+    for st, lat, lon, hdg in placements:
+        n = _layer_no(st)
+        if n is None or st not in models: continue
+        for mi, P, UV, C, T in models[st]:
+            if material_class(mi) in ('asphalt', 'concrete') and (mi.get('solid') or mi['mode'] == 'OPAQUE'): over.append((n, lat, lon, hdg, P, T))
+            elif mi['mode'] == 'BLEND' and not is_paint(mi) and material_class(mi) == 'detail' and \
+                    (PAVE_ASPHALT_RE.search(t := f"{mi['name']} {mi['albedo']}") or PAVE_CONCRETE_RE.search(t)): under.append((n, st, mi, lat, lon, hdg, P, T))
+    if not over or not under: return set()
+    la0, lo0 = over[0][1:3]; m_lat, m_lon = geo_transform.metres_per_degree(la0); rng = np.random.default_rng(0)
+    flat = lambda P, lat, lon, hdg: np.stack(_to_tile(P, lat, lon, hdg, la0, lo0, m_lat, m_lon), 1)
+    cover = [(n, flat(P, la, lo, h)[T]) for n, la, lo, h, P, T in over]
+    lo_ = np.min([t.min((0, 1)) for _, t in cover], 0); W, H = (np.ceil((np.max([t.max((0, 1)) for _, t in cover], 0) - lo_) / res) + 1).astype(int)
+    seen = {}
+    for n, st, mi, la, lo, h, P, T in under:
+        im = Image.new('1', (int(W), int(H))); d = ImageDraw.Draw(im)
+        for k, t in cover:
+            if k > n:
+                for q in (t - lo_) / res: d.polygon([tuple(p) for p in q.tolist()], fill=1)
+        M = np.asarray(im); X = flat(P, la, lo, h)[T]
+        a = X[:, 1] - X[:, 0]; b = X[:, 2] - X[:, 0]; area = np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])
+        if area.sum() <= 0: continue
+        pick = rng.choice(len(X), 8000, p=area / area.sum()); r = rng.random((8000, 2)); s = np.sqrt(r[:, :1])
+        w = np.concatenate([1 - s, s * (1 - r[:, 1:]), s * r[:, 1:]], 1)
+        q = np.floor(((w[:, :, None] * X[pick]).sum(1) - lo_) / res).astype(int)
+        ok = (q[:, 0] >= 0) & (q[:, 1] >= 0) & (q[:, 0] < W) & (q[:, 1] < H); hit = np.zeros(8000, bool); hit[ok] = M[q[ok, 1], q[ok, 0]]
+        seen.setdefault((st, mi['name']), []).append(hit.mean())
+    return {k for k, v in seen.items() if min(v) >= UNDER_SOLID}
 
 
 # --------------------------------------------------------------- bake ---
@@ -777,13 +839,13 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
     mode 'overlay': base pavement materials left out (X-Plane pavement under it), 'full': everything baked.
     Returns ({(tile_lat, tile_lon): [polygons]} to add to the DSF, surface classifier or None)."""
     overlay = mode == 'overlay'
-    ground, layers = {}, {}
+    ground, layers, rest = {}, {}, {}
     for f in model_files:
         prims = ground_model(f)
         if prims:
             ground[Path(f).stem] = prims
-        elif overlay and (prims := layer_model(f)) and any(is_base(mi) for mi, *_ in prims if not is_paint(mi)):
-            layers[Path(f).stem] = prims
+        elif overlay and (prims := layer_model(f)):
+            (layers if any(is_base(mi) for mi, *_ in prims if not is_paint(mi)) else rest)[Path(f).stem] = prims
     if not ground and not layers:
         sheets = pavement_sheets(model_files, _Tex(pkg_roots, scratch)) if overlay else {}
         if not sheets:
@@ -803,6 +865,16 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
         log(f'Ground layers: {len(layers)} texture-blended ground layer(s) with pavement or photo materials: '
             + ', '.join(sorted(layers)[:8]) + (' ...' if len(layers) > 8 else '')
             + '. Their pavement and photo materials give way to X-Plane pavement and terrain; their detail stays draped.', 'info')
+    under = set()
+    if layers:
+        both = {**layers, **rest}; solid = solid_layers(both, _Tex(pkg_roots, scratch))
+        if solid:
+            layers.update({st: rest[st] for st in solid if st in rest})
+            under = hidden_layers(both, [(st, p['lat'], p['lon'], p['hdg']) for p in all_placements if (st := resolve_stem(p)) in both])
+            layers.update({st: rest[st] for st, _ in under if st in rest})
+            names = sorted({mi['name'] for st in solid for mi, *_ in both[st] if mi.get('solid')})
+            log(f'Ground layers: {len(names)} nearly solid blended pavement material(s) give way to X-Plane pavement too ({", ".join(names)[:200]})'
+                + (f', with {len(under)} the package draws under them ({", ".join(sorted(n for _, n in under))[:200]}).' if under else '.'), 'info')
     pl = []
     for p in all_placements:
         st = resolve_stem(p)
@@ -814,7 +886,7 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
     # ground model (baked), the pavement and photo materials of a texture-blended layer (X-Plane pavement and terrain)
     def tex_of(mi): return Path(mi['albedo']).name.split('.')[0].lower()
     gone = {st: {tex_of(mi) for mi, *_ in g if not is_paint(mi) and mi['albedo']} for st, g in ground.items()}
-    gone.update({st: {tex_of(mi) for mi, *_ in g if not is_paint(mi) and is_base(mi) and mi['albedo']} for st, g in layers.items()})
+    gone.update({st: {tex_of(mi) for mi, *_ in g if not is_paint(mi) and (is_base(mi) or (st, mi['name']) in under) and mi['albedo']} for st, g in layers.items()})
     drop = set()
     for st, texs in gone.items():
         for o in converted_stems_map.get(st, []):

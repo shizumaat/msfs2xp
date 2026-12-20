@@ -31,7 +31,7 @@ except ImportError:
 import gpu_accel
 from .draped_ranking import draped_layer_offset, rank_draped_layer_offsets
 from . import mesh_ir as mesh_ir_module
-from . import autoplay, detail_bake, lod_sheet, rooms, skin_pose, stand_ins, vertex_shade
+from . import autoplay, detail_bake, lod_sheet, mullions, rooms, skin_pose, stand_ins, vertex_shade
 
 # zlib level for written PNGs: 3 writes ~30% faster than the default 6 for ~3% more bytes (level 1: +46% bytes)
 PNG_LEVEL = 3
@@ -2726,6 +2726,16 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
     model_name = glb_path.stem
     builders = {}
     image_cache = {}
+    if "_FAR_" not in glb_path.stem:                       # fork: frames painted on glass outlive X-Plane's own glass
+        def _image_of(t):
+            i, _ = texture_image_index(gltf, t)
+            return i, None if i is None else extract_image(gltf, buffers, i, glb_path, textures_dir, external_textures_dir, image_cache,
+                                                           (255, 255, 255, 255), stand_in="colour")
+        try:
+            if (n := mullions.add(gltf, buffers, read_accessor, _image_of, textures_dir, image_cache)):
+                logger.info(f"{glb_path.name}: {n} glass surface(s) keep the window frames painted on them.")
+        except Exception as e:
+            logger.warning(f"{glb_path.name}: window frames left as they were ({e})")
     clipped_vertex_count = 0
     clipped_builder_names = set()
 
