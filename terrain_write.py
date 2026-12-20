@@ -169,7 +169,7 @@ def _decks(models, z_at, lanes, surface_at):
     """[(polygon, f(points) -> its top, f(points) -> its underside)]: what taxiways cross over ground the package shapes"""
     if not lanes:
         return []
-    tree = shapely.STRtree(lanes); tris = []
+    tree = shapely.STRtree(lanes); tris, room = [], []
     for w, t in models:
         if not len(tree.query(shapely.box(*w[:, :2].min(0), *w[:, :2].max(0)), predicate='intersects')):
             continue
@@ -178,8 +178,9 @@ def _decks(models, z_at, lanes, surface_at):
             continue
         q = np.einsum('sk,tkd->tsd', _SPREAD, T); over = (q[..., 2] - z_at(q[..., :2].reshape(-1, 2)).reshape(len(T), -1))
         k = ((over > ROOM_M) & (over < HIGH_M)).any(axis=1)          # a slab over a road only between its corners: KPHX TaxiwayBridgeC
-        tris.append(T[k])
-    tris = np.concatenate(tris) if tris else np.zeros((0, 3, 3))
+        if k.any():                     # all its level faces: a deck runs on over ground the author left unshaped (KPHX's bridges)
+            tris.append(T); room.append(k)
+    tris = np.concatenate(tris) if tris else np.zeros((0, 3, 3)); room = np.concatenate(room) if room else np.zeros(0, bool)
     if not len(tris):
         return []
     flat = shapely.make_valid(shapely.polygons(tris[:, :, :2])); area = shapely.area(flat); n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
@@ -192,7 +193,7 @@ def _decks(models, z_at, lanes, surface_at):
     of = np.array([surface(x) for x in range(len(tris))]); z = tris[:, :, 2].mean(1); found, out, done = [], [], Polygon()
     for g in np.unique(of):
         up = np.nonzero(of == g)[0]
-        if area[up].sum() >= DECK_M2:
+        if area[up].sum() >= DECK_M2 and room[up].any():
             found.append((np.average(z[up], weights=area[up]), up))
     for _, up in sorted(found, key=lambda f: -f[0]):
         side = np.linalg.norm(tris[up] - np.roll(tris[up], 1, axis=1), axis=2).max(axis=1); road = up[2 * area[up] / side > KERB_M]      # no kerbs
