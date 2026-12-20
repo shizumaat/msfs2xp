@@ -56,14 +56,14 @@ def airport():
 class TestWrite(unittest.TestCase):
     def test_an_airport(self):
         fc, objects, apt = airport(); tiles = {'a.dsf': objects}
-        doc, air, follow = W.build(fc, 'TEST', tiles, apt, log=lambda m: None, terrain=lambda la, lo: 99.0)
-        self.assertEqual(C.check(doc, airside=shapely.transform(air, C.metres(doc))), [])
+        doc, air, follow, routes = W.build(fc, 'TEST', tiles, apt, log=lambda m: None, terrain=lambda la, lo: 99.0)
+        self.assertEqual(C.check(doc, airside=shapely.transform(air, C.metres(doc)), routes=shapely.transform(routes, C.metres(doc))), [])
         kinds = [f['properties']['kind'] for f in doc['features']]
         self.assertEqual(kinds.count('deck'), 1); self.assertIn('floor', kinds); self.assertIn('portal', kinds); self.assertIn('wall', kinds)
         self.assertEqual({f['properties']['z'] for f in doc['features'] if f['properties']['kind'] == 'pad'}, {102.0, 104.0, None})
         self.assertEqual(follow, {('a.dsf', 5): 1.0})
         fixed = lambda: {n: k for k, runs in doc['objects']['a.dsf']['fixed'].items() for a, b in runs for n in range(a, b + 1)}
-        f = fixed(); self.assertEqual(sorted(f), [1, 2, 3, 4]); self.assertEqual(f[1], f[3]); self.assertNotEqual(f[1], f[2])
+        f = fixed(); self.assertEqual(sorted(f), [1, 2, 3, 4]); self.assertEqual(f[1], f[3]); self.assertEqual(f[1], f[2])   # the terminal and the road beside it move as one
         ends = [f for f in doc['features'] if f['properties']['kind'] == 'contact' and f['geometry']['coordinates'][0][2] == 102.0]
         self.assertTrue(ends)                                                                # the taxiway meets the deck
         self.assertEqual(W.follow_terrain(doc, tiles, follow), {'a.dsf': [0, 1, 2, 3, 4, 5]}); self.assertEqual(sorted(fixed()), [1, 2, 3, 4])

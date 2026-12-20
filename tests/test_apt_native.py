@@ -259,6 +259,19 @@ class TestNetworkRepairs(unittest.TestCase):
         self.assertEqual(len(nodes), 5)
         self.assertEqual(sum(1 for e in out if 4 in e[:2]), 4)
 
+    def test_a_crossing_past_the_runways_last_exit(self):
+        P = self._plane()
+        nodes = [P.latlon(100, 0), P.latlon(900, 0), P.latlon(15, 50), P.latlon(15, -50)]
+        edges = [(0, 1, "runway", "09/27", 0), (2, 3, "taxiway_F", "", None)]; geo = [(None, (0, 0), (1000, 0))]
+        out = apt_native._split_crossings(apt_native._chains_to_crossings(edges, geo, nodes, P), nodes, P)
+        self.assertEqual(sum(1 for e in out if e[4] == 0), 3, "the chain runs on to the near end, not the far one")
+        self.assertTrue({n for e in out if e[4] == 0 for n in e[:2]} & {n for e in out if e[4] is None for n in e[:2]})
+
+    def test_a_route_from_just_past_the_end_is_the_runway(self):
+        geo = [(None, (0, 0), (1000, 0))]
+        self.assertEqual(apt_native._on_runway_centreline((1002, 0.9), (952, 0.3), geo), 0)
+        self.assertIsNone(apt_native._on_runway_centreline((1050, 0), (1000, 0), geo))
+
     def test_overshoot_becomes_a_t_junction(self):
         P = self._plane()
         nodes = [P.latlon(-50, 0), P.latlon(50, 0), P.latlon(0, -50), P.latlon(0, 0.5)]

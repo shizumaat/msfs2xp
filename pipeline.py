@@ -1329,6 +1329,18 @@ def _ground_at(grid, xplane_root):
     return at
 
 
+def _converter_version():
+    """The commit of this converter: the app says it, else git, else ''"""
+    if os.environ.get("MSFS2XP_COMMIT"):
+        return os.environ["MSFS2XP_COMMIT"]
+    try:
+        import subprocess
+        return subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "--short=10", "HEAD"],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _worker_terrain_setup(flat_zones, area):
     """A spawned worker (Windows) starts without the parent's terrain
     settings."""
@@ -1336,6 +1348,17 @@ def _worker_terrain_setup(flat_zones, area):
         terrain_dem.set_flat_zones(flat_zones)
     if area is not None and terrain_dem.area() != tuple(round(float(v), 3) for v in area):
         terrain_dem.set_area(area)
+
+
+class _StandingModels:
+    """Every placed model for msfs_patch.ground: (lat, lon, heading, height MSL or None, height over the ground, vertices, triangles).
+    Can be gone through more than once: the cuttings are looked for first, the ground after that"""
+
+    def __init__(self, dsf_tiles, obj_dir):
+        self.args = dsf_tiles, obj_dir
+
+    def __iter__(self):
+        return _standing_models(*self.args)
 
 
 def _standing_models(dsf_tiles, obj_dir):
@@ -3290,6 +3313,7 @@ def _run_pipeline(opts, hooks):
 
         # MSFS terraforming (flatten plates, ramps, heightmaps) for XPTerrainBuilder, beside the placement report:
         # inside these footprints its auto patch takes this as the ground and keeps our objects as authored.
+        _shaped = {}                                 # fork: the package's ground and, later, terrain_write's document
         try:
             import msfs_terraform
             _on_kept = msfs_terraform.write_authored_ground(
@@ -3297,8 +3321,8 @@ def _run_pipeline(opts, hooks):
                 native_airport_layout.ident if native_airport_layout is not None else "",
                 log=lambda m: hooks.log(m, "info"),
                 need={k: list(v.values()) for k, v in _need.items()} if _authored is not None else None,
-                objects=(_standing_models(dsf_tiles, obj_dir),
-                         [jetway_rig.placed(_jw, _la, _lo, _h)[:2] for _jw, _la, _lo, _h in jetway_instances]))
+                objects=(_StandingModels(dsf_tiles, obj_dir),
+                         [jetway_rig.placed(_jw, _la, _lo, _h)[:2] for _jw, _la, _lo, _h in jetway_instances]), keep=_shaped)
             if _on_kept is not None and _authored is not None:
                 _n = _small_ones_on_terrain(dsf_tiles, obj_dir, _authored, _on_kept)
                 _authored_msl -= _n
@@ -3999,6 +4023,35 @@ def _run_pipeline(opts, hooks):
                     dsf_tiles.setdefault(_k, []).extend(_v)
             except Exception as e:
                 hooks.log(f"Generic airport clutter skipped ({e}).", "warning")
+        # fork (owner 2026-12-20): msfs_terrain.geojson schema 2: which objects stand together, the ground they need, where pavement
+        # meets it. Fixed objects that touch none of that ground follow the terrain, so this comes before the DSFs are written
+        if _shaped.get("fc") and dsf_tiles:
+            try:
+                import terrain_write
+                for _objs in dsf_tiles.values():
+                    _objs.sort(key=lambda o: o.get("footprint_area", float("inf")), reverse=True)        # as the DSFs get them below
+                if apt_native.is_usable(native_airport_layout):
+                    _lines = apt_native.build_native_airport(
+                        native_airport_layout, stock_block=matched_apt_block, runway_surface=opts.runway_surface,
+                        boundary_points=airport_boundary_points, apron_surface=apron_surface, traced_pavement=traced_pavement)[0]
+                else:
+                    _lines = matched_apt_block or []
+                _rows = terrain_write.rows(dsf_tiles, obj_dir)
+                _doc, _air, _follow, _routes = terrain_write.build(
+                    _shaped["fc"], native_airport_layout.ident if native_airport_layout is not None else "", _rows, _lines,
+                    gates=[jetway_rig.placed(_jw, _la, _lo, _h)[:2] for _jw, _la, _lo, _h in jetway_instances],
+                    log=lambda m: hooks.log(m, "info"), terrain=_ground_at(ground, xplane_root) if xplane_root is not None else None,
+                    converter=_converter_version(), kept=_shaped.get("kept"))
+                for (_name, _k), _objs in zip(_rows.items(), dsf_tiles.values()):
+                    for _n, _o in enumerate(_objs):
+                        if (_name, _n) in _follow:
+                            del _o["msl"]
+                            _o["agl"] = _follow[_name, _n]
+                _order = terrain_write.follow_terrain(_doc, _rows, _follow)
+                _names = {_name: [dsf_compiler.obj_ref(_objs[_n]) for _n in _order[_name]] for _name, _objs in zip(_rows, dsf_tiles.values())}
+                _shaped["doc"] = (_doc, _air, _routes, _names, {_name: [_rows[_name][_n] for _n in _order[_name]] for _name in _rows})
+            except Exception as e:
+                hooks.log(f"(couldn't work out the ground the objects need, so XPTerrainBuilder grades this airport as any other: {e})", "warning")
         all_tile_keys = set(dsf_tiles.keys()) | set(tile_exclusions.keys()) | set(tile_forests)
         if not all_tile_keys:
             hooks.log("[CRITICAL ERROR] No DSF tiles generated! Zero placements successfully matched to valid models.", "error")
@@ -4314,6 +4367,13 @@ def _run_pipeline(opts, hooks):
         except Exception as e:
             hooks.log(f"Power-of-two texture pass skipped ({e}).", "warning")
         _finish.close()
+
+        if _shaped.get("doc"):                     # after the last pass that may write a DSF: the file names their rows and contents
+            try:
+                import terrain_write
+                terrain_write.write(*_shaped["doc"], out, log=hooks.log)
+            except Exception as e:
+                hooks.log(f"(couldn't write msfs_terrain.geojson: {e})", "warning")
 
         # objects/ picked up pipeline-internal scratch sidecars along the
         # way (.meshir.pkl for terrain_fit/draped_merge, .footprint.json/

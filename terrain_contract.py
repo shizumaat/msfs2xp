@@ -68,9 +68,10 @@ def _along(line, z, q):
     return np.interp(shapely.line_locate_point(LineString(line), shapely.points(q)), s, z)
 
 
-def check(doc, pack=None, airside=None):
+def check(doc, pack=None, airside=None, routes=None):
     """What is wrong with a file, as sentences; [] when nothing is. pack: the folder, to compare the DSFs; airside: the pavement
-    pads and floors must stay off, as a shapely geometry in metres(doc)."""
+    pads and floors must stay off, as a shapely geometry in metres(doc);
+    routes: the taxi routes, as lines, which cross a floor only on a deck."""
     bad = []
     if doc.get('schema') != SCHEMA:
         return [f"the schema is {doc.get('schema')!r}, not {SCHEMA!r}"]
@@ -171,4 +172,9 @@ def check(doc, pack=None, airside=None):
             count += int((over > STEP_M).sum()); worst = max(worst, (float(over.max()), k))
         if count:
             bad.append(f'structure {s}: {count // 2} pairs of airside contacts no pavement of {SLOPE:.0%} can join, by up to {worst[0]:.2f} m')
+    if routes is not None:
+        for n, _, g, _, _ in ground:
+            x = g.intersection(routes).difference(cover.buffer(NEAR_M))
+            if x.length > 1.0 and doc['features'][n]['properties']['kind'] == 'floor':
+                bad.append(f'feature {n}: {x.length:.1f} m of a taxi route over this floor, no deck')
     return bad

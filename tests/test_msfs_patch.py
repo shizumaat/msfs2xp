@@ -151,6 +151,17 @@ class TestPatch(unittest.TestCase):
         self.assertAlmostEqual(seats.ground([part], 182.4), 171.8, delta=0.3)
         self.assertIsNone(seats.ground([(10.005, *part[1:])], 182.4))       # nowhere near shaped ground
 
+    def test_a_bridge_is_seated_by_its_feet(self):
+        """Origin between two roads of one height, its piers on both: the roads' ground, not X-Plane's 0.8 m above"""
+        import msfs_patch
+        fc = {'features': [{'type': 'Feature', 'properties': {'kind': 'flatten', 'layer': 1, 'z_m': 337.4, 'falloff_m': 1.0}, 'geometry': {
+            'type': 'Polygon', 'coordinates': [[(o, 10.0), (o + 0.0002, 10.0), (o + 0.0002, 10.001), (o, 10.001), (o, 10.0)]]}} for o in (20.0, 20.0005)]}
+        piers = [(x, y, z) for x in (-28.0, -22.0, 22.0, 28.0) for y in (0.0, 5.7) for z in (-5.0, 5.0)]
+        tri = np.array([t for k in range(0, 16, 4) for t in ((k, k + 1, k + 2), (k + 1, k + 3, k + 2))])
+        tops = np.array([(2, 3, 14), (3, 15, 14)]); part = (10.0005, 20.00035, 0.0, 0.0, np.array(piers), np.concatenate([tri, tops]))
+        seats = msfs_patch.Seats(fc); self.assertAlmostEqual(seats.ground([part], 338.2), 337.4, delta=0.01)
+        self.assertIsNone(seats.ground([part], 345.0))                      # too far from the terrain to be its ground
+
     def test_pieces_of_a_raised_model_share_its_ground(self):
         a = M.AuthoredGround({'features': [{'properties': {'kind': 'flatten', 'layer': 1, 'z_m': 182.8}, 'geometry': {
             'coordinates': [[(20.0, 10.0), (20.001, 10.0), (20.001, 10.001), (20.0, 10.001), (20.0, 10.0)]]}}]})

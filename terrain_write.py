@@ -16,6 +16,8 @@ import terrain_contract as C
 JOIN_M, NEAR_M, STRIP_M = 0.1, 2.0, 0.75     # pieces closer than this are one ground; an object touches ground this near; a wall's lowest strip
 SPAN_SHARE, ROOM_M, HIGH_M = 0.15, 3.5, 14.0    # a model over two structures ties them; a deck's height over its road
 DECK_M2, LAYER_SHARE, DECK_T_M, BODY_M2 = 400.0, 0.25, 1.2, 60.0
+COMPLEX_M = 150.0
+SAME_DECK_M, CLIMB_M = 0.12, 4.0      # faces of one surface; how far off the ground before it a bridge's deck may lie
 KERB_M, CUT_M, BESIDE_M, UPPER_M = 1.0, 2.5, 3.0, 6.0
 PLANE_M, KINK_M2, JOINT_M, JOINTS = 0.02, 20.0, 4.0, 20     # a floor's corners off its plane; floors that meet, searched round the guess
 WALL_M = 0.5
@@ -63,6 +65,12 @@ def pavement(lines, fwd):
     g = shapely.union_all([p for p in polys if not p.is_empty], grid_size=0.01); reach = shapely.union_all(seeds + lineal)
     g = shapely.union_all([p for p in shapely.get_parts(g) if p.intersects(reach)])
     return g, lineal
+
+
+def _runways(lines, fwd):
+    """the runways of an apt.dat's lines, as lines"""
+    ends = [l.split() for l in lines if l.startswith('100 ')]
+    return shapely.union_all([LineString(fwd(np.array([[float(w[10]), float(w[9])], [float(w[19]), float(w[18])]]))) for w in ends] or [Polygon()])
 
 
 class _Groups:
@@ -139,7 +147,7 @@ def _joint_level(loose, fixed, guess):
     return float(np.median([x for x in d if abs(x - best) < 0.15]))
 
 
-def _decks(models, z_at, lanes):
+def _decks(models, z_at, lanes, surface_at):
     """[(polygon, f(points) -> its top, f(points) -> its underside)]: what taxiways cross over ground the package shapes"""
     if not lanes:
         return []
@@ -155,24 +163,32 @@ def _decks(models, z_at, lanes):
     tris = np.concatenate(tris) if tris else np.zeros((0, 3, 3))
     if not len(tris):
         return []
-    flat = shapely.polygons(tris[:, :, :2]); area = shapely.area(flat); z = tris[:, :, 2].mean(1); out = []
-    whole = shapely.union_all(shapely.make_valid(flat), grid_size=0.01).buffer(0.5, join_style='mitre').buffer(-0.5, join_style='mitre')
-    index = shapely.STRtree(shapely.centroid(flat))
-    for g in shapely.get_parts(whole):
-        if g.area < DECK_M2 or sum(lanes[i].intersection(g).length for i in tree.query(g, predicate='intersects')) < 15.0:
-            continue
-        i = index.query(g.buffer(0.1), predicate='contains')
-        top = max((h for h in np.unique(z[i].round(1)) if area[i][np.abs(z[i] - h) < 0.4].sum() >= LAYER_SHARE * g.area), default=None)
-        if top is None:
-            continue
-        up, low = i[np.abs(z[i] - top) < 0.4], i[z[i] < top - 0.4]
+    flat = shapely.make_valid(shapely.polygons(tris[:, :, :2])); area = shapely.area(flat); n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    # faces that run on into each other at one height are one surface, however it slopes: a deck, its underside, a kerb
+    surface = _Groups(len(tris)); i, j = shapely.STRtree(flat).query(flat, predicate='dwithin', distance=0.3); k = i < j; i, j = i[k], j[k]
+    ends = shapely.get_coordinates(shapely.shortest_line(flat[i], flat[j])).reshape(-1, 2, 2)
+    at = lambda t, q: tris[t, 0, 2] - ((q - tris[t, 0, :2]) * n[t, :2]).sum(1) / n[t, 2]
+    for x, y in zip(*(e[np.abs(at(i, ends[:, 0]) - at(j, ends[:, 1])) < SAME_DECK_M] for e in (i, j))):
+        surface.join((x, y))
+    of = np.array([surface(x) for x in range(len(tris))]); z = tris[:, :, 2].mean(1); found, out, done = [], [], Polygon()
+    for g in np.unique(of):
+        up = np.nonzero(of == g)[0]
+        if area[up].sum() >= DECK_M2:
+            found.append((np.average(z[up], weights=area[up]), up))
+    for _, up in sorted(found, key=lambda f: -f[0]):
         side = np.linalg.norm(tris[up] - np.roll(tris[up], 1, axis=1), axis=2).max(axis=1); road = up[2 * area[up] / side > KERB_M]      # no kerbs
         body = shapely.union_all(flat[up], grid_size=0.01).buffer(1.0, join_style='mitre').buffer(-1.0, join_style='mitre')
+        body = shapely.difference(shapely.union_all(P._polygons(shapely.make_valid(body))), done, grid_size=0.01)
+        top = _faces(tris[road if len(road) else up])
         for q in shapely.get_parts(body):
-            if q.area < DECK_M2:
+            if q.area < DECK_M2 or sum(lanes[i].intersection(q).length for i in tree.query(q, predicate='intersects')) < 15.0:
                 continue
-            under = [k for k in low if area[k] > 20.0 and flat[k].intersects(q)]
-            out.append((Polygon(q.exterior).simplify(LINE_M), _faces(tris[road if len(road) else up]), _faces(tris[under]) if under else (lambda p, f=_faces(tris[road if len(road) else up]): f(p) - DECK_T_M)))
+            ends = shapely.get_coordinates(shapely.union_all([lanes[i] for i in tree.query(q, predicate='intersects')]).intersection(q.buffer(BESIDE_M).exterior))
+            step = np.abs(surface_at(ends) - top(ends)) if len(ends) else np.zeros(1)
+            if np.nanmin(step, initial=math.inf) > CLIMB_M and not np.isnan(step).all():
+                continue                                                     # no taxiway reaches it: a roof
+            near = np.nonzero(shapely.intersects(flat, q) & (area > 20.0))[0]; under = near[z[near] < top(tris[near][:, :, :2].mean(1)) - 0.4] if len(near) else near
+            out.append((Polygon(q.exterior).simplify(LINE_M), top, _faces(tris[under]) if len(under) else (lambda p, f=top: f(p) - DECK_T_M))); done = shapely.union_all([done, q], grid_size=0.01)
     return out
 
 
@@ -190,19 +206,19 @@ def _bodies(buildings, lanes):
     buildings: [[(points, triangles, f(points) -> the ground's height there)] of one building]"""
     street = shapely.union_all(lanes).buffer(LANE_M) if lanes else Polygon(); out = []
     for parts in buildings:
-        walls, top = [], 0.0
+        walls, cells, top = [], [], 0.0
         for w, t, ground in parts:
             over = w[:, 2] - ground(w[:, :2]); low, high = (over < P.TOUCH_M) & (over > -DEEP_M), over > STRIP_M
             top = max(top, float(np.nanmax(over, initial=0.0))); k = low[t].any(axis=1) & high[t].any(axis=1)
             if not k.any():
                 continue
-            t = t[k]; m = low[t]; c = np.unique(np.floor(w[t[m]][:, :2] / P.CELL_M).astype(int), axis=0) * P.CELL_M
-            walls.append(shapely.box(c[:, 0], c[:, 1], c[:, 0] + P.CELL_M, c[:, 1] + P.CELL_M))
+            t = t[k]; m = low[t]; cells.append(np.unique(np.floor(w[t[m]][:, :2] / P.CELL_M).astype(int), axis=0))
             b = t[m.sum(axis=1) == 2]                                       # a wall is often two long triangles: the line between its feet
             if len(b):
                 feet = w[b[low[b]].reshape(-1, 2)][:, :, :2]; walls.append(shapely.buffer(shapely.linestrings(feet), 0.5))
-        if not walls or top < WALL_HIGH_M:
+        if not cells or top < WALL_HIGH_M:
             out.append(Polygon()); continue
+        c = np.unique(np.concatenate(cells), axis=0) * P.CELL_M; walls.append(shapely.box(c[:, 0], c[:, 1], c[:, 0] + P.CELL_M, c[:, 1] + P.CELL_M))
         g = shapely.union_all(np.concatenate(walls), grid_size=0.01).buffer(BODY_CLOSE_M, join_style='mitre').buffer(-BODY_CLOSE_M, join_style='mitre')
         g = shapely.union_all([Polygon(q.exterior) for q in shapely.get_parts(g) if q.geom_type == 'Polygon'])
         g = g.buffer(-BODY_M, join_style='mitre').buffer(BODY_M, join_style='mitre').simplify(0.7)
@@ -297,23 +313,36 @@ def _walls(a, za, b, zb):
     return out
 
 
-def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades=None, agp=None, converter=''):
+def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades=None, agp=None, converter='', kept=None):
     """tiles: {DSF path in the pack: [(kind, lat, lon, heading, height, vertices, triangles)] in the order of its rows}, kind 'ground',
     'agl' or 'msl'; vertices None for an object without a mesh. Returns the document, without the DSFs' sha256, the pavement pads stay off, as
-    [lon, lat], and {(DSF, row): height over the ground} of the fixed rows that touch none of the ground: the caller writes those
+    [lon, lat], and {(DSF, row): height over the ground} of the fixed rows that touch none of the ground and the taxi routes: the caller writes those rows
     OBJECT_AGL before anything else (the document counts them as such, at their place). terrain(lat, lon) -> the height X-Plane draws;
-    facades, agp: {DSF: number}"""
+    facades, agp: {DSF: number}; kept: P.ground's answer, where it is known"""
+    apt_lines = list(apt_lines)
     stack, origin = P.shapes(fc); fwd, back = P.metres(origin); z_at = P._on_shapes(stack); air, lanes = pavement(apt_lines, fwd)
     rows = [(name, n, r) for name, rs in tiles.items() for n, r in enumerate(rs)]
     models = {}
     for name, n, (kind, la, lo, h, z, v, t) in rows:
         if v is not None and len(t):
             models[name, n] = (la, lo, h, z if kind == 'msl' else None, z if kind == 'agl' else 0.0, v, t)
-    kept = P.ground(stack, origin, models.values(), gates); fixed = {}
+    kept = P.ground(stack, origin, models.values(), gates) if kept is None else kept; fixed = {}
     for key, (la, lo, h, msl, above, v, t) in models.items():
         if msl is not None:
             fixed[key] = P._world(la, lo, h, v, fwd) + [0, 0, msl]
-    decks = _decks([(w, models[k][6]) for k, w in fixed.items() if max(np.ptp(w[:, 0]), np.ptp(w[:, 1])) >= P.BIG_M], z_at, lanes)
+    big = [(w, models[k][6]) for k, w in fixed.items() if max(np.ptp(w[:, 0]), np.ptp(w[:, 1])) >= P.BIG_M]
+    for la, lo, h, msl, above, v, t in models.values():                      # one that follows the terrain, on ground of the package
+        if msl is None and max(np.ptp(v[:, 0]), np.ptp(v[:, 2])) >= P.BIG_M:
+            z = z_at(fwd(np.array([[lo, la]])))[0]
+            if not np.isnan(z):
+                big.append((P._world(la, lo, h, v, fwd) + [0, 0, z + above], t))
+    def surface_at(q):
+        """the author's ground, else X-Plane's, else nothing"""
+        z = z_at(q)
+        for i in np.nonzero(np.isnan(z))[0] if terrain is not None else ():
+            c = back(q[i:i + 1])[0]; h = terrain(c[1], c[0]); z[i] = math.nan if h is None else h
+        return z
+    decks = _decks(big, z_at, lanes, surface_at)
     cover = shapely.union_all([d[0] for d in decks]) if decks else Polygon()
     # buildings (the parts of one model stand on one point) on the package's ground; on none, with a height; following the terrain
     sites = collections.defaultdict(list)
@@ -347,6 +376,9 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         g = g.buffer(-1.0, join_style='mitre').buffer(1.0, join_style='mitre').difference(taken)
         if g.area >= BODY_M2:
             levels_taken.append((g, math.nan if msl is None else msl)); extra.append(P._Shape('building', -math.inf, [g], level(math.nan if msl is None else msl))); taken = shapely.union_all([taken, g])
+    # a taxi route on the package's ground without a bridge (the slabs before a bridge, where apt.dat has no pavement) is pavement too
+    ways = shapely.union_all(lanes).buffer(LANE_M, cap_style='flat').intersection(shapely.union_all([s.area for s in stack if s.kind != 'flatten' or s.cut])) if lanes else Polygon()
+    air = shapely.union_all([air, ways], grid_size=0.01)
     off = air.difference(shapely.union_all([cover, body, *[s.area for s in extra]])); pieces, done = [], Polygon()     # (polygon, shape, kind)
     for s in stack:
         area = s.area.difference(done); done = shapely.union_all([done, s.area])
@@ -460,6 +492,21 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
             levels[i] = (guess if z is None else z, how)
     for i, (z, how) in levels.items():
         g, s, kind = pieces[i]; s = P._Shape('building', -math.inf, [g], level(z)); s.how = how; pieces[i] = (g, s, kind)
+    # terminals and the roads between them are one complex and move as one (owner 2026-12-20; apart, KDFW's terminals would end up
+    # metres off their road): from each group with roads, whatever stands near it, and near that, with no runway between
+    count = collections.Counter(owner.values()); parts_of = collections.defaultdict(list)
+    for i, (g, s, _) in enumerate(pieces):
+        if not np.isnan(s.z(np.zeros((1, 2)))[0]):
+            parts_of[group(i)].append(polys[i])
+    near = {g: shapely.union_all(p) for g, p in parts_of.items() if count[g]}; left = set(near)
+    roads = {group(i) for i, (_, _, kind) in enumerate(pieces) if kind == 'floor'} & left; runways = _runways(apt_lines, fwd)
+    for start in sorted(roads, key=lambda g: -count[g]):
+        todo = [start] if start in left else []; left.discard(start)
+        while todo:
+            a = near[todo.pop()]
+            for g in [g for g in left if a.distance(near[g]) < COMPLEX_M and not shapely.shortest_line(a, near[g]).intersects(runways)]:
+                left.discard(g); todo.append(g); group.join((start, g))
+    owner = {k: group(g) for k, g in owner.items()}
     ids = {}; number = lambda g: ids.setdefault(g, len(ids) + 1)
     for i in range(len(pieces)):
         number(group(i))
@@ -503,9 +550,11 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
                 for line in _chains(g.boundary.intersection(end.buffer(0.05)).difference(rest.buffer(JOIN_M)).difference(edge)):
                     q = shapely.get_coordinates(line); add('contact', group(i), q, s.z(q), meets='road')
     for k, (g, top, bottom) in enumerate(decks):
-        i = len(pieces) + k; q = np.array(g.exterior.coords); add('deck', group(i), q, top(q), under=[round(float(x), 3) for x in np.minimum(bottom(q), top(q) - 0.1)])
+        i = len(pieces) + k; q = np.array(g.exterior.coords); hs = top(q); ground = z_at(q)
+        hs = np.where(np.abs(ground - hs) < P.TOUCH_M, ground, hs)           # where the slab lies on the ground, pavement meets that
+        add('deck', group(i), q, hs, under=[round(float(x), 3) for x in np.minimum(bottom(q), hs - 0.1)])
         for line in _chains(g.boundary.intersection(air.buffer(-0.5))):
-            r = shapely.get_coordinates(line); edges[group(i)].append(_edge(line, r, C._along(q, top(q), r), g, z_at, 'deck'))
+            r = shapely.get_coordinates(line); edges[group(i)].append(_edge(line, r, C._along(q, hs, r), g, z_at, 'deck'))
         for j in tree.query(g, predicate='intersects'):
             if pieces[j][2] != 'floor':
                 continue
@@ -528,7 +577,8 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
     log(f"MSFS terrain 2: {len(ids)} structures ({tied} models tie several grounds together), {dict(collections.Counter(f['properties']['kind'] for f in feats))}, "
         f"{len(owner)} fixed objects, {len(follow)} off all ground now follow the terrain, "
         f"level of {sum(sources.values())} building groups by {dict(sources)}")
-    return doc, shapely.transform(off, back), follow
+    doc_routes = shapely.transform(shapely.union_all(lanes), back) if lanes else None
+    return doc, shapely.transform(off, back), follow, doc_routes
 
 
 def follow_terrain(doc, tiles, follow):
@@ -551,8 +601,85 @@ def follow_terrain(doc, tiles, follow):
     return order
 
 
+def rows(dsf_tiles, obj_dir):
+    """The objects of a conversion's DSF tiles {(lat, lon): [object]} as build takes them, {DSF path in the pack: [row]}"""
+    import terrain_fit
+    meshes = {}
+
+    def mesh(name):
+        if name not in meshes:
+            ir = terrain_fit._load_ir(Path(obj_dir), name) if name else None
+            meshes[name] = (None, None) if ir is None or ir.draped or not len(ir.indices) else \
+                (np.asarray(ir.positions, float), np.asarray(ir.indices).reshape(-1, 3))
+        return meshes[name]
+    out = {}
+    for (la, lo), objects in dsf_tiles.items():
+        rs = out[f'Earth nav data/{math.floor(la / 10) * 10:+03d}{math.floor(lo / 10) * 10:+04d}/{la:+03d}{lo:+04d}.dsf'] = []
+        for o in objects:
+            kind, z = ('msl', o['msl']) if o.get('msl') is not None else ('agl', o['agl']) if abs(o.get('agl') or 0.0) >= 0.01 else ('ground', 0.0)
+            rs.append((kind, o['lat'], o['lon'], o['hdg'], z, *mesh(o.get('name'))))
+    return out
+
+
+def number_by_dsf(doc, names, tiles, texts):
+    """The rows of doc's structures as the finished DSFs have them: a tool that adds polygons to a DSF writes its objects in another
+    order. names: {DSF: [its objects' paths]} and tiles in build's order, texts: {DSF: DSFTool's text of it}"""
+    for name, text in texts.items():
+        of = {n: int(k) for k, runs in doc['objects'][name]['fixed'].items() for a, b in runs for n in range(a, b + 1)}; src = collections.defaultdict(list)
+        for n in of:
+            src[names[name][n]].append(n)
+        src = {k: (np.array([[tiles[name][n][2], tiles[name][n][1], tiles[name][n][4]] for n in v]), v) for k, v in src.items()}
+        defs, pols, runs, count, msl, agp, fac = [], [], collections.defaultdict(list), 0, 0, 0, 0
+        for line in text:
+            w = line.split(None, 1)
+            if not w:
+                continue
+            if w[0] == 'OBJECT_DEF':
+                defs.append(w[1].strip())
+            elif w[0] == 'POLYGON_DEF':
+                pols.append(w[1].strip())
+            elif w[0] == 'BEGIN_POLYGON':
+                fac += pols[int(w[1].split()[0])].endswith('.fac')
+            elif w[0] in ('OBJECT', 'OBJECT_AGL', 'OBJECT_MSL'):
+                f = w[1].split(); d = defs[int(f[0])]; agp += d.endswith('.agp')
+                if w[0] == 'OBJECT_MSL':
+                    at, ns = src[d]; off = np.abs(at - [float(x) for x in f[1:4]]) * [111320.0 * math.cos(math.radians(float(f[2]))), 111132.0, 1.0]
+                    k = int(np.argmin(off.sum(axis=1)))
+                    if off[k].max() > 0.5:
+                        raise ValueError(f'{name}: row {count} ({d}) is none of the fixed objects')
+                    r = runs[str(of[ns[k]])]; msl += 1
+                    if r and r[-1][1] == count - 1:
+                        r[-1][1] = count
+                    else:
+                        r.append([count, count])
+                count += 1
+        if msl != len(of) or count != len(names[name]):
+            raise ValueError(f'{name}: {count} rows, {msl} fixed, expected {len(names[name])} and {len(of)}')
+        doc['objects'][name].update(rows=count, msl_rows=msl, fixed=dict(runs), agp=agp, facades=fac)
+
+
 def finish(doc, pack, out_path):
     """Puts in the DSFs' sha256, once they are written, and writes the file"""
     for name, d in doc['objects'].items():
         d['sha256'] = hashlib.sha256((Path(pack) / name).read_bytes()).hexdigest()
     Path(out_path).write_text(json.dumps(doc))
+
+
+def write(doc, air, routes, names, tiles, pack, log=print):
+    """doc, numbered as the finished DSFs are and checked, as the pack's msfs_terrain.geojson"""
+    import tempfile
+    import gateway_fences
+    tool, texts = gateway_fences.dsftool(), {}
+    if tool is not None:
+        with tempfile.TemporaryDirectory() as d:
+            for name in doc['objects']:
+                f = Path(d) / 'a.txt'
+                if not gateway_fences._to_text(tool, Path(pack) / name, f):
+                    raise OSError(f'DSFTool cannot read {name}')
+                texts[name] = f.read_text(errors='replace').splitlines()
+        number_by_dsf(doc, names, tiles, texts)
+    finish(doc, pack, Path(pack) / 'msfs_terrain.geojson')
+    bad = C.check(doc, pack, shapely.transform(air, C.metres(doc)), routes and shapely.transform(routes, C.metres(doc)))
+    for b in bad[:10]:
+        log(f'msfs_terrain.geojson: {b}', 'warning')
+    log(f"msfs_terrain.geojson: the ground of {len(doc['structures'])} complexes for XPTerrainBuilder, {len(bad)} problem(s)", 'info' if not bad else 'warning')

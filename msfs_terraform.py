@@ -254,11 +254,11 @@ def authored_ground(feats, icao='', N=None, need=None):
             'height_datum': 'msl', 'geoid_undulation_m': None if N is None else round(N, 3), 'features': out}
 
 
-def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None, objects=None):
+def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None, objects=None, keep=None):
     """Decode every BGL of the package(s) and write <pack>/msfs_terrain.geojson, and the same ground as an Ortho4XP patch
     beside it (<ICAO>_msfs.patch.osm, for the owner to copy into a Patches folder); nothing written without terrain.
     objects: (models, gates) of msfs_patch.ground: the patch then keeps only the ground they stand on. Returns that ground as
-    f(lat, lon) -> bool, or None."""
+    f(lat, lon) -> bool, or None. keep: a dict that gets the ground itself as 'fc' and what objects stand on as 'kept' (terrain_write)."""
     feats = []
     for d in pkg_dirs:
         feats += decode_package(d)
@@ -274,12 +274,16 @@ def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None, obj
                 log(f"MSFS terrain: {len(cuts)} cutting(s) under bridges that the package's own layers cover, opened")
     except Exception as e:
         log(f"(couldn't look for covered cuttings: {e})")
+    if keep is not None:
+        keep['fc'] = fc
     Path(out_path).write_text(json.dumps(fc))
     try:
         import msfs_patch
         kept = None
         if objects is not None:
             kept, inside = msfs_patch.object_ground(fc, *objects)
+            if keep is not None:
+                keep['kept'] = kept
         msfs_patch.write(fc, Path(out_path).with_name(f"{icao or 'airport'}_msfs.patch.osm"), icao, kept)
     except Exception as e:
         log(f"(couldn't write the Ortho4XP patch: {e})")

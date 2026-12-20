@@ -1442,9 +1442,30 @@ def _one_runway_chain(edges, runway_geo, nodes, plane, merge_m=1.0):
     return chains + out
 
 
-def _on_runway_centreline(xa, xb, runway_geo, lateral_m=5.0, max_angle_deg=10.0):
+def _chains_to_crossings(edges, runway_geo, nodes, plane):
+    """A route may cross a runway between its end and the first node of its chain (KPDX 10R: 15 m from the end, the chain starts
+    at the first exit): the chain then runs on to the runway's end, so that _split_crossings finds the two. nodes gains the ends."""
+    out = list(edges)
+    for ri, (_rw, ra, rb) in enumerate(runway_geo):
+        chain = [e for e in edges if e[4] == ri]
+        if not chain:
+            continue
+        rl = math.dist(ra, rb) or 1.0; ux, uy = (rb[0] - ra[0]) / rl, (rb[1] - ra[1]) / rl
+        along = lambda n: (plane.xy(*nodes[n])[0] - ra[0]) * ux + (plane.xy(*nodes[n])[1] - ra[1]) * uy
+        ends = sorted({n for e in chain for n in e[:2]}, key=along)
+        for n, end in ((ends[0], ra), (ends[-1], rb)):
+            p = plane.xy(*nodes[n])
+            if (along(n) if end is ra else rl - along(n)) < 1.0:
+                continue
+            if any(e[4] is None and n not in e[:2] and _proper_cross(p, end, plane.xy(*nodes[e[0]]), plane.xy(*nodes[e[1]])) is not None for e in edges):
+                nodes.append(plane.latlon(*end)); k = len(nodes) - 1
+                out.append(((k, n) if end is ra else (n, k)) + tuple(chain[0][2:]))
+    return out
+
+
+def _on_runway_centreline(xa, xb, runway_geo, lateral_m=5.0, max_angle_deg=10.0, beyond_m=5.0):
     """Index of the runway whose centreline this edge lies on (both ends
-    within `lateral_m` of it, between its ends, and parallel to it), else None."""
+    within `lateral_m` of it, between its ends or `beyond_m` past one (KPDX 21), and parallel to it), else None."""
     ex, ey = xb[0] - xa[0], xb[1] - xa[1]
     elen = math.hypot(ex, ey)
     if elen < 1e-6:
@@ -1461,7 +1482,7 @@ def _on_runway_centreline(xa, xb, runway_geo, lateral_m=5.0, max_angle_deg=10.0)
         for x, y in (xa, xb):
             dx, dy = x - p[0], y - p[1]
             along = dx * ux + dy * uy
-            if abs(dx * uy - dy * ux) > lateral_m or along < -1.0 or along > rlen + 1.0:
+            if abs(dx * uy - dy * ux) > lateral_m or along < -beyond_m or along > rlen + beyond_m:
                 ok = False
                 break
         if ok:
@@ -1577,6 +1598,7 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
         return []
     edges = _one_runway_chain(edges, runway_geo, nodes, plane)
     nodes = list(nodes)
+    edges = _chains_to_crossings(edges, runway_geo, nodes, plane)
     edges = _join_near_misses(edges, nodes, plane)
     edges = _split_crossings(edges, nodes, plane)
     edges = _bridge_islands(edges, nodes, plane, layout)

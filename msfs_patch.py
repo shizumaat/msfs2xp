@@ -173,15 +173,19 @@ def ground(stack, origin, models, gates=()):
     """The parts of the shapes that models stand on, in local metres: where a model longer than BIG_M comes within TOUCH_M of the
     ground (its walls and floors, a bridge's ends and its feet below), gaps and interiors filled, and the ground at the gates.
     models: (lat, lon, heading, height MSL of its origin or None and the height over the ground there, vertices, triangles)"""
-    fwd, _ = metres(origin); z_at = _on_shapes(stack); cells, spanned = set(), set()
+    fwd, _ = metres(origin); z_at = _on_shapes(stack); cells, spanned = [], []
 
     def under(w, e):
-        """the cells the edges e of the points w pass over"""
-        if not len(e):
-            return set()
+        """the cells the edges e of the points w pass over, each as one number"""
         a, b = w[e[:, 0]], w[e[:, 1]]; n = np.minimum(np.hypot(*(b - a).T) // CELL_M + 2, 500).astype(int)
-        k = np.repeat(np.arange(len(e)), n); t = np.concatenate([np.linspace(0, 1, m) for m in n])[:, None]
-        return set(map(tuple, np.unique(np.floor((a[k] + (b - a)[k] * t) / CELL_M).astype(int), axis=0).tolist()))
+        k = np.repeat(np.arange(len(e)), n); t = ((np.arange(len(k)) - np.repeat(np.cumsum(n) - n, n)) / np.repeat(n - 1, n))[:, None]
+        c = np.floor((a[k] + (b - a)[k] * t) / CELL_M).astype(np.int64) + HALF
+        return np.unique(c[:, 0] * 2 * HALF + c[:, 1])
+
+    def places(found):
+        c = np.unique(np.concatenate(found)) if found else np.zeros(0, np.int64)
+        return np.column_stack([c // (2 * HALF) - HALF, c % (2 * HALF) - HALF]).astype(float)
+    HALF = 1 << 30
     for lat, lon, hdg, msl, above, v, tri in models:
         if len(tri) == 0 or max(np.ptp(v[:, 0]), np.ptp(v[:, 2])) < BIG_M:
             continue
@@ -192,15 +196,16 @@ def ground(stack, origin, models, gates=()):
             msl = z + above
         w = _world(lat, lon, hdg, v, fwd)[:, :2]
         touch = np.abs(v[:, 1] + msl - z_at(w)) < TOUCH_M
-        e = np.unique(np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1), axis=0)
-        spanned |= under(w, e)
-        cells |= under(w, e[touch[e].all(axis=1)])
+        e = np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]).astype(np.int64), axis=1)
+        e = np.unique(e[:, 0] * len(w) + e[:, 1]); e = np.column_stack([e // len(w), e % len(w)])
+        spanned.append(under(w, e)); cells.append(under(w, e[touch[e].all(axis=1)]))
     parts = [shapely.Point(p).buffer(GATE_M, 8) for p in (fwd(np.array([(lo, la) for la, lo in gates])) if len(gates) else ())]
-    if cells:
-        c = np.array(sorted(cells)) * CELL_M
+    cells, spanned = places(cells), places(spanned)
+    if len(cells):
+        c = cells * CELL_M
         parts += shapely.box(c[:, 0], c[:, 1], c[:, 0] + CELL_M, c[:, 1] + CELL_M).tolist()
     touched = shapely.union_all(parts); out, done = [], shapely.Polygon()
-    over = shapely.STRtree(shapely.points((np.array(sorted(spanned)) + 0.5) * CELL_M)) if spanned else None
+    over = shapely.STRtree(shapely.points((spanned + 0.5) * CELL_M)) if len(spanned) else None
     for s in stack:
         seen = s.area.difference(done); done = shapely.union_all([done, s.area])
         if s.cut:
@@ -240,6 +245,7 @@ class Seats:
     most of the model's level faces lie in that ground is the one it was built for."""
     SPAN_M, STEP_M, SAME_M = 15.0, 0.1, 0.25    # searched either side of the terrain's height; faces this close agree
     LEAST_M2, SHARE, CLEAR = 50.0, 0.3, 2.0     # a clear answer: so much area, of all the faces over shapes, against the next best
+    FEET_M, FEET_NEAR_M = 0.3, 3.0              # the lowest points, the spread of the ground under them; no further from the terrain
     ENDS_M = 1.0                                # or an answer both ends of the deck give too
 
     def __init__(self, fc):
@@ -258,17 +264,27 @@ class Seats:
         q = np.concatenate([w.mean(1), w[:, 0], w[:, 1], w[:, 2]]); a = np.tile(np.minimum(area, 25.0) / 4, 4)
         d = self.z_at(q[:, :2]) - q[:, 2]; near = np.abs(d - guess) < self.SPAN_M; d, a = d[near], a[near]
         if a.sum() < self.LEAST_M2:
-            return None
+            return self._feet(tris, guess)
         order = np.argsort(d); d = d[order]; run = np.r_[0, np.cumsum(a[order])]
         at = np.arange(guess - self.SPAN_M, guess + self.SPAN_M, self.STEP_M)
         score = run[np.searchsorted(d, at + self.SAME_M)] - run[np.searchsorted(d, at - self.SAME_M)]
         best = at[score.argmax()]; rest = score[np.abs(at - best) > 1.0].max()
         if score.max() < self.LEAST_M2:
-            return None
+            return self._feet(tris, guess)
         if score.max() >= self.CLEAR * rest and score.max() >= self.SHARE * a.sum():
             return float(best)
         ends = self._ends(w.mean(1), area)
-        return float(best) if len(ends) == 2 and abs(sum(ends) / 2 - best) < self.ENDS_M else None
+        return float(best) if len(ends) == 2 and abs(sum(ends) / 2 - best) < self.ENDS_M else self._feet(tris, guess)
+
+    def _feet(self, tris, guess):
+        """The shaped ground under the model's lowest points, where they stand on its zero height and that ground is level: KPHX's
+        bridge B has its origin between two roads, its twin A over one"""
+        p = np.concatenate(tris).reshape(-1, 3); p = p[p[:, 2] < p[:, 2].min() + self.FEET_M]
+        z = self.z_at(p[:, :2]); z = z[~np.isnan(z)]
+        if abs(p[:, 2].min()) > self.FEET_M or len(z) < max(3, 0.2 * len(p)):
+            return None
+        low, mid, high = np.percentile(z, [10, 50, 90])
+        return float(mid) if high - low < self.FEET_M and abs(mid - guess) < self.FEET_NEAR_M else None
 
     def _ends(self, c, a):
         """The ground's height by the deck's level at each end of the model's length, where shaped ground goes on from it"""
