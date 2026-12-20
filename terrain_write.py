@@ -16,7 +16,7 @@ import terrain_contract as C
 JOIN_M, NEAR_M, STRIP_M = 0.1, 2.0, 0.75     # pieces closer than this are one ground; an object touches ground this near; a wall's lowest strip
 SPAN_SHARE, ROOM_M, HIGH_M = 0.15, 3.5, 14.0    # a model over two structures ties them; a deck's height over its road
 DECK_M2, LAYER_SHARE, DECK_T_M, BODY_M2 = 400.0, 0.25, 1.2, 60.0
-KERB_M = 1.0
+KERB_M, CUT_M, BESIDE_M, UPPER_M = 1.0, 2.5, 3.0, 6.0
 PLANE_M, KINK_M2, JOINT_M, JOINTS = 0.02, 20.0, 4.0, 20     # a floor's corners off its plane; floors that meet, searched round the guess
 WALL_M = 0.5
 LINE_M = 0.3
@@ -230,6 +230,37 @@ def _chains(g):
     return _parts(ops.linemerge(g)) if len(g) > 1 else _parts(shapely.union_all(g)) if g else []
 
 
+def _edge(line, q, z, g, z_at, kind):
+    """What _one_pavement needs of an edge where a piece g (kind) and aircraft pavement lie side by side"""
+    p = shapely.get_coordinates(shapely.segmentize(line, 10.0)); m, d = (q[0] + q[1]) / 2, q[1] - q[0]; n = np.array([-d[1], d[0]]) / max(np.hypot(*d), 1e-9)
+    left = g.distance(shapely.Point(m + n * 0.2)) < g.distance(shapely.Point(m - n * 0.2)); beyond = m + n * (-1.5 if left else 1.5)
+    out = z_at(beyond[None])[0]; level = float(np.interp(0.5, np.linspace(0, 1, len(z)), z))
+    weight = line.length * {'deck': 1000.0, 'pad': 1.0, 'floor': 0.2}[kind] * (10.0 if abs(out - level) < P.TOUCH_M else 0.1 if abs(out - level) > CUT_M else 1.0)
+    return {'q': q, 'z': np.asarray(z, float), 'p': p, 'h': C._along(q, z, p), 'weight': weight, 'side': 'left' if left else 'right'}
+
+
+def _one_pavement(lines):
+    """(the edges of one structure that one pavement can meet without more than C.SLOPE between any two, [(another edge, the
+    pavement's height along it)]). Where two disagree the one with the less to say goes"""
+    p = np.concatenate([e['p'] for e in lines]); h = np.concatenate([e['h'] for e in lines]); of = np.repeat(np.arange(len(lines)), [len(e['p']) for e in lines])
+    w = np.array([e['weight'] for e in lines]); clash = np.zeros((len(lines), len(lines)), bool)
+    for a in range(0, len(p), 500):
+        dist = np.hypot(p[a:a + 500, None, 0] - p[None, :, 0], p[a:a + 500, None, 1] - p[None, :, 1])
+        i, j = np.nonzero(np.abs(h[a:a + 500, None] - h[None]) > C.SLOPE * dist + C.STEP_M - 0.002); clash[of[a + i], of[j]] = True
+    clash |= clash.T; inside = clash.diagonal().copy(); np.fill_diagonal(clash, False); left = ~inside
+    while True:
+        against = (clash & left[None]) @ w * left
+        if not against.any():
+            break
+        left[int(np.argmax(against / w))] = False
+    good = np.isin(of, np.nonzero(left)[0]); out = []
+    for k in np.nonzero(~left)[0]:
+        e = lines[k]
+        if good.any():
+            out.append((e, h[good][np.argmin(np.hypot(e['q'][:, None, 0] - p[good][None, :, 0], e['q'][:, None, 1] - p[good][None, :, 1]), axis=1)]))
+    return [lines[k] for k in np.nonzero(left)[0]], out
+
+
 def _corners(pieces):
     """Where two pieces at different heights meet in no more than a corner there is no room for a wall: the lower one loses it"""
     polys = [p[0] for p in pieces]; tree = shapely.STRtree(polys); cut = {}
@@ -302,11 +333,20 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         made[i] = (plan, g)
     body = shapely.union_all([g for (rank, *_), g in made if rank == 0], grid_size=0.01); extra = []
     taken = shapely.union_all([body, shaped])
-    for (rank, ground, msl, _), g in made:
+    levels_taken = []
+    for (rank, ground, msl, _), g in sorted(made, key=lambda m: (m[0][0], m[0][2] if m[0][2] is not None else 0.0)):
+        if rank == 2 and not g.is_empty:                                     # an upper floor beside or over lower ground is no ground
+            near = z_at(shapely.get_coordinates(shapely.segmentize(g.buffer(BESIDE_M), 10.0)))
+            if np.nanmin(near, initial=math.inf) < msl - CUT_M or any(z < msl - CUT_M and b.distance(g) < BESIDE_M for b, z in levels_taken):
+                continue
+            if terrain is not None:
+                c = back(shapely.get_coordinates(g.representative_point()))[0]; t = terrain(c[1], c[0])
+                if t is not None and msl - t > UPPER_M:
+                    continue
         g = g.difference(taken) if rank else Polygon()
         g = g.buffer(-1.0, join_style='mitre').buffer(1.0, join_style='mitre').difference(taken)
         if g.area >= BODY_M2:
-            extra.append(P._Shape('building', -math.inf, [g], level(math.nan if msl is None else msl))); taken = shapely.union_all([taken, g])
+            levels_taken.append((g, math.nan if msl is None else msl)); extra.append(P._Shape('building', -math.inf, [g], level(math.nan if msl is None else msl))); taken = shapely.union_all([taken, g])
     off = air.difference(shapely.union_all([cover, body, *[s.area for s in extra]])); pieces, done = [], Polygon()     # (polygon, shape, kind)
     for s in stack:
         area = s.area.difference(done); done = shapely.union_all([done, s.area])
@@ -450,12 +490,13 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         for r, top, low, side in _walls(polys[i], pieces[i][1].z, polys[j], pieces[j][1].z):
             add('wall', group(i), r, top, foot=[round(float(x), 3) for x in low], low=side, thickness_m=WALL_M, flush=False)
     edge = off.boundary.buffer(0.05)
+    edges = collections.defaultdict(list)
     for i, (g, s, kind) in enumerate(pieces):
         if np.isnan(s.z(np.zeros((1, 2)))[0]):
             continue                                         # its level is not the package's, so neither is the pavement's there
         ends = [c for c in _chains(g.boundary.intersection(edge).difference(cover))]
         for line in ends:
-            q = shapely.get_coordinates(line); add('contact', group(i), q, s.z(q), meets='airside')
+            q = shapely.get_coordinates(line); edges[group(i)].append(_edge(line, q, s.z(q), g, z_at, kind))
         if s.kind == 'ribbon':
             rest = shapely.union_all([polys[k] for k in tree.query(g, predicate='dwithin', distance=JOIN_M) if k != i] or [Polygon()])
             for end in _ends(fc['features'][s.feature], fwd):
@@ -464,14 +505,24 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
     for k, (g, top, bottom) in enumerate(decks):
         i = len(pieces) + k; q = np.array(g.exterior.coords); add('deck', group(i), q, top(q), under=[round(float(x), 3) for x in np.minimum(bottom(q), top(q) - 0.1)])
         for line in _chains(g.boundary.intersection(air.buffer(-0.5))):
-            r = shapely.get_coordinates(line); add('contact', group(i), r, C._along(q, top(q), r), meets='airside')
+            r = shapely.get_coordinates(line); edges[group(i)].append(_edge(line, r, C._along(q, top(q), r), g, z_at, 'deck'))
         for j in tree.query(g, predicate='intersects'):
             if pieces[j][2] != 'floor':
                 continue
-            for line in _chains(g.boundary.intersection(polys[j])):
+            for line in (l for l in _chains(g.boundary.intersection(polys[j])) if l.length >= 1.0):
                 r = shapely.get_coordinates(line); z = pieces[j][1].z(r)
                 if (z < bottom(r) - 1.0).all():
                     add('portal', group(j), r, z, roof=[round(float(x), 3) for x in bottom(r)])
+    for g, lines in edges.items():
+        meets, off_level = _one_pavement(lines)
+        for e in meets:
+            add('contact', g, e['q'], e['z'], meets='airside')
+        for e, z in off_level:                                # a road beside the apron in its cut, a plate above it: a wall, not a way
+            d = z - e['z']; run = np.abs(d) > C.STEP_M
+            if not run.any() or not ((d >= 0).all() or (d <= 0).all()):
+                continue
+            below = d.max() > C.STEP_M; side = e['side'] if below else {'left': 'right', 'right': 'left'}[e['side']]
+            add('wall', g, e['q'], np.maximum(z, e['z']), foot=[round(float(x), 3) for x in np.minimum(z, e['z'])], low=side, thickness_m=WALL_M, flush=bool(below))
     doc = {'type': 'FeatureCollection', 'schema': C.SCHEMA, 'converter': converter, 'icao': icao,
            'structures': [{'id': n, 'name': f'structure {n}'} for n in sorted(ids.values())], 'objects': objects, 'features': feats}
     log(f"MSFS terrain 2: {len(ids)} structures ({tied} models tie several grounds together), {dict(collections.Counter(f['properties']['kind'] for f in feats))}, "

@@ -24,7 +24,9 @@ Every feature has properties.kind and properties.structure (an id):
            flush: the top meets pavement and takes that pavement's height
   portal   LineString with the floor's heights, on the edge of what a floor goes under; roof: its underside, [height at each point]
   deck     Polygon with the heights of the surface a bridge carries, at each corner; under: [height at each point]. Never ground
-  contact  LineString with heights, where pavement outside meets the structure; meets: 'airside' or 'road'
+  contact  LineString with heights, where pavement outside meets the structure; meets: 'airside' or 'road'.
+           No two airside contacts of a structure differ by more than SLOPE of their distance: what lies beside pavement at another
+           level has a wall there
 Pads and floors never overlap, and stay off taxiways, aprons and runways except under a deck or inside a building's walls (packages
 draw the apron on under those: there the pad counts, not the pavement)."""
 import hashlib
@@ -38,7 +40,7 @@ from shapely.geometry import LineString, Polygon
 SCHEMA = 'xptb.authored_ground/2'
 GROUND = ('pad', 'floor')
 SHAPES = {'pad': 'Polygon', 'floor': 'Polygon', 'deck': 'Polygon', 'wall': 'LineString', 'portal': 'LineString', 'contact': 'LineString'}
-OVERLAP_M2, STEP_M, NEAR_M = 0.5, 0.05, 0.6
+OVERLAP_M2, STEP_M, NEAR_M, SLOPE = 0.5, 0.05, 0.6, 0.05
 
 
 def _points(f):
@@ -158,4 +160,15 @@ def check(doc, pack=None, airside=None):
             off.append(min(near) if near else math.inf)
         if max(off) > STEP_M:
             bad.append(f'feature {n} (contact) is ' + ('not on the edge of its structure' if math.isinf(max(off)) else f'{max(off):.2f} m off its structure'))
+    meets = {}
+    for n, s, line, xy, z in lines['contact']:
+        if doc['features'][n]['properties']['meets'] == 'airside':
+            p = shapely.get_coordinates(shapely.segmentize(line, 10.0)); meets.setdefault(s, []).append(np.column_stack([p, _along(xy, z, p)]))
+    for s, parts in meets.items():
+        a = np.concatenate(parts); count = 0; worst = (0.0, 0)
+        for k in range(0, len(a), 500):
+            over = np.abs(a[k:k + 500, None, 2] - a[None, :, 2]) - SLOPE * np.hypot(a[k:k + 500, None, 0] - a[None, :, 0], a[k:k + 500, None, 1] - a[None, :, 1])
+            count += int((over > STEP_M).sum()); worst = max(worst, (float(over.max()), k))
+        if count:
+            bad.append(f'structure {s}: {count // 2} pairs of airside contacts no pavement of {SLOPE:.0%} can join, by up to {worst[0]:.2f} m')
     return bad
