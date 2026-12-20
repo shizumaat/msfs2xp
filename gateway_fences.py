@@ -30,6 +30,7 @@ FENCE_PREFIX = "lib/airport/Common_Elements/Fence_Facades/"
 MARKING_PREFIXES = ("lib/airport/signs/Draped",)
 GATE_WALL = {"lib/airport/Common_Elements/Fence_Facades/Fence.fac": 4}   # facade -> its gate wall index
 GATE_SNAP_M = 8.0
+OWN_M, OWN_SHARE = 15.0, 0.5        # a gateway fence this near the package's own, over this share of it, is the same fence
 GATE_W_M = 6.0
 SIGN_MAX_M, SIGN_MIN_AGL_M = 1.6, 0.8
 BUILDING_MIN_H_M, BUILDING_MIN_AREA_M2 = 2.5, 25.0
@@ -253,7 +254,35 @@ def _refit(fences, signs, feet):
     return out, gates, cut
 
 
-def add(dsf_path, xplane_root, box, log=print, signs=(), feet=()):
+def without_own(fences, own):
+    """The gateway's fences less the ones the package lays itself: own [(lat, lon)] its fence panels. A fence goes when at
+    least OWN_SHARE of it runs within OWN_M of them."""
+    if not own:
+        return fences
+    import math
+    lat0 = own[0][0]
+    kx = 111320.0 * math.cos(math.radians(lat0))
+    grid = {}
+    for la, lo in own:
+        grid.setdefault((int(la * 111320 // OWN_M), int(lo * kx // OWN_M)), []).append((la * 111320, lo * kx))
+
+    def near(y, x):
+        a, b = int(y // OWN_M), int(x // OWN_M)
+        return any(math.hypot(y - v, x - u) <= OWN_M for i in (a - 1, a, a + 1) for j in (b - 1, b, b + 1) for v, u in grid.get((i, j), ()))
+    out = []
+    for d, block in fences:
+        P = [(float(f[2]) * 111320, float(f[1]) * kx) for f in (l.split() for l in block) if f and f[0] == "POLYGON_POINT"]
+        hit = n = 0
+        for p, q in zip(P, P[1:]):
+            k = max(1, int(math.hypot(q[0] - p[0], q[1] - p[1]) // 5))
+            n += k
+            hit += sum(near(p[0] + (q[0] - p[0]) * (i + .5) / k, p[1] + (q[1] - p[1]) * (i + .5) / k) for i in range(k))
+        if not n or hit < OWN_SHARE * n:
+            out.append((d, block))
+    return out
+
+
+def add(dsf_path, xplane_root, box, log=print, signs=(), feet=(), own=()):
     """Copy the gateway's fences inside box into dsf_path (one converted tile), with gates at signs and cut at
     building footprints (features()). Returns the count added."""
     tool = dsftool()
@@ -267,7 +296,7 @@ def add(dsf_path, xplane_root, box, log=print, signs=(), feet=()):
         gtxt, mtxt, out = Path(td) / "gw.txt", Path(td) / "mine.txt", Path(td) / "new.dsf"
         if not (_to_text(tool, gw, gtxt) and _to_text(tool, dsf_path, mtxt)):
             return 0
-        fences = fence_polygons(gtxt.read_text(errors="replace"), box)
+        fences = without_own(fence_polygons(gtxt.read_text(errors="replace"), box), list(own))
         if not fences:
             return 0
         n_gw = len(fences)

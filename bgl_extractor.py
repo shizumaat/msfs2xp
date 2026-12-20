@@ -29,6 +29,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import cache_utils
+import line_objects
 import distance_models
 import geo_transform
 from geo_transform import decode_lonlat_dword  # noqa: F401 -- re-exported; moved there to avoid a circular import with airport_layout.py
@@ -2033,7 +2034,7 @@ def _parse_one_bgl(bgl_path_str, models_dir_str, scan_terrain_vectors=True):
     models_dir = Path(models_dir_str)
 
     key_parts = (cache_utils.file_identity(bgl), cache_utils.module_version(__file__),
-                 cache_utils.module_version(airport_layout.__file__), cache_utils.module_version(distance_models.__file__), str(scan_terrain_vectors))   # fork: layout parse changes too
+                 cache_utils.module_version(airport_layout.__file__), cache_utils.module_version(distance_models.__file__), cache_utils.module_version(line_objects.__file__), str(scan_terrain_vectors))   # fork: layout parse changes too
     cached = cache_utils.get("bgl_parse", *key_parts)
     if cached is not None:
         result, model_filenames = cached
@@ -2099,6 +2100,7 @@ def _parse_one_bgl_uncached(bgl, models_dir, scan_terrain_vectors=True):
         "name_map": {},
         "airport_sections": [],
         "records": [],
+        "lines": [],
         "skipped_objects": [],
         "exclusions": [],
         "airport_lat": None,
@@ -2145,6 +2147,8 @@ def _parse_one_bgl_uncached(bgl, models_dir, scan_terrain_vectors=True):
 
         for sec in airport_secs_this_file:
             result["airport_sections"].append((data, sec))
+            for sub in sec.subsections:
+                result["lines"] += line_objects.decode(data, sub.data_offset, sub.data_offset + sub.data_size)      # fork: fences
 
         for sec in [s for s in sections if s.type_name == "ModelData"]:
             for sub in sec.subsections:
@@ -2318,6 +2322,7 @@ def extract(target_path: Path, out_dir: Path, log_callback=None, msfs_install_ro
 
     extracted_models = []
     all_records = []
+    all_lines = []
     all_exclusions = []
     all_airport_sections = []
     all_skipped_objects = []
@@ -2375,6 +2380,7 @@ def extract(target_path: Path, out_dir: Path, log_callback=None, msfs_install_ro
         name_map.update(r["name_map"])
         all_airport_sections.extend(r["airport_sections"])
         all_records.extend(r["records"])
+        all_lines.extend(r.get("lines", []))
         all_skipped_objects.extend(r["skipped_objects"])
         all_exclusions.extend(r["exclusions"])
         all_terrain_vector_feature_count += r.get("terrain_vector_feature_count", 0)
@@ -2559,6 +2565,11 @@ def extract(target_path: Path, out_dir: Path, log_callback=None, msfs_install_ro
             secs = [sec for _, sec in group]
             embedded = extract_airport_embedded_placements(data, secs, guid_map, _log, airport_lat, airport_lon, airport_alt)
             placements.extend(embedded)
+
+    if all_lines:
+        def _line_model(g):
+            return next((f for f in (models_dir / f"{guid_map[g]}{e}" for e in (".glb", ".gltf")) if f.is_file()), None)
+        placements.extend(line_objects.placements(all_lines, guid_map, _line_model, _log))
 
     if spb_files:
         _log(f"Found {len(spb_files)} SPB file(s). Attempting in-memory SimPropContainer extraction...", "info")

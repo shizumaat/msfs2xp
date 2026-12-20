@@ -2491,8 +2491,12 @@ def _run_pipeline(opts, hooks):
         if opts.models:
             import fnmatch
             _pats = [m.lower() for m in opts.models]
-            model_files = [f for f in model_files if any(fnmatch.fnmatch(Path(f).stem.lower(), q) or Path(f).stem.lower() == q
-                                                         or Path(f).stem.lower().split('_lod')[0] == q for q in _pats)]
+
+            def _named(f, pats):
+                s = Path(f).stem.lower()
+                return any(fnmatch.fnmatch(s, q) or s == q or s.split('_lod')[0] == q for q in pats)
+            _in, _out = [q for q in _pats if not q.startswith('!')], [q[1:] for q in _pats if q.startswith('!')]   # '!name': all but it
+            model_files = [f for f in model_files if (not _in or _named(f, _in)) and not _named(f, _out)]
             hooks.log(f"Model subset: {len(model_files)} model(s) match {len(_pats)} name(s)/pattern(s).")
         total_models = len(model_files)
         hooks.log(f"\n--- 3. Converting {total_models} 3D Meshes (Multi-process) ---")
@@ -4003,7 +4007,8 @@ def _run_pipeline(opts, hooks):
                         _box = (min(p[0] for p in _pts) - 0.01, max(p[0] for p in _pts) + 0.01,
                                 min(p[1] for p in _pts) - 0.013, max(p[1] for p in _pts) + 0.013)
                         _signs, _feet = gateway_fences.features(dsf_tiles, obj_dir)
-                        gateway_fences.add(dsf_dest, xplane_root, _box, hooks.log, signs=_signs, feet=_feet)
+                        gateway_fences.add(dsf_dest, xplane_root, _box, hooks.log, signs=_signs, feet=_feet,
+                                           own=[(p["lat"], p["lon"]) for p in all_placements if p.get("source") == "LineObject"])
                         import ground_bake as _gb
                         _own = _gb.paints_markings(model_files)
                         if _own >= _gb.MARKS_MIN_M2:
