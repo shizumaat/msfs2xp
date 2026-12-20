@@ -59,6 +59,17 @@ class TestAutoplayNames(unittest.TestCase):
         self.assertEqual(autoplay.autoplay_animation_names(xml), {"spin", "fan_blades"})
 
 
+class TestClipLength(unittest.TestCase):
+    def test_a_clip_plays_over_the_frames_msfs_gives_it(self):
+        """length="120" for a clip of 12 frames (KDFW's people movers): ten times slower"""
+        times = [k / 25.0 for k in range(1, 13)]; quats = [_y_turn(10 * k) for k in range(12)]
+        loop = lambda xml: float(next(l for l in _convert(xml, quats, times).splitlines() if l.startswith("ANIM_keyframe_loop")).split()[1])
+        own = loop(AUTOPLAY_XML)
+        self.assertAlmostEqual(own, 0.48, places=3)
+        self.assertAlmostEqual(loop(AUTOPLAY_XML.replace('type="Standard"', 'length="120" type="Standard"')), 4.8, places=3)
+        self.assertAlmostEqual(loop(AUTOPLAY_XML.replace('type="Standard"', 'length="12" type="Standard"')), own, places=3)
+
+
 class TestRotationTurn(unittest.TestCase):
     def test_full_turn_is_one_continuous_sweep(self):
         angles = list(range(0, 361, 30))

@@ -2715,9 +2715,15 @@ def _run_pipeline(opts, hooks):
         try:
             import msfs_terraform
             _authored = msfs_terraform.AuthoredGround.from_package([pkg]) or None
+            if _authored is not None:
+                _authored.count_hits({(round(_p["lat"], 4), round(_p["lon"], 4)) for _p in all_placements if _p.get("lat") is not None})
         except Exception as e:
             hooks.log(f"(MSFS authored ground unavailable: {e})", "warning")
         _apt_alt = native_airport_layout.alt_m if native_airport_layout is not None else None
+
+        @functools.lru_cache(maxsize=None)
+        def _drawn_ground(lat, lon):
+            return terrain_dem.installed_elevation(xplane_root, lat, lon)
         # MSFS MSL off every core: kept MSL (XPTerrainBuilder's v11 check: putting near-ground ones on the ground
         # landed them +1.8 m off and split structures between MSL and ground parts). Negative = off.
         _OFFCORE_GROUND_M = -1.0
@@ -2965,12 +2971,13 @@ def _run_pipeline(opts, hooks):
                     if _authored is not None and not part_is_draped:
                         _core = _authored.core_at(abs_lat, abs_lon)
                         _abs = p.get("is_agl") is False and _apt_alt is not None
-                        if _core is None and _abs and not _offcore_ground:
+                        _base = _core if _abs else _authored.under(p, abs_lat, abs_lon, p.get("height_offset", 0.0) or 0.0, _drawn_ground)
+                        if _base is None and _abs and not _offcore_ground:
                             entry["msl"] = _apt_alt + agl          # elevated MSFS MSL placement off every core
-                        elif _core is not None:
+                        elif _base is not None:
                             # on the author's ground: MSFS MSL as placed, MSFS AGL over the core's height
-                            entry["msl"] = (_apt_alt + agl) if _abs else (_core[2] + agl)
-                            if _core[1] == 'flatten':
+                            entry["msl"] = (_apt_alt + agl) if _abs else (_base[2] + agl)
+                            if _core is not None and _core[1] == 'flatten':
                                 _k = tuple(sorted(generated_stems))
                                 if _k not in _need_ext:
                                     _need_ext[_k] = terrain_fit.model_extent(obj_dir, list(generated_stems))
@@ -3046,9 +3053,10 @@ def _run_pipeline(opts, hooks):
                     if _authored is not None:
                         _core = _authored.core_at(p["lat"], p["lon"])
                         _abs = p.get("is_agl") is False and _apt_alt is not None
-                        if _core is not None:
-                            _lib_entry["msl"] = (_apt_alt + _h) if _abs else (_core[2] + _h)
-                            if _core[1] == 'flatten':
+                        _base = _core if _abs else _authored.under(p, p["lat"], p["lon"], _h, _drawn_ground)
+                        if _base is not None:
+                            _lib_entry["msl"] = (_apt_alt + _h) if _abs else (_base[2] + _h)
+                            if _core is not None and _core[1] == 'flatten':
                                 _need.setdefault(_core[0], {})[(p["lat"], p["lon"], p["hdg"], lib_path)] = \
                                     terrain_fit.footprint_corners(p["lat"], p["lon"], p["hdg"],
                                                                   {"x0": -2.0, "x1": 2.0, "z0": -2.0, "z1": 2.0})
@@ -3937,6 +3945,21 @@ def _run_pipeline(opts, hooks):
                 rows = [r for r in rows if not (r.startswith("19 ") and _near_sock(r))]
                 if len(rows) < _n:
                     apt_report["windsock rows dropped (the package places that windsock)"] = _n - len(rows)
+
+            def _jetway_facades(chains, what):
+                """the fixed parts of X-Plane's own jetways: facade chains in the DSF tile under each rotunda"""
+                import gateway_fences
+                _by_tile = {}
+                for _fac, _chain in chains:
+                    _tl, _tn = math.floor(_chain[-1][0]), math.floor(_chain[-1][1])
+                    _by_tile.setdefault((_tl, _tn), []).append((_fac, 1, _chain))
+                for (_tl, _tn), _polys in _by_tile.items():
+                    _dsf = (out / "Earth nav data" / f"{math.floor(_tl / 10) * 10:+03d}{math.floor(_tn / 10) * 10:+04d}"
+                            / f"{_tl:+03d}{_tn:+04d}.dsf")
+                    _n = gateway_fences.append_polygons(_dsf, _polys, hooks.log)
+                    if _n:
+                        apt_report[what] = apt_report.get(what, 0) + _n
+
             if opts.usable_jetways and opts.xp_version != "xp11" and getattr(native_airport_layout, "jetways", None):
                 try:
                     import simobject_jetways
@@ -3950,18 +3973,7 @@ def _run_pipeline(opts, hooks):
                     if _jrows:
                         rows += _jrows
                         apt_report["X-Plane jetways for stock MSFS jetways"] = len(_jrows)
-                    # their fixed walkways: facade chains in the DSF tile under each rotunda
-                    _by_tile = {}
-                    for _fac, _chain in _jwalks:
-                        _la, _lo = _chain[-1][0], _chain[-1][1]
-                        _tl, _tn = math.floor(_la), math.floor(_lo)
-                        _by_tile.setdefault((_tl, _tn), []).append((_fac, 1, _chain))
-                    for (_tl, _tn), _polys in _by_tile.items():
-                        _dsf = (out / "Earth nav data" / f"{math.floor(_tl / 10) * 10:+03d}{math.floor(_tn / 10) * 10:+04d}"
-                                / f"{_tl:+03d}{_tn:+04d}.dsf")
-                        _n = gateway_fences.append_polygons(_dsf, _polys, hooks.log)
-                        if _n:
-                            apt_report["fixed jetway walkways"] = apt_report.get("fixed jetway walkways", 0) + _n
+                    _jetway_facades(_jwalks, "fixed jetway walkways")
                 except Exception as e:
                     hooks.log(f"Stock jetways skipped ({e}).", "warning")
             # a jetway model nothing draws (the airport record's own are built from the SimObject, above; with X-Plane's own
@@ -3973,6 +3985,13 @@ def _run_pipeline(opts, hooks):
                 _stands = [sp for sp in native_airport_layout.parkings if apt_native.is_aircraft_stand(sp.kind)]
                 rows += jetway_rig.rows_for(jetway_instances, stands=_stands, xplane_look=opts.xplane_jetways)
                 apt_report["working jetways"] = len(jetway_instances)
+                if opts.xplane_jetways:
+                    try:
+                        import jetway_mounts
+                        _jetway_facades(jetway_rig.xplane_rotundas(
+                            jetway_instances, jetway_mounts.corridor_headings(dsf_tiles, obj_dir)), "jetway rotundas")
+                    except Exception as e:
+                        hooks.log(f"Jetway rotundas skipped ({e}).", "warning")
             note = f"native {native_airport_layout.ident}" + (f", flows/metadata from {matched_apt_ident}"
                                                               if matched_apt_block else "")
             apt_dat.write_airport_lines(apt_path, rows, source_note=note)

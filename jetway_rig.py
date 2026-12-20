@@ -119,6 +119,12 @@ def is_jetway_xml(xml_text):
     return any(name.lower() == "ik_mainhandle" for name in chains)
 
 
+FULL_M = 50.0       # a jetway's full model is drawn within this
+DRAWN_M = 2500      # and its lightest one to here, as X-Plane's own jetways
+
+COLUMN_M = 1.5      # a model with nothing under this height at its rotunda has no column of its own
+
+
 @dataclass
 class Part:
     kind: str            # base, pitch, ext, cab, leg, bogie
@@ -144,6 +150,7 @@ class Jetway:
     cab_offset: float        # parked cab heading minus tunnel heading, deg
     style: int
     parts: list = field(default_factory=list)
+    column: bool = True      # whether the rotunda's column is part of the model (KDFW's stand in the terminal's corridor pieces)
 
 
 def _bearing(dx, dz):
@@ -467,7 +474,7 @@ def build(model_path, xml_text, objects_dir, textures_dir, external_textures, ob
     tris = _geometry(gltf, buffers, world_of, part_of, to_obj, to_obj_dir)
     if not tris:
         return None
-    far = _lighter_level(model_path, xml_text, gltf, parts, tris, to_obj, to_obj_dir) if lighter else None
+    far = _lighter_levels(model_path, xml_text, gltf, parts, tris, to_obj, to_obj_dir) if lighter else []
 
     used = sorted({t.material for t in tris})
     atlas, lit, cells, blend = _atlas(gltf, buffers, model_path, used, materials, textures_dir,
@@ -484,7 +491,8 @@ def build(model_path, xml_text, objects_dir, textures_dir, external_textures, ob
         write_fac(objects_dir, name, _style(model_path.stem), tex_names)
     made = Jetway(obj_name=obj_name, rotunda_xz=(float(rotunda[0]), float(rotunda[2])),
                   tunnel_bearing=bearing, parked_length=parked, shortest=shortest, longest=longest,
-                  size=size, cab_offset=cab_offset, style=_style(model_path.stem), parts=parts)
+                  size=size, cab_offset=cab_offset, style=_style(model_path.stem), parts=parts,
+                  column=any(v[0][1] < COLUMN_M and math.hypot(v[0][0], v[0][2]) < 1.5 for t in tris for v in t.verts))
     return {name: replace(made, obj_name=name) for name in names} if variants else made
 
 
@@ -505,26 +513,24 @@ def _geometry(gltf, buffers, world_of, part_of, to_obj, to_obj_dir, material=lam
     return tris
 
 
-def _lighter_level(near_path, xml_text, near, near_parts, near_tris, to_obj, to_obj_dir):
-    """(triangles, metres) of the package's coarser level to draw beyond that distance, or None. Only a level with the near one's
-    moving parts and materials: it is drawn by the same animations from the same sheet."""
+def _lighter_levels(near_path, xml_text, near, near_parts, near_tris, to_obj, to_obj_dir):
+    """[(triangles, metres)]: the package's coarser levels and the distance each takes over from, nearest first. Only levels with
+    the near one's moving parts and materials: they are drawn by the same animations from the same sheet. A level with a
+    quarter of the triangles starts twice as far off, where its triangles look as small as the near one's do at FULL_M."""
     files = [near_path.parent / f for f in re.findall(r'<LOD\b[^>]*ModelFile\s*=\s*"([^"]+)"', xml_text, re.IGNORECASE)]
     at = next((k for k, f in enumerate(files) if f.name.lower() == near_path.name.lower()), None)
     if at is None or len(files) < at + 2:
-        return None
+        return []
     def looks(gltf):
         return [(str(m.get("name", "")).lower(), _texture_stem(gltf, m, "base"), _texture_stem(gltf, m, "emissive"))
                 for m in gltf.get("materials") or []]
     number = {}
     for k, look in enumerate(looks(near)):
         number.setdefault(look, k)
-    number_of = {}
     shape = lambda parts: [(p.kind, p.parent) for p in parts]
-    xyz = np.array([v[0] for t in near_tris for v in t.verts])
-    radius = float(np.linalg.norm(np.ptp(xyz, axis=0))) / 2
-    stats, levels = [None] * at + [(len(near_tris), radius, set(), set(), False)], {}
+    used = {t.material for t in near_tris}
+    out, last = [], len(near_tris)
     for k in range(at + 1, len(files)):
-        stats.append(None)
         try:
             gltf, bin_chunk = mc.parse_model_file(files[k])
             buffers = mc.load_buffers(gltf, bin_chunk, files[k])
@@ -536,11 +542,11 @@ def _lighter_level(near_path, xml_text, near, near_parts, near_tris, to_obj, to_
                              _part_of_nodes(gltf, parts), to_obj, to_obj_dir, lambda m: number_of.get(m))
         except Exception:
             continue
-        used = {t.material for t in near_tris}
-        if tris and all(t.material in used for t in tris):
-            stats[k] = (len(tris), radius, set(), set(), False); levels[k] = tris
-    got = distance_models.plan(stats, bgl_extractor._lod_min_sizes(xml_text), at)
-    return (levels[got[0]], got[1]) if got else None
+        if not all(t.material in used for t in tris) or last < distance_models.LEAST_TRIS \
+                or not distance_models.LEAST_SHARE * len(near_tris) <= len(tris) <= distance_models.LEAST_GAIN * last:
+            continue
+        out.append((tris, round(FULL_M * math.sqrt(len(near_tris) / len(tris))))); last = len(tris)
+    return out
 
 
 def _try_builds(jobs):
@@ -741,16 +747,21 @@ def write_fac(objects_dir, obj_name, style, tex_names=None):
     return path
 
 
-def _write_obj(paths, tris, parts, cells, blend, materials, tex_names, parked, size_range, pitch_rest, cab_offset, far=None):
+def _write_obj(paths, tris, parts, cells, blend, materials, tex_names, parked, size_range, pitch_rest, cab_offset, far=()):
     """One object per path, cells holding each one's places on the sheet: they differ only in those. Triangles share the
     vertices they have in common."""
     vt, idx = [], []
     at, first = {}, {}        # (material, vertex line) -> its number; number -> (triangle, corner), for the materials that differ
     differ = {m for m in cells[0] if any(c[m] != cells[0][m] for c in cells)}
-    groups = {}  # (part, material, level: 0 near, 1 far) -> [vertex indices]
-    leveled = [(t, 0) for t in tris] + [(t, 1) for t in (far[0] if far else ())]
-    for t, level in leveled:
-        groups.setdefault((t.part, t.material, level), [])
+    # (part, (see-through, two-sided), level: 0 near, then far's) -> [vertex indices]. One sheet holds every material, so what
+    # moves together and is drawn the same way is one draw call (KDFW: 31 per jetway by material, which is what made them slow)
+    groups = {}
+    def state(m):
+        return blend.get(m, "opaque") == "blend", bool((materials[m] if 0 <= m < len(materials) else {}).get("doubleSided"))
+    states = {m: state(m) for m in cells[0]}
+    leveled = [(t, 0) for t in tris] + [(t, k) for k, (more, _) in enumerate(far, 1) for t in more]
+    for key in sorted({(t.part, states[t.material], level) for t, level in leveled}):
+        groups[key] = []
     for t, level in leveled:
         for k, line in enumerate(_vt_lines(t, cells[0][t.material])):
             number = at.setdefault((t.material, line), len(vt))
@@ -758,7 +769,7 @@ def _write_obj(paths, tris, parts, cells, blend, materials, tex_names, parked, s
                 vt.append(line)
                 if t.material in differ:
                     first[number] = (t, k)
-            groups[(t.part, t.material, level)].append(number)
+            groups[(t.part, states[t.material], level)].append(number)
 
     # one index list, group after group in the order they are drawn
     ranges = {}
@@ -793,10 +804,9 @@ def _write_obj(paths, tris, parts, cells, blend, materials, tex_names, parked, s
 
     def draw(key):
         start, count = ranges[key]
-        mat = materials[key[1]] if 0 <= key[1] < len(materials) else {}
-        mode = blend.get(key[1], "opaque")
-        lines.append("ATTR_blend\n" if mode == "blend" else "ATTR_no_blend 0.5\n")
-        lines.append("ATTR_no_cull\n" if mat.get("doubleSided") else "ATTR_cull\n")
+        see_through, two_sided = key[1]
+        lines.append("ATTR_blend\n" if see_through else "ATTR_no_blend 0.5\n")
+        lines.append("ATTR_no_cull\n" if two_sided else "ATTR_cull\n")
         lines.append(f"TRIS {start} {count}\n")
 
     def trans(p, sign=1.0):
@@ -844,9 +854,10 @@ def _write_obj(paths, tris, parts, cells, blend, materials, tex_names, parked, s
             emit(c)
         lines.append("ANIM_end\n")
 
-    for level in (0, 1) if far else (0,):
+    starts = [0] + [m for _, m in far] + [DRAWN_M]
+    for level in range(len(far) + 1):
         if far:
-            lines.append(f"ATTR_LOD {far[1] if level else 0} {distance_models.ALWAYS_M if level else far[1]:.0f}\n")
+            lines.append(f"ATTR_LOD {starts[level]} {starts[level + 1]}\n")
         for key in [key for key in order if key[0] == -1 and key[2] == level]:
             draw(key)
         for r in roots:
@@ -869,6 +880,29 @@ def placed(jetway, lat, lon, heading):
     placed like any converted model at (lat, lon, heading)."""
     r_lat, r_lon = geo_transform.local_offset_to_latlon(lat, lon, heading, *jetway.rotunda_xz)
     return r_lat, r_lon, (heading + jetway.tunnel_bearing) % 360.0
+
+
+# X-Plane's own jetway models are the tunnel and the cab only: the round rotunda at their fixed end, and its column, are fixed
+# pieces of the jetway's facade, as WED exports them to the DSF. One wall of 0.6 m is the rotunda alone, one of 2 m the
+# rotunda on a column with a joint towards the building. The styles 0-3 of the 1500 row:
+ROTUNDA_FACADES = tuple(f"lib/airport/Ramp_Equipment/Jetways/Jetway_{k}.fac" for k in ("1_solid", "1_glass", "2_solid", "2_glass"))
+ROTUNDA_WALL, TUNNEL_WALL0, ROTUNDA_M, COLUMN_ROTUNDA_M = 1, 4, 0.6, 2.0
+
+
+def xplane_rotundas(instances, corridor=None):
+    """The fixed ends of jetways drawn as X-Plane's own (rows_for with xplane_look): [(facade, [(lat, lon, wall), ...])].
+    corridor(lat, lon) -> heading from the rotunda to the corridor it joins, or None (then straight on from the tunnel)."""
+    out = []
+    for jw, lat, lon, hdg in instances:
+        r_lat, r_lon, tunnel = placed(jw, lat, lon, hdg)
+        back = corridor(r_lat, r_lon) if corridor else None
+        back = math.radians(tunnel + 180.0 if back is None else back)
+        d = COLUMN_ROTUNDA_M if jw.column else ROTUNDA_M
+        m_lat, m_lon = geo_transform.metres_per_degree(r_lat)
+        size, _ = valid_size(jw.size, jw.parked_length)
+        out.append((ROTUNDA_FACADES[jw.style % 4], [(r_lat + d * math.cos(back) / m_lat, r_lon + d * math.sin(back) / m_lon, ROTUNDA_WALL),
+                                                    (r_lat, r_lon, TUNNEL_WALL0 + size)]))
+    return out
 
 
 def valid_size(size, length):

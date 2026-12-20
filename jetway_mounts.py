@@ -107,6 +107,53 @@ def find(jetway_latlon, dsf_tiles, obj_dir, search_m=SEARCH_M):
     return best[1:] if best else None
 
 
+NEAR_M, CORRIDOR_LOW, CORRIDOR_HIGH = 1.5, 4.0, 7.5
+
+
+def corridor_headings(dsf_tiles, obj_dir):
+    """f(lat, lon) -> heading from a jetway's rotunda to the corridor it joins, or None. Many terminals have a small piece of
+    their own standing at each rotunda (KDFW's "nubs": the column and the frame of the opening): where that piece has its walls
+    at corridor height is where the corridor is."""
+    small = {}
+    for objs in dsf_tiles.values():
+        for o in objs:
+            if o.get("name") and not o.get("library_path"):
+                small.setdefault((round(o["lat"], 4), round(o["lon"], 4)), []).append(o)
+    frames = {}
+
+    def frame(name):
+        """(x, z) mean of a small model's walls at corridor height, object frame, or None"""
+        if name not in frames:
+            frames[name] = None
+            path = Path(obj_dir) / f"{name}.obj"
+            vs = _read_obj(path) if path.is_file() and path.stat().st_size < 4_000_000 else []
+            if vs and max(math.hypot(x, z) for x, _, z in vs) < 6.0:
+                high = [(x, z) for x, y, z in vs if CORRIDOR_LOW < y < CORRIDOR_HIGH]
+                if high:
+                    cx, cz = ((min(v[k] for v in high) + max(v[k] for v in high)) / 2 for k in (0, 1))
+                    if math.hypot(cx, cz) > 0.3:
+                        frames[name] = cx, cz
+        return frames[name]
+
+    def at(lat, lon):
+        m_lat, m_lon = 111132.0, 111320.0 * math.cos(math.radians(lat))
+        best = None
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                for o in small.get((round(round(lat, 4) + i * 1e-4, 4), round(round(lon, 4) + j * 1e-4, 4)), ()):
+                    dx, dy = (o["lon"] - lon) * m_lon, (o["lat"] - lat) * m_lat
+                    d = math.hypot(dx, dy)
+                    if d > NEAR_M or (best is not None and d >= best[0]):
+                        continue
+                    c = frame(o["name"])
+                    if c is not None:
+                        h = math.radians(o.get("hdg", 0.0))
+                        e, n = dx + c[0] * math.cos(h) - c[1] * math.sin(h), dy - c[0] * math.sin(h) - c[1] * math.cos(h)
+                        best = d, math.degrees(math.atan2(e, n)) % 360.0
+        return best and best[1]
+    return at
+
+
 def wall_normal(lat, lon, footprints, reach_m=12.0):
     """(east, north) unit normal of the building wall nearest (lat, lon), pointing out of the building, or None.
     footprints: [[(lat, lon) x4]] (gateway_fences.features)."""

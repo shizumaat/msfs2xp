@@ -3,10 +3,13 @@ MSFS jetways placed by the airport record (0x00DE, airport_layout.AirportLayout.
 package (SimObjects/**/sim.cfg title -> model.cfg -> ModelInfo XML -> LOD0 glTF) -> working X-Plane 12 jetways
 through jetway_rig, the same way rigged modelLib jetways are converted. Added in the shizumaat fork (MIT).
 """
-import configparser, re
+import configparser, hashlib, re, tempfile
 from pathlib import Path
 
 import math
+
+import numpy as np
+from PIL import Image
 
 import jetway_rig
 from mesh_convert.convert import _EXTERNAL_TEXTURE_EXTENSIONS, clean_texture_stem
@@ -70,13 +73,52 @@ def _own_textures(tdir, model):
     return {s: f for s, f in files.items() if s in wanted}
 
 
+def _shared_looks(textures, work_dir):
+    """{title: {texture stem: file}} (_own_textures) -> ({title: its look, as a short name}, {look: {stem: file}}).
+    A picture nearly every gate has its own of is a gate number: one object per gate for it cost KDFW a third of the frame
+    rate (154 jetway objects for 16 models), so those signs are blank (owner, 2026-12-20) and gates that share the rest, an
+    airline's logo, share the object."""
+    pictures = {}
+    for files in textures.values():
+        for stem, f in files.items():
+            pictures.setdefault(stem, {}).setdefault(hashlib.md5(Path(f).read_bytes()).hexdigest(), f)
+    users = {stem: sum(stem in files for files in textures.values()) for stem in pictures}
+    blank = {stem: _blank_sign(list(p.values()), Path(work_dir) / f'{stem}.png') for stem, p in pictures.items()
+             if len(p) >= 3 and len(p) > 0.6 * users[stem]}
+    look_of, looks = {}, {}
+    for title, files in textures.items():
+        files = {stem: blank.get(stem) or f for stem, f in files.items()}
+        look = hashlib.md5('|'.join(f'{stem}:' + hashlib.md5(Path(f).read_bytes()).hexdigest()
+                                    for stem, f in sorted(files.items())).encode()).hexdigest()[:6]
+        look_of[title] = look; looks[look] = files
+    return look_of, looks
+
+
+def _blank_sign(files, out, at_most=40):
+    """the signs' common picture without their text: each pixel as it is on the signs where no letter covers it"""
+    size, stack = None, []
+    for f in files[::max(1, len(files) // at_most)]:
+        im = jetway_rig._open_file(f)
+        if im is not None:
+            size = size or im.size; stack.append(np.asarray(im.resize(size)))
+    if not stack:
+        return None
+    stack = np.array(stack); low, mid, high = (np.percentile(stack, q, axis=0) for q in (3, 50, 97))
+    dark_text = np.abs(mid[..., :3] - low[..., :3]).mean() > np.abs(high[..., :3] - mid[..., :3]).mean()
+    plate = high if dark_text else low
+    row = np.median(plate, axis=1, keepdims=True)            # where a letter covers the same spot on every sign: the row's colour
+    left = np.abs(plate[..., :3] - row[..., :3]).max(axis=-1, keepdims=True) > 24
+    Image.fromarray(np.where(left, row, plate).round().astype(np.uint8), 'RGBA').save(out)
+    return out
+
+
 def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None, log=print, lighter=True):
     """Convert each jetway type once and append (jetway, lat, lon, hdg) to instances. Returns the count placed."""
     idx = index(pkg); built = {}; placed = 0; missing = set()
     # Many gate titles (KDFW: 227) share a handful of models (KDFW: 16); the rig depends only on the model and its XML, so each
-    # pair is converted once, all of them side by side. Titles with textures of their own (the gate number on the cab, an
-    # airline's logo) get an object each, on that model's one sheet.
-    jobs, of, first, own, name_of = {}, {}, {}, {}, {}
+    # pair is converted once, all of them side by side. Titles with an airline's logo of their own get an object per logo, on
+    # that model's one sheet (_shared_looks).
+    jobs, of, first, own, name_of, textures, model_of, taken = {}, {}, {}, {}, {}, {}, {}, {}
     for _, _, _, title, *_gate in jetways:
         key = title.lower()
         if key in of:
@@ -88,11 +130,16 @@ def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None
             src = _lod0(mdir, xml_text)
             if src is not None and jetway_rig.is_jetway_xml(xml_text):
                 of[key] = same = (str(src).lower(), xml_text); first.setdefault(same, title)
-                files = _own_textures(tdir, src) if tdir is not None else {}
-                name_of[key] = re.sub(r'[^A-Za-z0-9_]+', '_', title) + '_jetway'
-                own.setdefault(same, {})[name_of[key]] = files
+                textures[key] = _own_textures(tdir, src) if tdir is not None else {}
+                # one name per model: titles write the same folder as model.Type1_Long and model.Type1_long
+                name = model_of[key] = taken.setdefault(same, re.sub(r'[^A-Za-z0-9_]+', '_', src.parent.name + '_' + src.stem))
                 jobs.setdefault(same, (src, xml_text, obj_dir, tex_dir, [mdir.parent] + list(ext_roots),
-                                       f"{re.sub(r'[^A-Za-z0-9_]+', '_', src.parent.name + '_' + src.stem)}_jetway", glass_opacity, None, lighter))
+                                       f"{name}_jetway", glass_opacity, None, lighter))
+    work = tempfile.TemporaryDirectory()
+    look_of, looks = _shared_looks(textures, work.name)
+    for key, look in look_of.items():
+        name_of[key] = f'{model_of[key]}_{look}_jetway'
+        own.setdefault(of[key], {})[name_of[key]] = looks[look]
     for same, files in own.items():
         if any(files.values()):
             jobs[same] = jobs[same][:7] + (files, lighter)
@@ -105,6 +152,7 @@ def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None
         by_model[same] = jw
         if error:
             log(f'Jetway {first[same]}: rig not converted ({error}).', 'warning')
+    work.cleanup()
     for lat, lon, hdg, title, *_gate in jetways:
         key = title.lower()
         if key not in built:
@@ -116,9 +164,9 @@ def add(jetways, pkg, obj_dir, tex_dir, ext_roots, instances, glass_opacity=None
                 missing.add(title)
         if built[key] is not None:
             instances.append((built[key], lat, lon, hdg)); placed += 1
-    ok = sum(1 for v in built.values() if v is not None)
+    ok = sum(1 for v in built.values() if v is not None); shared = len({v.obj_name for v in built.values() if v is not None})
     log(f'Airport-record jetways: {placed} of {len(jetways)} placed as working X-Plane jetways '
-        f'({ok} jetway type(s) converted from the package SimObjects).', 'info')
+        f'({ok} jetway type(s) of the package SimObjects, {shared} object(s)).', 'info')
     if missing:
         log('Airport-record jetways not converted: ' + ', '.join(sorted(missing)), 'warning')
     return placed

@@ -198,6 +198,13 @@ def _line_with_z(f):
     return out
 
 
+def _layer(p):
+    """A record's Layer. Signed: the package stores -1 and -2 as 4294967295 and 4294967294 (KDFW's terminal plates), which are
+    under layer 0, not over everything."""
+    v = p.get('Layer', 0)
+    return v - 2 ** 32 if isinstance(v, int) and v >= 2 ** 31 else v
+
+
 def authored_ground(feats, icao='', N=None, need=None):
     """XPTerrainBuilder's xptb.authored_ground/1 FeatureCollection: flatten plates, ribbons and heightmaps, every height
     metres MSL, every feature with its exact footprint; exclusions left out; raw MSFS properties under 'msfs'.
@@ -214,7 +221,7 @@ def authored_ground(feats, icao='', N=None, need=None):
             ring = [[round(lo, 9), round(la, 9)] for la, lo in f['points']]
             if ring[0] != ring[-1]: ring.append(ring[0])
             props = {'kind': 'flatten', 'z_m': round(f['heights'][0], 3), 'falloff_m': fall,
-                     'layer': p.get('Layer', 0), 'msfs': raw}
+                     'layer': _layer(p), 'msfs': raw}
             if need is not None:
                 rings = []
                 for r in need.get(len(out), []):
@@ -235,14 +242,14 @@ def authored_ground(feats, icao='', N=None, need=None):
             out.append({'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [ring]},
                         'properties': {'kind': 'heightmap', 'rows': nh, 'cols': nw, 'row0': 'line start', 'col0': 'left of the line',
                                        'z_m': np.round(Z, 3).ravel().tolist(), 'falloff_m': fall,
-                                       'footprint_confirmed': True, 'layer': p.get('Layer', 0), 'msfs': raw,
+                                       'footprint_confirmed': True, 'layer': _layer(p), 'msfs': raw,
                                        # the terraform line the heightmap belongs to: [lon, lat] from its first point
                                        'line': [[round(b, 9), round(a, 9)] for a, b in f['points']],
                                        'line_width_m': W, 'line_profile': _profile(p.get('LineProfile'))}})
         elif c == 'terraform_line':
             out.append({'type': 'Feature', 'geometry': {'type': 'LineString', 'coordinates': _line_with_z(f)},
                         'properties': {'kind': 'ribbon', 'width_m': float(p.get('LineWidth') or 0), 'falloff_m': fall,
-                                       'layer': p.get('Layer', 0), 'msfs': raw}})
+                                       'layer': _layer(p), 'msfs': raw}})
     return {'type': 'FeatureCollection', 'schema': 'xptb.authored_ground/1', 'source': 'msfs', 'icao': icao,
             'height_datum': 'msl', 'geoid_undulation_m': None if N is None else round(N, 3), 'features': out}
 
@@ -284,6 +291,11 @@ class AuthoredGround:
                 c = np.array(f['geometry']['coordinates'], float)
                 self.items.append(('ribbon', layer, c, None, float(f['properties'].get('width_m') or 0), fid))
         self.items.sort(key=lambda t: -t[1])
+        self.hits = 0                                        # placements found on a core (count_hits)
+
+    def count_hits(self, places):
+        self.hits = sum(self.core_at(la, lo) is not None for la, lo in places)
+        return self.hits
 
     @classmethod
     def from_package(cls, pkg_dirs):
@@ -301,6 +313,32 @@ class AuthoredGround:
     def z_at(self, lat, lon):
         c = self.core_at(lat, lon)
         return None if c is None else c[2]
+
+    def under(self, p, lat, lon, agl=0.0, terrain=None):
+        """The (core, kind, z) a placement's height above ground counts from, or None to leave it over its own ground. Its own
+        origin's core (lat, lon is where the converted object stands, which moves with its recentred geometry); for a model
+        attached to a container, the ground under the container. Where the author shaped none there, terrain(lat, lon) gives
+        it, for models well above the ground: KDFW's terminals hang from one point between the concourses, and over their own
+        ground each corridor missed its jetway. Models on the ground stay on their own."""
+        if 'ground_lat' not in p:
+            return self.core_at(p.get('lat', lat), p.get('lon', lon)) or self.core_at(lat, lon)
+        a, o = p['ground_lat'], p['ground_lon']
+        c = self.core_at(a, o)
+        own = self.core_at(lat, lon)
+        if c is not None and (own is not None or agl >= self.RAISED_M):
+            return c
+        if agl >= self.RAISED_M and terrain is not None and self.shaped:
+            z = terrain(a, o)
+            if z is not None:
+                return None, 'terrain', z
+        return own
+
+    RAISED_M = 1.0
+
+    @property
+    def shaped(self):
+        """Whether the cores lie where the placements are (they do not where the records count in 1/2^15, see from_package)."""
+        return self.hits > 0
 
     def core_at(self, lat, lon):
         """(feature index, kind, z MSL) of the core under (lat, lon), or None"""

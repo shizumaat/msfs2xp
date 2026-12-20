@@ -114,13 +114,32 @@ class TestGateSigns(unittest.TestCase):
             self.assertEqual(rest[0], rest[1])
 
 
+class TestSharedLooks(unittest.TestCase):
+    def test_gate_numbers_go_and_airlines_stay(self):
+        """A picture of its own per gate is a gate number: blank, so the gates of one airline share an object"""
+        import simobject_jetways
+        from PIL import Image, ImageDraw
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td); textures = {}
+            for k in range(6):
+                sign = Image.new("RGBA", (64, 64), (240, 240, 240, 255)); ImageDraw.Draw(sign).rectangle((8 + 8 * k, 20, 13 + 8 * k, 44), (0, 0, 0, 255))
+                sign.save(td / f"n{k}.png"); logo = td / f"logo{k % 2}.png"
+                Image.new("RGBA", (64, 64), (200 * (k % 2), 0, 90, 255)).save(logo)
+                textures[f"gate {k}"] = {"number": td / f"n{k}.png", "logo": logo}
+            (td / "w").mkdir()
+            look_of, looks = simobject_jetways._shared_looks(textures, td / "w")
+            self.assertEqual(len(looks), 2)
+            self.assertEqual(look_of["gate 0"], look_of["gate 4"]); self.assertNotEqual(look_of["gate 0"], look_of["gate 1"])
+            blank = Image.open(looks[look_of["gate 0"]]["number"]).convert("RGB")
+            self.assertEqual(blank.getextrema(), ((240, 240),) * 3)
+
+
 class TestLighterLevel(unittest.TestCase):
     def test_the_packages_lighter_jetway_is_drawn_far_away(self):
         """Beyond a distance the package's coarser level is drawn, on the same moving parts and from the same sheet"""
         xml = RIG_XML.replace("<ModelInfo>", '<ModelInfo><LODS><LOD minSize="40" ModelFile="J_LOD0.glb"/><LOD minSize="10" '
                               'ModelFile="J_LOD1.glb"/></LODS>', 1)
-        with tempfile.TemporaryDirectory() as td, mock.patch.object(jetway_rig.distance_models, "plan", lambda st, sizes, near: (
-                (1, 250) if [s and s[0] for s in st] == [16, 16] and sizes == [40.0, 10.0] else None)):
+        with tempfile.TemporaryDirectory() as td, mock.patch.multiple(jetway_rig.distance_models, LEAST_TRIS=1, LEAST_GAIN=1.0):
             td = Path(td)
             for d in ("objects", "textures"):
                 (td / d).mkdir()
@@ -130,7 +149,7 @@ class TestLighterLevel(unittest.TestCase):
             text = (td / "objects" / "J.obj").read_text()
             jetway_rig.build(td / "J_LOD0.glb", xml, td / "objects", td / "textures", [td], "K", lighter=False)
             alone = (td / "objects" / "K.obj").read_text()
-        near, far = text.split("ATTR_LOD 0 250\n")[1].split("ATTR_LOD 250 100000\n")
+        near, far = text.split("ATTR_LOD 0 50\n")[1].split("ATTR_LOD 50 2500\n")
         strip = lambda part: [l for l in part.splitlines() if l and not l.startswith("TRIS")]
         self.assertEqual(strip(near), strip(far))
         self.assertEqual(near.count("TRIS"), far.count("TRIS"))

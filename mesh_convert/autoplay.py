@@ -38,6 +38,47 @@ def autoplay_animation_names(xml_text):
     return names
 
 
+def autoplay_lengths(xml_text):
+    """{lower-cased name: frames} for the Standard AutoPlay animations whose tag gives a length: the number of frames MSFS
+    plays the clip over, whatever the clip itself has (KDFW's people movers: 12000 for a clip of 1200, so ten times slower)."""
+    out = {}
+    for m in _ANIMATION_TAG_RE.finditer(xml_text or ""):
+        attrs = {k.lower(): v for k, v in _ATTR_RE.findall(m.group(1))}
+        if attrs.get("typeparam", "").strip().lower() != "autoplay" or attrs.get("type", "").strip().lower() != "standard":
+            continue
+        try:
+            n = float(attrs.get("length", ""))
+        except ValueError:
+            continue
+        if attrs.get("name") and n > 0:
+            out[attrs["name"].strip().lower()] = n
+    return out
+
+
+def stretch_clips(gltf_animations, lengths):
+    """Retimes the clips (in place) whose length in frames (autoplay_lengths) is not their own, counted at the clip's own
+    frame rate (its closest keys)."""
+    step = {}                                                # clip -> seconds per frame, over all its nodes
+    for a in gltf_animations.values():
+        clip = a.get("clip", "").strip().lower()
+        for times, _ in a["channels"].values():
+            d = np.diff(np.asarray(times, np.float64))
+            d = d[d > 1e-4]
+            if len(d):
+                step[clip] = min(step.get(clip, math.inf), float(d.min()))
+    for a in gltf_animations.values():
+        clip = a.get("clip", "").strip().lower()
+        frames = a.get("clip_length", 0.0) / step[clip] if clip in step else 0.0
+        if clip not in lengths or frames < 1:
+            continue
+        k = lengths[clip] / frames
+        if abs(k - 1.0) < 0.05:
+            continue
+        a["channels"] = {p: (np.asarray(t, np.float64) * k, v) for p, (t, v) in a["channels"].items()}
+        a["times"] = np.asarray(a["times"], np.float64) * k
+        a["clip_length"] *= k
+
+
 def _quat_matrix(q):
     x, y, z, w = (float(c) for c in q[:4])
     n = math.sqrt(x * x + y * y + z * z + w * w) or 1.0

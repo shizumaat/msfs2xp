@@ -127,7 +127,12 @@ def _bgra(tint):
 
 def _painted(r, g, b, a):
     hi, lo = max(r, g, b), min(r, g, b)
-    return bool(a) and (hi - lo > PAINT_SAT or (hi - lo >= PAINT_MIN_SAT and (hi - lo) / hi > PAINT_REL_SAT))
+    if not a or hi - lo > PAINT_SAT:
+        return bool(a)
+    # a warm tint (red >= green >= blue) below that is the tan or brown of weathered concrete and dirt, not paint: KDFW's
+    # stands (105, 90, 74) and (127, 107, 81) were covered in X-Plane's yellow paint
+    warm = r >= g >= b
+    return not warm and hi - lo >= PAINT_MIN_SAT and (hi - lo) / hi > PAINT_REL_SAT
 
 
 def classify(poly, mats, majority):

@@ -1585,6 +1585,10 @@ def extract_spb_placements(spb_path: Path, airport_lat: float, airport_lon: floa
                 "hdg": (anchor_hdg + c_hdg) % 360.0,
                 "scale": anchor_scale * child_scale,
                 "is_agl": anchor_is_agl,
+                # an attached model rides on its container: MSFS counts its height from the ground under the
+                # container's own point, not under the model's (KDFW Terminal A stood 3.4 m too high)
+                "ground_lat": _anchor.get("ground_lat", anchor_lat),
+                "ground_lon": _anchor.get("ground_lon", anchor_lon),
                 "qmid1": 0,
                 "qmid2": 0,
                 # the wrapping SimPropContainer's GUID -- lets extract()

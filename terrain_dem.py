@@ -226,6 +226,51 @@ def find_dsf_for_latlon(xplane_root, lat, lon):
     return None
 
 
+_installed_tile = {}
+
+
+def find_installed_mesh(xplane_root, lat, lon):
+    """The terrain tile X-Plane draws at (lat, lon): the first enabled custom pack in scenery_packs.ini whose DSF there is a
+    terrain mesh and not an overlay (Ortho4XP, XPTerrainBuilder), or None."""
+    folder, filename, tile_lat, tile_lon = _tile_path_parts(lat, lon)
+    key = (str(xplane_root), tile_lat, tile_lon)
+    if key in _installed_tile:
+        return _installed_tile[key]
+    found = None
+    try:
+        lines = (Path(xplane_root) / "Custom Scenery" / "scenery_packs.ini").read_text(errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        if not line.startswith("SCENERY_PACK ") or "*GLOBAL_AIRPORTS*" in line:
+            continue
+        dsf = Path(xplane_root) / line[len("SCENERY_PACK "):].strip() / "Earth nav data" / folder / filename
+        try:
+            if not dsf.is_file():
+                continue
+            with open(dsf, "rb") as f:
+                head = f.read(1 << 16)
+        except OSError:
+            continue
+        if head[:6] == _SEVEN_ZIP_MAGIC:
+            head = (_read_dsf(dsf) or b"")[:1 << 16]
+        if head[:8] == _MAGIC and b"sim/overlay\0" + b"1" not in head:
+            found = dsf
+            break
+    _installed_tile[key] = found
+    return found
+
+
+def installed_elevation(xplane_root, lat, lon):
+    """Ground height (m) as X-Plane draws it: on the installed custom terrain tile, else get_elevation()."""
+    if xplane_root is None:
+        return None
+    dsf = find_installed_mesh(xplane_root, lat, lon)
+    mesh = _mesh_for(dsf) if dsf is not None else None
+    z = mesh.elevation(lat, lon) if mesh is not None else None
+    return z if z is not None else get_elevation(xplane_root, lat, lon)
+
+
 def _iter_atoms(data, start, end):
     pos = start
     while pos + 8 <= end:

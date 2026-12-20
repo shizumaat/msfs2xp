@@ -2492,8 +2492,9 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
     xml_path = glb_path.parent / f"{re.sub(r'_LOD[0-9]+$', '', glb_path.stem)}.xml"
     time_behavior = parse_time_behavior(xml_path)
     try:
-        autoplay_clips = autoplay.autoplay_animation_names(
-            xml_path.read_text(encoding="utf-8", errors="replace")) if xml_path.exists() else set()
+        _xml = xml_path.read_text(encoding="utf-8", errors="replace") if xml_path.exists() else ""
+        autoplay_clips = autoplay.autoplay_animation_names(_xml)
+        autoplay.stretch_clips(gltf_animations, autoplay.autoplay_lengths(_xml))
     except OSError:
         autoplay_clips = set()
     if disable_proximity_animation and time_behavior is not None and time_behavior[0] in ("proximity", "business_hours"):
