@@ -1,6 +1,7 @@
 """The stand-ins for MSFS's own textures: X-Plane's materials where it is installed, drawn ones where it isn't."""
 import sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -33,6 +34,19 @@ class TestMaterials(unittest.TestCase):
             im = np.asarray(S.colour('microsoft_r_tile_widesteelprofiledsheet_01_albd'))
             self.assertEqual(im.shape[0], X.SIDE); self.assertTrue((abs(im[..., :3].mean((0, 1)) - (196, 198, 200)) < 6).all())
             self.assertIsNotNone(S.comp('microsoft_r_tile_widesteelprofiledsheet_01_comp'))
+
+    def test_the_apps_xplane_comes_first(self):
+        with tempfile.TemporaryDirectory() as t:
+            a, b = Path(t) / 'a', Path(t) / 'b'; scen = lambda r: r / 'Resources' / 'default scenery'
+            for r in (a, b):
+                scen(r).mkdir(parents=True)
+            with mock.patch('apt_dat.find_installed_xplane_root', return_value=a):
+                with mock.patch.dict('os.environ', {'MSFS2XP_XPLANE_ROOT': str(b), X.FOUND: str(a)}):
+                    self.assertEqual(X.find(), scen(b))
+                with mock.patch.dict('os.environ', {'MSFS2XP_XPLANE_ROOT': str(Path(t) / 'gone'), X.FOUND: str(b)}):
+                    self.assertEqual(X.find(), scen(b))
+                with mock.patch.dict('os.environ', {'MSFS2XP_XPLANE_ROOT': '', X.FOUND: ''}):
+                    self.assertEqual(X.find(), scen(a))
 
     def test_drawn_without_xplane(self):
         X.use('/nowhere')

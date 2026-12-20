@@ -2348,6 +2348,7 @@ def _run_pipeline(opts, hooks):
                 hooks.log(f"MSFS2XP_XPLANE_ROOT is set to '{xplane_root_override}' but that isn't a "
                          f"directory -- falling back to the output-path search.", "warning")
             xplane_root = apt_dat.find_xplane_root(out)
+        os.environ["MSFS2XP_XPLANE_FOUND"] = str(xplane_root or "")        # fork: the stand-in textures' (xp_materials)
         if xplane_root is None:
             hooks.log(
                 "No real-world airport match: the output folder isn't nested inside a "

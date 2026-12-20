@@ -9,6 +9,7 @@ grain X-Plane itself lays over these images as a decal (they hold 24-80 pixels a
 tile(name, metres, seed) -> (rgb 0-1, normal x/y -1..1 as X-Plane has them: y up the image, metal 0-1, gloss 0-1), each SIDE x SIDE, or None without X-Plane.
 """
 import functools
+import os
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +43,7 @@ PIECES = {
 }
 MATT = {'roof_light': .12, 'roof_grey': .12, 'roof_dark': .15, 'asphalt': .1, 'grass': .05, 'paint': .4}   # their relief maps hold no gloss
 _root = None
+FOUND = 'MSFS2XP_XPLANE_FOUND'       # the pipeline's own find, for its worker processes
 
 
 def use(xplane_root):
@@ -52,11 +54,17 @@ def use(xplane_root):
 
 
 def find():
-    global _root
-    if _root is None:
-        from apt_dat import find_installed_xplane_root
-        r = find_installed_xplane_root(); _root = Path(r) / 'Resources' / 'default scenery' if r else Path('/nowhere')
-    return _root
+    """X-Plane's default scenery: of the folder the app is set to (MSFS2XP_XPLANE_ROOT), else the one this conversion found
+    (pipeline), else the one X-Plane's installer noted. Two installations: never the other one's."""
+    if _root is not None:
+        return _root
+    for v in ('MSFS2XP_XPLANE_ROOT', FOUND):
+        r = os.environ.get(v, '').strip()
+        if r and (Path(r) / 'Resources' / 'default scenery').is_dir():
+            return Path(r) / 'Resources' / 'default scenery'
+    from apt_dat import find_installed_xplane_root
+    r = find_installed_xplane_root()
+    return Path(r) / 'Resources' / 'default scenery' if r else Path('/nowhere')
 
 
 @functools.lru_cache(maxsize=24)
