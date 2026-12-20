@@ -1,0 +1,139 @@
+"""msfs_terrain.geojson, schema 2: what XPTerrainBuilder needs to grade an airport around a converted package (owner 2026-12-20).
+
+The converter decides every object's place; XPTerrainBuilder moves each structure (a building complex with its ground, cuts and
+bridges) up or down by ONE height, the one that needs the least grade to the runways, and grades the pavement in between. So the file
+says what belongs together, which ground it needs, and where pavement has to meet it. No falloffs, no slopes between shapes.
+
+A GeoJSON FeatureCollection; coordinates are [lon, lat] or [lon, lat, metres MSL]. Top level:
+  schema      SCHEMA
+  icao        str
+  structures  [{id: int, name: str}]
+  objects     {DSF file, relative to the pack: {sha256, rows, fixed: {structure id: [[first, last], ...]}}}
+              rows: how many OBJECT, OBJECT_AGL and OBJECT_MSL lines DSFTool's dump of it has; a row is its 0-based place among them.
+              fixed: the OBJECT_MSL rows, which move with their structure. All others follow the drawn terrain. No row is left to
+              XPTerrainBuilder to place.
+Every feature has properties.kind and properties.structure (an id):
+  pad      Polygon, z: the ground under buildings; null where the package has none: XPTerrainBuilder picks the level
+  floor    Polygon with heights: a road or rail bed in a cut or tunnel, a ramp
+  wall     LineString with the heights of its top; foot: [height at each point]; low: 'left' or 'right' of the line; thickness_m;
+           flush: the top meets pavement and takes that pavement's height
+  portal   LineString with the floor's heights, where a floor goes under a roof; roof: [height at each point]
+  deck     Polygon with the heights of a bridge's top; under: [height at each point]. Never ground
+  contact  LineString with heights, where pavement outside meets the structure; meets: 'airside' or 'road'
+Pads and floors never overlap, and stay off taxiways, aprons and runways except under a deck."""
+import hashlib
+import math
+from pathlib import Path
+
+import numpy as np
+import shapely
+from shapely.geometry import LineString, Polygon
+
+SCHEMA = 'xptb.authored_ground/2'
+GROUND = ('pad', 'floor')
+SHAPES = {'pad': 'Polygon', 'floor': 'Polygon', 'deck': 'Polygon', 'wall': 'LineString', 'portal': 'LineString', 'contact': 'LineString'}
+OVERLAP_M2, STEP_M, NEAR_M = 0.5, 0.05, 0.6
+
+
+def _points(f):
+    c = f['geometry']['coordinates']
+    return c[0] if f['geometry']['type'] == 'Polygon' else c
+
+
+def metres(doc):
+    lon, lat = _points(doc['features'][0])[0][:2]
+    k = np.array([111412.84 * math.cos(math.radians(lat)), 111132.954 - 559.822 * math.cos(2 * math.radians(lat))])
+    return lambda q: (np.asarray(q, float)[:, :2] - [lon, lat]) * k
+
+
+def _heights(f):
+    """a feature's heights at its points, None where it has none"""
+    p = f['properties']; c = _points(f)
+    if p['kind'] == 'pad':
+        return None if p.get('z') is None else [p['z']] * len(c)
+    return [q[2] for q in c] if all(len(q) == 3 for q in c) else None
+
+
+def _along(line, z, q):
+    """the heights at points q (metres) of a line with a height at each point"""
+    s = np.r_[0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
+    return np.interp(shapely.line_locate_point(LineString(line), shapely.points(q)), s, z)
+
+
+def check(doc, pack=None, airside=None):
+    """What is wrong with a file, as sentences; [] when nothing is. pack: the folder, to compare the DSFs; airside: the pavement
+    pads and floors must stay off, as a shapely geometry in metres(doc)."""
+    bad = []
+    if doc.get('schema') != SCHEMA:
+        return [f"the schema is {doc.get('schema')!r}, not {SCHEMA!r}"]
+    ids = [s['id'] for s in doc.get('structures', [])]
+    if len(set(ids)) != len(ids):
+        bad.append('two structures have the same id')
+    for name, d in doc.get('objects', {}).items():
+        rows = sorted((a, b, k) for k, runs in d['fixed'].items() for a, b in runs); last = -1
+        for a, b, k in rows:
+            if int(k) not in ids:
+                bad.append(f'{name}: rows {a}-{b} belong to structure {k}, which is not there')
+            if a <= last or b < a or b >= d['rows']:
+                bad.append(f'{name}: rows {a}-{b} are listed twice or not in the file')
+            last = max(last, b)
+        if pack is not None:
+            p = Path(pack) / name
+            if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != d['sha256']:
+                bad.append(f'{name} is not the file this was written for')
+    if not doc.get('features'):
+        return bad
+    to_m = metres(doc); ground, lines, decks = [], {'wall': [], 'contact': [], 'portal': []}, []
+    for n, f in enumerate(doc['features']):
+        p = f['properties']; kind = p.get('kind'); what = f'feature {n} ({kind})'
+        if SHAPES.get(kind) != f['geometry']['type']:
+            bad.append(f"{what}: {f['geometry']['type']} is not its shape"); continue
+        if p.get('structure') not in ids:
+            bad.append(f"{what}: structure {p.get('structure')} is not there")
+        z = _heights(f); xy = to_m(_points(f)); free = kind == 'pad' and p.get('z') is None
+        if (z is None and not free) or (z is not None and not np.isfinite(z).all()):
+            bad.append(f'{what}: no heights'); continue
+        extra = {'wall': 'foot', 'portal': 'roof', 'deck': 'under'}.get(kind)
+        if extra and (len(p.get(extra) or []) != len(xy) or (np.sign(np.array(z) - p[extra]) == (1 if kind == 'portal' else -1)).any()):
+            bad.append(f"{what}: '{extra}' needs a height at each point, on the right side of the line's own"); continue
+        if kind == 'wall' and (p.get('low') not in ('left', 'right') or not p.get('thickness_m', 0) > 0):
+            bad.append(f'{what}: which side is low, and how thick it is'); continue
+        if kind == 'contact' and p.get('meets') not in ('airside', 'road'):
+            bad.append(f"{what}: what it meets"); continue
+        if f['geometry']['type'] == 'Polygon':
+            g = Polygon(xy)
+            if not g.is_valid or f['geometry']['coordinates'][1:]:
+                bad.append(f'{what}: the outline crosses itself or has holes'); continue
+            (ground if kind in GROUND else decks).append((n, p['structure'], g, xy, z))
+        else:
+            lines[kind].append((n, p['structure'], LineString(xy), xy, z))
+    cover = shapely.union_all([d[2] for d in decks]) if decks else Polygon()
+    walls = shapely.union_all([w[2].buffer(NEAR_M + doc['features'][w[0]]['properties']['thickness_m']) for w in lines['wall']]) if lines['wall'] else Polygon()
+    tree = shapely.STRtree([g[2] for g in ground])
+    for a, (n, s, g, xy, z) in enumerate(ground):
+        if airside is not None and g.intersection(airside).difference(cover).area > OVERLAP_M2:
+            bad.append(f'feature {n} lies on taxiways or aprons')
+        for b in tree.query(g, predicate='intersects'):
+            if b <= a:
+                continue
+            m, t, h, xy2, z2 = ground[b]; both = g.intersection(h)
+            if both.area > OVERLAP_M2:
+                bad.append(f'features {n} and {m} overlap by {both.area:.1f} m2')
+            if s != t:
+                bad.append(f'features {n} and {m} touch but belong to structures {s} and {t}')
+            if z is None or z2 is None:
+                continue
+            q = shapely.get_coordinates(both.boundary if both.geom_type == 'Polygon' else both)
+            step = [abs(_along(xy, z, q[i:i + 1])[0] - _along(xy2, z2, q[i:i + 1])[0]) for i in range(len(q))]
+            open_ = [k for k in range(len(q)) if step[k] > STEP_M and not walls.intersects(shapely.Point(q[k]))]
+            if open_:
+                bad.append(f'features {n} and {m} meet {max(step[k] for k in open_):.2f} m apart, without a wall')
+    for n, s, line, xy, z in lines['contact']:
+        off = []
+        for q, h in zip(xy, z):
+            near = [abs(_along(x2, z2, q[None])[0] - h) for _, t, g, x2, z2 in ground + decks
+                    if t == s and z2 is not None and g.boundary.distance(shapely.Point(q)) < NEAR_M]
+            off.append(min(near) if near else math.inf)
+        if max(off) > STEP_M:
+            bad.append(f'feature {n} (contact) is ' + ('not on the edge of its structure' if math.isinf(max(off)) else f'{max(off):.2f} m off its structure'))
+    return bad
