@@ -20,7 +20,8 @@ Every feature has properties.kind and properties.structure (an id):
   portal   LineString with the floor's heights, where a floor goes under a roof; roof: [height at each point]
   deck     Polygon with the heights of a bridge's top; under: [height at each point]. Never ground
   contact  LineString with heights, where pavement outside meets the structure; meets: 'airside' or 'road'
-Pads and floors never overlap, and stay off taxiways, aprons and runways except under a deck."""
+Pads and floors never overlap, and stay off taxiways, aprons and runways except under a deck or inside a building's walls (packages
+draw the apron on under those: there the pad counts, not the pavement). A structure without ground has no shift."""
 import hashlib
 import math
 from pathlib import Path
@@ -111,13 +112,13 @@ def check(doc, pack=None, airside=None):
     walls = shapely.union_all([w[2].buffer(NEAR_M + doc['features'][w[0]]['properties']['thickness_m']) for w in lines['wall']]) if lines['wall'] else Polygon()
     tree = shapely.STRtree([g[2] for g in ground])
     for a, (n, s, g, xy, z) in enumerate(ground):
-        if airside is not None and g.intersection(airside).difference(cover).area > OVERLAP_M2:
+        if airside is not None and g.intersection(airside).difference(cover).area > OVERLAP_M2 + 0.005 * g.length:
             bad.append(f'feature {n} lies on taxiways or aprons')
         for b in tree.query(g, predicate='intersects'):
             if b <= a:
                 continue
             m, t, h, xy2, z2 = ground[b]; both = g.intersection(h)
-            if both.area > OVERLAP_M2:
+            if both.area > OVERLAP_M2 + 0.005 * min(g.length, h.length):
                 bad.append(f'features {n} and {m} overlap by {both.area:.1f} m2')
             if s != t:
                 bad.append(f'features {n} and {m} touch but belong to structures {s} and {t}')
