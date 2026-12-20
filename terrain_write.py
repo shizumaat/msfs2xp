@@ -165,7 +165,7 @@ def _joint_level(loose, fixed, guess):
 _SPREAD = np.array([(a, b, 6 - a - b) for a in range(7) for b in range(7 - a)], float) / 6     # points over a triangle
 
 
-def _decks(models, z_at, lanes, surface_at):
+def _decks(models, z_at, lanes, surface_at, shaped=None):
     """[(polygon, f(points) -> its top, f(points) -> its underside)]: what taxiways cross over ground the package shapes"""
     if not lanes:
         return []
@@ -178,6 +178,15 @@ def _decks(models, z_at, lanes, surface_at):
             continue
         q = np.einsum('sk,tkd->tsd', _SPREAD, T); over = (q[..., 2] - z_at(q[..., :2].reshape(-1, 2)).reshape(len(T), -1))
         k = ((over > ROOM_M) & (over < HIGH_M)).any(axis=1)          # a slab over a road only between its corners: KPHX TaxiwayBridgeC
+        if shaped is not None:          # a face far larger than the author's strip under it (KPHX TaxiwayBridgeB: 2 faces, 10006 m2)
+            for i in np.nonzero(~k)[0]:
+                g = shapely.Polygon(T[i, :, :2]).intersection(shaped)
+                if not g.is_empty and g.area > 1.0:
+                    c = shapely.get_coordinates(shapely.segmentize(g.boundary, 5.0)); c = np.vstack([c, shapely.get_coordinates(g.representative_point())])
+                    a = T[i]; n = np.cross(a[1] - a[0], a[2] - a[0])
+                    if abs(n[2]) > 1e-9:
+                        top = a[0, 2] - ((c - a[0, :2]) * n[:2]).sum(1) / n[2]; d = top - z_at(c)
+                        k[i] = bool(((d > ROOM_M) & (d < HIGH_M)).any())
         if k.any():                     # all its level faces: a deck runs on over ground the author left unshaped (KPHX's bridges)
             tris.append(T); room.append(k)
     tris = np.concatenate(tris) if tris else np.zeros((0, 3, 3)); room = np.concatenate(room) if room else np.zeros(0, bool)
@@ -483,7 +492,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         for i in np.nonzero(np.isnan(z))[0] if terrain is not None else ():
             c = back(q[i:i + 1])[0]; h = terrain(c[1], c[0]); z[i] = math.nan if h is None else h
         return z
-    decks = _decks(big, z_at, lanes, surface_at)
+    decks = _decks(big, z_at, lanes, surface_at, shapely.union_all([s.area for s in stack]))
     cover = shapely.union_all([d[0] for d in decks]) if decks else Polygon()
     # buildings (the parts of one model stand on one point) on the package's ground; on none, with a height; following the terrain
     sites = collections.defaultdict(list)
