@@ -731,7 +731,12 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         poly = C.SHAPES[kind] == 'Polygon'
         feats.append({'type': 'Feature', 'geometry': {'type': C.SHAPES[kind], 'coordinates': [c] if poly else c},
                       'properties': {'kind': kind, 'structure': number(owner_), **p}})
+    held = shapely.union_all([polys[i] for i in range(len(pieces)) if not isinstance(group(i), tuple)]).buffer(2 * JOIN_M) if ONE_UNIT else None
     for i, (g, s, kind) in enumerate(pieces):
+        if isinstance(group(i), tuple):          # free ground beside the unit: a gap between them, which the terrain fills
+            for h in [h for p in P._polygons(g.difference(held)) for h in P._no_holes(p)]:
+                add(kind, group(i), np.array(h.exterior.coords), None, z=None)
+            continue
         q = np.array(g.exterior.coords); z = s.z(q)
         add(kind, group(i), q, None, z=None if np.isnan(z[0]) else round(float(z[0]), 3), **({'z_from': s.how} if hasattr(s, 'how') else {})) if kind == 'pad' else add(kind, group(i), q, z)
     for i, j in pairs:
