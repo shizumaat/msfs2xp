@@ -709,7 +709,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         unit = set(owner.values()); group_of = group
         free = [i for i in range(len(pieces)) if group_of(i) in unit and np.isnan(pieces[i][1].z(np.zeros((1, 2)))[0])]
         apart = _Groups(len(pieces)); ft = shapely.STRtree([polys[i] for i in free])
-        for a_, b_ in zip(*ft.query([polys[i] for i in free], predicate='dwithin', distance=JOIN_M)):
+        for a_, b_ in zip(*ft.query(np.array([polys[i] for i in free], dtype=object), predicate='dwithin', distance=JOIN_M)) if free else ():
             apart.join((free[a_], free[b_]))                     # free pads that touch each other are one
         free = set(free)
         group = lambda i: ('free', apart(i)) if i in free else group_of(i)
