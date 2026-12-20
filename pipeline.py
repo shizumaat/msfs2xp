@@ -1461,21 +1461,25 @@ def _seat_on_shapes(placements, authored, stem_of, stems_map, offsets, obj_dir, 
     return count + _join_sections(free, seats, log)
 
 
+LONG_M = 80.0
+
+
 def _join_sections(free, seats, log=None):
     """Two models over ground no shape covers that run on into each other with one cross-section (msfs_patch.same_section) get one
-    height: the one whose decks told its ground keeps it, else the larger. free: [(rows, parts, ground, its decks told, seated)]."""
+    height: the one whose decks told its ground keeps it, then one seated another way, then the larger. Only long ones of different models:
+    copies side by side (car rows, corridors) are alike without joining. free: [(rows, parts, ground, its decks told, seated)]."""
     import msfs_patch
     items = []
     for rows, parts, ground, sure, seated in free:
         ground = rows[0][1].get("ground_z", ground)
         tris = [np.take(msfs_patch._world(la, lo, h, v, seats.fwd) + [0, 0, above + ground], t, axis=0) for la, lo, h, above, v, t in parts if len(t)]
         c, a = msfs_patch.level_faces(tris) if tris else (np.zeros((0, 3)), np.zeros(0))
-        if len(a):
-            items.append((sure, float(a.sum()), rows, ground, c, a, seated))
-    items.sort(key=lambda i: i[:2], reverse=True); count = 0
-    for k, (_, _, rows, ground, c, a, seated) in enumerate(items):
-        for _, _, first, _, d, b, _ in items[:k]:
-            if (c[:, :2].min(0) > d[:, :2].max(0) + 8).any() or (d[:, :2].min(0) > c[:, :2].max(0) + 8).any():
+        if len(a) and np.ptp(c[:, :2], axis=0).max() > LONG_M:
+            items.append((sure, seated or "ground_z" in rows[0][1], float(a.sum()), rows, ground, c, a))
+    items.sort(key=lambda i: i[:3], reverse=True); count = 0
+    for k, (_, seated, _, rows, ground, c, a) in enumerate(items):
+        for _, _, _, first, _, d, b in items[:k]:
+            if first[0][0] == rows[0][0] or (c[:, :2].min(0) > d[:, :2].max(0) + 8).any() or (d[:, :2].min(0) > c[:, :2].max(0) + 8).any():
                 continue
             step = msfs_patch.same_section((c, a), (d, b))
             if step is not None and abs(step) > 0.05:

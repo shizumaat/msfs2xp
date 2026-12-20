@@ -166,6 +166,12 @@ class TestPatch(unittest.TestCase):
             self.assertEqual(n, moved); self.assertNotIn('ground_z', r)
             if moved:
                 self.assertAlmostEqual(p['ground_z'], 335.7, delta=0.02)
+        # seated beats larger (tracks_6 stays, tracks_7 comes up to it); copies of one model say nothing
+        big, small = part(track(0, 200, heights)), part(track(200, 300, heights))
+        for name, moved in (('b', 1), ('a', 0)):
+            p, r = {}, {}
+            self.assertEqual(pipeline._join_sections([([('a', p)], big, 338.2, False, False), ([(name, r)], small, 343.2, False, True)], seats), moved)
+            self.assertEqual((round(p.get('ground_z', 0), 1), r), (343.2 if moved else 0, {}))
 
     def test_a_raised_track_joins_the_next_one(self):
         """KDFW's Skylink: its point lies on terrain 7 m over the author's; the railway it runs on into and the ground beside that point agree"""
