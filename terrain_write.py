@@ -187,8 +187,8 @@ def _decks(models, z_at, lanes, surface_at, shaped=None):
                     if abs(n[2]) > 1e-9:
                         top = a[0, 2] - ((c - a[0, :2]) * n[:2]).sum(1) / n[2]; d = top - z_at(c)
                         k[i] = bool(((d > ROOM_M) & (d < HIGH_M)).any())
-        if k.any():                     # all its level faces: a deck runs on over ground the author left unshaped (KPHX's bridges)
-            tris.append(T); room.append(k)
+        if k.any():                     # its faces with room over the author's ground (all of them took KDFW's Skylink, 144 ha)
+            tris.append(T[k]); room.append(k[k])
     tris = np.concatenate(tris) if tris else np.zeros((0, 3, 3)); room = np.concatenate(room) if room else np.zeros(0, bool)
     if not len(tris):
         return []
@@ -293,7 +293,8 @@ def _level_with(q, z, g, z_at, lanes=None):
     m = (q[:-1] + q[1:]) / 2; n = np.column_stack([-d[:, 1], d[:, 0]]) / size[:, None] * 1.5
     out = np.where(shapely.contains_xy(g, *(m + n).T)[:, None], m - n, m + n); beside = z_at(out); ok = ~(z(m) - beside > CUT_M)
     if lanes is not None and np.isnan(beside).any():
-        tree = shapely.STRtree(lanes); j = tree.query_nearest(shapely.points(m), return_distance=False)[1]
+        tree = shapely.STRtree(lanes); i, j = tree.query_nearest(shapely.points(m), return_distance=False)
+        j = j[np.unique(i, return_index=True)[1]]          # one route per point: equally near ones (KDFW) come as several
         a = np.array([shapely.get_coordinates(lanes[x])[[0, -1]] for x in j]); u = a[:, 1] - a[:, 0]
         along = np.abs((u * d).sum(1)) / np.maximum(np.hypot(*u.T) * size, 1e-9) > 0.5
         ok &= ~(np.isnan(beside) & along)
@@ -764,7 +765,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         i = len(pieces) + k; q = np.array(g.exterior.coords); hs = top(q); ground = z_at(q)
         hs = np.where(np.abs(ground - hs) < P.TOUCH_M, ground, hs)           # where the slab lies on the ground, pavement meets that
         add('deck', group(i), q, hs, under=[round(float(x), 3) for x in np.minimum(bottom(q), hs - 0.1)])
-        ends = [shapely.get_coordinates(l) for r in _crossed(g, lanes) for l in _chains(LineString(r).intersection(air.buffer(0.5))) if l.length >= 1.0]
+        ends = [shapely.get_coordinates(l) for r in _crossed(g, lanes) for l in _chains(LineString(r).intersection((off if ONE_UNIT else air).buffer(0.5))) if l.length >= 1.0]
         for r in ends:
             edges[group(i)].append(_edge(LineString(r), r, C._along(q, hs, r), g, z_at, 'deck'))
         crossed = shapely.union_all([LineString(r).buffer(0.5) for r in ends]) if ends else Polygon()
@@ -801,7 +802,8 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
     log(f"MSFS terrain 2: {len(ids)} structures ({tied} models tie several grounds together, {joined} pairs touch or are spans of one bridge), {dict(collections.Counter(f['properties']['kind'] for f in feats))}, "
         f"{len(owner)} fixed objects, {len(follow)} off all ground now follow the terrain, "
         f"level of {sum(sources.values())} building groups by {dict(sources)}")
-    doc_routes = shapely.transform(shapely.union_all(lanes), back) if lanes else None
+    # one unit: a taxi route over the author's floors is how the author made it (KDFW's taxiways up onto their bridges): not checked
+    doc_routes = shapely.transform(shapely.union_all(lanes), back) if lanes and not ONE_UNIT else None
     return doc, shapely.transform(off, back), follow, doc_routes
 
 

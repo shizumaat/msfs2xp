@@ -71,6 +71,22 @@ def _along(line, z, q):
     return np.interp(shapely.line_locate_point(LineString(line), shapely.points(q)), s, z)
 
 
+def _height(xy, z, q):
+    """The height at q of ground whose points xy carry heights z, each point its own (floors need not be planar): from the triangle
+    of xy round q, else the nearest point's"""
+    xy = np.asarray(xy, float)[:len(z)]; tris = shapely.get_parts(shapely.delaunay_triangles(shapely.multipoints(xy)))
+    for t in tris:
+        if t.covers(shapely.Point(q)):
+            c = np.array(t.exterior.coords)[:3]; k = [int(np.argmin(np.hypot(*(xy - p).T))) for p in c]
+            m = np.column_stack([c[1] - c[0], c[2] - c[0]])
+            try:
+                u, v = np.linalg.solve(m, q - c[0])
+            except np.linalg.LinAlgError:
+                break
+            return float(z[k[0]] + u * (z[k[1]] - z[k[0]]) + v * (z[k[2]] - z[k[0]]))
+    return float(z[int(np.argmin(np.hypot(*(xy - q).T)))])
+
+
 def check(doc, pack=None, airside=None, routes=None):
     """What is wrong with a file, as sentences; [] when nothing is. pack: the folder, to compare the DSFs; airside: the pavement
     pads and floors must stay off, as a shapely geometry in metres(doc);
@@ -178,8 +194,7 @@ def check(doc, pack=None, airside=None, routes=None):
     for n, s, line, xy, z in lines['contact']:
         if airside is not None and doc['features'][n]['properties']['meets'] == 'airside' and line.distance(airside) > AWAY_M:
             bad.append(f'feature {n} (contact) is {line.distance(airside):.0f} m from all airside pavement')
-    plane = lambda g, q: float(g[4][0] if np.ptp(g[4]) < 1e-6 else np.r_[q - g[3].mean(0), 1] @ np.linalg.lstsq(
-        np.column_stack([g[3] - g[3].mean(0), np.ones(len(g[3]))]), np.array(g[4]), rcond=None)[0])
+    plane = lambda g, q: float(g[4][0] if np.ptp(g[4]) < 1e-6 else _height(g[3], np.array(g[4], float), np.asarray(q, float)))
     for n, s, line, xy, z in lines['wall']:                                  # the ground on the low side is at the foot, not at the top
         p = doc['features'][n]['properties']; right = wrong = 0.0
         for i in range(len(xy) - 1):
@@ -205,7 +220,7 @@ def check(doc, pack=None, airside=None, routes=None):
             m, t, h, xy2, z2 = ground[k]; both = g.intersection(h)
             if both.area < 5.0:
                 continue
-            if s != t:
+            if s != t and doc['features'][m]['properties'].get('z', 0) is not None:      # a pad with no height is the terrain's
                 bad.append(f'feature {n} (deck) of structure {s} lies over feature {m} of structure {t}')
             if z2 is None:
                 continue
