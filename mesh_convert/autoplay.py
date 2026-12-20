@@ -157,16 +157,20 @@ def rotation_turn(rest_quat, quats, frame):
 
 
 def _thin(times, values, tol):
-    """Keeps the keys a straight line between the kept neighbours misses
-    by more than tol. values: (N, k) array."""
-    keep = [0]
+    """Drops the keys a straight line between the kept neighbours passes within tol. values: (N, k) array.
+
+    Every dropped key counts, not just the last one before the line's end: a slow turn sampled 24 times a second never misses
+    its next line by more than a hair, and KPDX's light rail kept 12 of 9001 keys, its cars up to 53 degrees off the track."""
+    keep, last = [0], 0
+    low, high = None, None                       # the slopes from the kept key that pass every key dropped since
     for i in range(1, len(times) - 1):
-        t0, v0 = times[keep[-1]], values[keep[-1]]
-        t1, v1 = times[i + 1], values[i + 1]
-        span = t1 - t0
-        f = (times[i] - t0) / span if span > 1e-9 else 0.0
-        if np.max(np.abs(v0 + (v1 - v0) * f - values[i])) > tol:
-            keep.append(i)
+        span, ahead = times[i] - times[last], times[i + 1] - times[last]
+        if span > 1e-9:
+            a, b = (values[i] - tol - values[last]) / span, (values[i] + tol - values[last]) / span
+            low, high = (a, b) if low is None else (np.maximum(low, a), np.minimum(high, b))
+        slope = (values[i + 1] - values[last]) / ahead if ahead > 1e-9 else None
+        if slope is None or low is None or np.any(slope < low) or np.any(slope > high):
+            keep.append(i); last = i; low = high = None
     keep.append(len(times) - 1)
     return keep
 

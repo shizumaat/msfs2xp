@@ -234,5 +234,22 @@ class TestChainedAnimation(unittest.TestCase):
             np.testing.assert_allclose(got, bus_pos + off, atol=0.15)
 
 
+
+class TestSlowTurns(unittest.TestCase):
+    def test_no_dropped_key_is_off_the_line(self):
+        """KPDX's light rail: 375 s at 24 keys a second, turning slowly; thinned by the next key alone it was 53 degrees off"""
+        from mesh_convert import autoplay
+        t = np.arange(9001) / 24.0
+        turn = 40.0 * np.sin(t / 30.0) + 15.0 * np.sin(t / 7.0)
+        keys = np.array(autoplay.thin_turn(t, turn))
+        self.assertLess(np.abs(np.interp(t, keys[:, 0], keys[:, 1]) - turn).max(), 0.2501)
+        self.assertLess(len(keys), 400)
+        path = np.column_stack([300 * np.sin(t / 60), 0 * t, 300 * np.cos(t / 60)])
+        keys = np.array(autoplay.thin_slide(t, path))
+        for c in range(3):
+            self.assertLess(np.abs(np.interp(t, keys[:, 0], keys[:, c + 1]) - path[:, c]).max(), 0.00501)
+        self.assertEqual(len(autoplay.thin_turn(t, 2.0 * t)), 2)            # a steady spin stays two keys
+
+
 if __name__ == "__main__":
     unittest.main()
