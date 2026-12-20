@@ -185,9 +185,38 @@ def _offset_ring(xy, d):
     return np.array(out)
 
 
-def features_to_rings(feats, N=None):
-    """[(ring [(lat, lon, alt_abs or None)], tags)] in layer order: falloff rings carry None (the DEM)"""
-    if N is None: N = geoid_undulation(feats) or 0.0
+PATCH_CELL_M, PATCH_CELLS = 8.0, 32      # a heightmap in the patch: no finer than this, and at most this many cells a side
+
+
+def _crosses_itself(q):
+    n = len(q); e = [(q[i], q[(i + 1) % n]) for i in range(n)]
+    side = lambda a, b, c: (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    return any(side(*e[i], e[j][0]) * side(*e[i], e[j][1]) < 0 and side(*e[j], e[i][0]) * side(*e[j], e[i][1]) < 0
+               for i in range(n) for j in range(i + 2, n) if (i, j) != (0, n - 1))
+
+
+def _hull(q):
+    """the convex hull of points (x, y), as a ring"""
+    pts = sorted({(float(x), float(y)) for x, y in q}); out = []
+    for seq in (pts, pts[::-1]):
+        part = []
+        for p in seq:
+            while len(part) > 1 and (part[-1][0] - part[-2][0]) * (p[1] - part[-2][1]) <= (part[-1][1] - part[-2][1]) * (p[0] - part[-2][0]):
+                part.pop()
+            part.append(p)
+        out += part[:-1]
+    return out
+
+
+def features_to_rings(feats, N=None, core_at=None):
+    """[(ring [(lat, lon, alt_abs or None)], tags)] in layer order: falloff rings carry None (the DEM), or the height of the
+    plate or ramp they run into (core_at, AuthoredGround's). Heightmaps are left out while the geoid is unknown."""
+    if N is None: N = geoid_undulation(feats)
+    def outer(inv, ring):
+        if _crosses_itself(ring): ring = _hull(ring)      # Ortho4XP drops a ring that does
+        pts = [inv(*q) for q in ring]
+        hit = [core_at(*q) if core_at else None for q in pts]
+        return [(*q, h[2] if h else None) for q, h in zip(pts, hit)]
     rings = []
     order = sorted(range(len(feats)), key=lambda i: (feats[i]['props'].get('Layer', 0) if isinstance(feats[i]['props'].get('Layer', 0), (int, float)) else 0, i))
     for i in order:
@@ -203,7 +232,7 @@ def features_to_rings(feats, N=None):
             h = f['heights'][0]
             rings.append(([(*inv(*q), h) for q in xy], dict(tags, cst_alt_abs=f'{h:.2f}')))
             if fall > 0.5:
-                rings.append(([(*inv(*q), None) for q in _offset_ring(xy, fall)], dict(tags, role='msfs_falloff')))
+                rings.append((outer(inv, _offset_ring(xy, fall)), dict(tags, role='msfs_falloff')))
             continue
         # terraform line: a ribbon of the line's width; heights from the heightmap, the profile or the points
         xy = np.array([fwd(a, o) for a, o in pts]); W = float(p.get('LineWidth', 10) or 10)
@@ -218,12 +247,15 @@ def features_to_rings(feats, N=None):
         if isinstance(hm, (bytes, bytearray)):
             # footprint: a north-up square, side = LineWidth, centred on the line's midpoint; row 0 north, column 0 west
             # (best correlation with SRTM at HECA, r 0.48; unconfirmed elsewhere)
+            if N is None: continue
             Z = heightmap(hm) - N; nh, nw = Z.shape; cx, cy = xy.mean(axis=0)
             X = lambda j: cx + W * (j / (nw - 1) - 0.5); Y = lambda i: cy + W * (0.5 - i / (nh - 1))
-            step = max(1, int(round(max(nh, nw) / 128)))
-            for j in range(0, nw - step, step):
-                ring = [(*inv(X(j), Y(i)), float(Z[i, j])) for i in range(0, nh, step)] + \
-                       [(*inv(X(j + step), Y(i)), float(Z[i, j + step])) for i in range(nh - 1 - (nh - 1) % step, -1, -step)]
+            cells = min(PATCH_CELLS, max(2, int(W / PATCH_CELL_M)))
+            at = lambda n: sorted({int(round(k)) for k in np.linspace(0, n - 1, min(cells, n - 1) + 1)})    # edge to edge
+            cols, rows = at(nw), at(nh)
+            for j, j2 in zip(cols, cols[1:]):
+                ring = [(*inv(X(j), Y(i)), float(Z[i, j])) for i in rows] + \
+                       [(*inv(X(j2), Y(i)), float(Z[i, j2])) for i in reversed(rows)]
                 rings.append((ring, dict(tags, role='msfs_heightmap')))
             outline = [np.array([X(0), Y(0)]), np.array([X(nw - 1), Y(0)]), np.array([X(nw - 1), Y(nh - 1)]), np.array([X(0), Y(nh - 1)])]
         else:
@@ -238,7 +270,7 @@ def features_to_rings(feats, N=None):
             rings.append((ring, tags))
             outline = left + right[::-1]
         if fall > 0.5:
-            rings.append(([(*inv(*q), None) for q in _offset_ring(np.array(outline), fall)], dict(tags, role='msfs_falloff')))
+            rings.append((outer(inv, _offset_ring(np.array(outline), fall)), dict(tags, role='msfs_falloff')))
     return rings
 
 
@@ -249,10 +281,11 @@ def write_patch_osm(rings, path, icao=''):
     for ring, tags in rings:
         ids = []
         for la, lo, h in ring:
-            lines.append(f"  <node id='{nid}' visible='true' lat='{la:.9f}' lon='{lo:.9f}'>" +
-                         (f"<tag k='alt_abs' v='{h:.2f}' />" if h is not None else "") + "</node>")
+            # a tag on a line of its own: Ortho4XP reads the file line by line
+            node = f"  <node id='{nid}' visible='true' lat='{la:.9f}' lon='{lo:.9f}'"
+            lines += [node + " />"] if h is None else [node + ">", f"    <tag k='alt_abs' v='{h:.2f}' />", "  </node>"]
             ids.append(nid); nid -= 1
-        ways.append((ids + [ids[0]], {k: v for k, v in tags.items() if k != 'cst_alt_abs'} if True else tags))
+        ways.append((ids + [ids[0]], {k: v for k, v in tags.items() if k != 'cst_alt_abs'}))
     wid = -1_000_000
     for ids, tags in ways:
         lines.append(f"  <way id='{wid}' visible='true'>")
@@ -353,7 +386,8 @@ def authored_ground(feats, icao='', N=None, need=None):
 
 
 def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None):
-    """Decode every BGL of the package(s) and write <pack>/msfs_terrain.geojson; nothing written without terrain."""
+    """Decode every BGL of the package(s) and write <pack>/msfs_terrain.geojson, and the same ground as an Ortho4XP patch
+    beside it (<ICAO>_msfs.patch.osm, for the owner to copy into a Patches folder); nothing written without terrain."""
     feats = []
     for d in pkg_dirs:
         feats += decode_package(d)
@@ -361,6 +395,8 @@ def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None):
     if not fc['features']:
         return None
     Path(out_path).write_text(json.dumps(fc))
+    write_patch_osm(features_to_rings(feats, fc['geoid_undulation_m'], AuthoredGround(fc).core_at),
+                    Path(out_path).with_name(f"{icao or 'airport'}_msfs.patch.osm"), icao)
     from collections import Counter
     log(f"MSFS terrain: {dict(Counter(f['properties']['kind'] for f in fc['features']))}, geoid {fc['geoid_undulation_m']} m "
         f"-> {Path(out_path).name}")
