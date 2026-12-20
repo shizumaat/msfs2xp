@@ -254,6 +254,10 @@ def authored_ground(feats, icao='', N=None, need=None):
             'height_datum': 'msl', 'geoid_undulation_m': None if N is None else round(N, 3), 'features': out}
 
 
+OPEN_CUTS = False   # owner 2026-12-20: the author's layers as MSFS draws them. KDFW's covered road (32.88505, -97.04126) was our
+                    # own square strip ends over it, not the package's
+
+
 def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None, objects=None, keep=None):
     """Decode every BGL of the package(s) and write <pack>/msfs_terrain.geojson, and the same ground as an Ortho4XP patch
     beside it (<ICAO>_msfs.patch.osm, for the owner to copy into a Patches folder); nothing written without terrain.
@@ -268,7 +272,7 @@ def write_authored_ground(pkg_dirs, out_path, icao='', log=print, need=None, obj
     inside = None
     try:
         import msfs_patch
-        if objects is not None:
+        if objects is not None and OPEN_CUTS:
             cuts = msfs_patch.open_cuts(fc, objects[0])
             if cuts:
                 log(f"MSFS terrain: {len(cuts)} cutting(s) under bridges that the package's own layers cover, opened")
