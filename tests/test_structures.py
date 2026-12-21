@@ -123,6 +123,14 @@ class Grouping(unittest.TestCase):
         a.put('hall', 325, 325, box(-10, -10, 10, 10, 0, 5), 0.0, 77); X.seat(a.build(), {DSF: a.entries}, lambda *_: None)
         self.assertEqual([round(e['msl'], 2) for e in a.entries], [100, 109, 109, 109, 70])
 
+    def test_a_long_hall_and_what_belongs_to_it_do_not_lie_on_the_terrain(self):
+        # the converter found no ground of the author's under their own places, and wrote them on the terrain
+        a = Airport(plate(300, 300, 350, 350, 70)); a.put('garage', 0, 0, box(-20, -20, 20, 20, 0, 9), 0.0, 100, ground=(500, 0))
+        a.put('hall', 0, 60, box(-150, -20, 150, 20, 0, 9), 5.0, ground=(500, 0), fixed=False); a.put('box', 0, 100, box(-2, -2, 2, 2, 0, 3), 1.0, ground=(500, 0)); a.put('alone', 0, 700, box(-150, -20, 150, 20, 0, 9), fixed=False)
+        a.put('box', 0, 110, box(-2, -2, 2, 2, 0, 3), 1.0, ground=(500, 0), fixed=False); st = a.build(); X.seat(st, {DSF: a.entries}, lambda *_: None)
+        self.assertEqual([round(e['msl'], 2) if 'msl' in e else None for e in a.entries[:3]], [100, 105, 101])
+        s, m = of_model(st, 'alone'); self.assertEqual((s['zero_msl']['value'], m['up']), (None, 0.0)); self.assertNotIn('msl', a.entries[3]); self.assertTrue(any(c['decides'] for c in s['contacts']))
+
     def test_two_pieces_that_end_in_one_outline_are_one(self):
         # sloping tracks: no level face to go by. The one's end, 2 m up, is the other's
         def track(z0, z1, x0, x1):

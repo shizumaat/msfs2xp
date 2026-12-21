@@ -79,6 +79,8 @@ def _members(entries, rows, fwd, z_at):
         m.shaped = None if np.isnan(g) else float(g)                     # the author's ground there
         m.stands = None; m.known = None if m.src is None else 0.0 if m.src['kind'] == 'msl' else None if np.isnan(g) else float(g)
         m.size = float(np.ptp(m.T[..., :2].reshape(-1, 2), axis=0).max()) if len(m.T) else 0.0
+        # a hall of 300 m is no thing to lie on the terrain wherever its origin happens to be (KPHX's Terminal 3 connector): it is a structure, its height unknown
+        m.fixed |= m.size >= LONG_M and m.src is not None and not m.path and not m.far
     _one_point([m for m in out if m.fixed and m.point and m.point[0] != 'msl' and m.known is None])
     return out
 
@@ -322,25 +324,18 @@ def _same_end(p, q):
     return None
 
 
-def _run_on(ms):
-    """Long pieces left to follow the terrain, each by its own origin, though they run on into another by one outline (KPHX's Sky Train, sections 1, 2 and 8):
-    they are fixed as that is"""
-    long_ = [m for m in ms if m.size >= LONG_M and len(m.T)]; loose = [m for m in long_ if not m.fixed]; box_ = {id(m): (m.T[..., :2].min((0, 1)), m.T[..., :2].max((0, 1))) for m in long_}
-    for m in loose:
-        for o in long_:
-            (a, b), (c, d) = box_[id(m)], box_[id(o)]
-            if o is not m and not (m.fixed and o.fixed) and m.point != o.point and (a < d + END_M).all() and (c < b + END_M).all() and _same_end(m.T.reshape(-1, 3), o.T.reshape(-1, 3)):
-                m.fixed = o.fixed = True
-
-
 def _one_ground(ms, big, tied, entries):
     """Where the joints of long pieces show that the ground at many origins, far apart, is one height, what touches them and is counted from ground nobody
     knows either has the same (KPHX: six origins of the Sky Train over 5 km; Terminal 3's connector). Not what now stands on another level: a taxiway
     bridge touches the track too, its origin down in the road's cutting"""
     import shapely
+    here = collections.defaultdict(list)
+    for m in ms:
+        if m.src:
+            here[m.point].append(m)
 
     def drawn(i):
-        z = [entries[name][n]['msl'] - ms[i].src['height'] - ms[i].src['lift'] for name, n in ms[i].rows if entries[name][n].get('msl') is not None]
+        z = [entries[name][n]['msl'] - m.src['height'] - m.src['lift'] for m in here[ms[i].point] for name, n in m.rows if entries[name][n].get('msl') is not None]
         return float(np.median(z)) if z else math.nan
     group = collections.defaultdict(list)
     for a, b, w in tied.ties:
@@ -432,7 +427,7 @@ def build(entries, rows, fc, doc, log=lambda m: None, solved=None):
     import shapely
     import msfs_patch as P
     stack, origin = P.shapes(fc); fwd, back = P.metres(origin); z_at = P._on_shapes(stack)
-    ms = [m for m in _members(entries, rows, fwd, z_at)]; _run_on(ms); follow = [m for m in ms if not m.fixed]; ms = [m for m in ms if m.fixed]
+    ms = [m for m in _members(entries, rows, fwd, z_at)]; follow = [m for m in ms if not m.fixed]; ms = [m for m in ms if m.fixed]
     big = [i for i, m in enumerate(ms) if m.size >= BIG_M]; tied = _Tied(len(ms)); first = {}
     # solved: {(lat, lon) of a container: its ground's height, from the jetways that must meet its terminals} (jetway_mounts.container_grounds)
     for (la, lo), z in (solved or {}).items():
@@ -641,15 +636,24 @@ def seat(built, entries, log=print):
     the structure's largest member, so that what stands on it stands on it. Returns how many rows moved"""
     structures, _, ms = built; count, far = 0, []
     for s in structures:
+        loose = collections.defaultdict(lambda: ([], []))                           # of unknown height in it: a lamp stays with the model it lights
+        for m in s['members']:
+            if m['up'] is None and m['src']:
+                for name, n in ms[m['n']].rows:
+                    e = entries[name][n]; up = m['src']['height'] + m['src']['lift']; fixed, free = loose[ms[m['n']].point]
+                    fixed.append(e['msl'] - up) if e.get('msl') is not None else free.append((e, up))
+        for fixed, free in loose.values():
+            for e, up in free if fixed else ():
+                e.pop('agl', None); e['msl'] = float(np.median(fixed)) + up; count += 1
         zero = s['zero_msl']['value']; was = drawn_zero(s, ms, entries); zero = was if zero is None else zero
         if zero is None:
             continue
-        if abs(zero - was) > 1.0:
+        if was is not None and abs(zero - was) > 1.0:
             far.append((zero - was, s))
         for m in s['members']:
             for name, n in ms[m['n']].rows if m['up'] is not None else ():
                 e = entries[name][n]
-                if e.get('msl') is None and ms[m['n']].size >= LONG_M:              # runs on into what is fixed
+                if e.get('msl') is None:                                            # what belongs to a structure stands with it, not on the terrain
                     e.pop('agl', None); e['msl'] = -math.inf
                 if e.get('msl') is not None and abs(e['msl'] - zero - m['up']) > 0.005:
                     e['msl'] = zero + m['up']; count += 1
