@@ -4134,7 +4134,7 @@ def _run_pipeline(opts, hooks):
                 _rows = terrain_write.rows(dsf_tiles, obj_dir)
                 try:                                   # what belongs together at one height, before the ground is worked out from the objects
                     _objs_of = dict(zip(_rows, dsf_tiles.values()))
-                    if structures.seat(structures.build(_objs_of, _rows, _shaped["fc"], {"features": []}), _objs_of, hooks.log):
+                    if structures.seat(structures.build(_objs_of, _rows, _shaped["fc"], {"features": []}, solved=_container_ground), _objs_of, hooks.log):
                         _rows = terrain_write.rows(dsf_tiles, obj_dir)
                 except Exception as e:
                     hooks.log(f"(couldn't seat what stands together: {e})", "warning")
@@ -4154,7 +4154,7 @@ def _run_pipeline(opts, hooks):
                 _shaped["doc"] = (_doc, _air, _routes, _names, {_name: [_rows[_name][_n] for _n in _order[_name]] for _name in _rows})
                 try:                                   # what moves together, for XPTerrainBuilder to seat (msfs_structures.json)
                     _objs_of = dict(zip(_rows, dsf_tiles.values()))
-                    _built = structures.build(_objs_of, _rows, _shaped["fc"], _doc)
+                    _built = structures.build(_objs_of, _rows, _shaped["fc"], _doc, solved=_container_ground)
                     structures.add_ceilings(_doc, _built, _objs_of, _shaped["fc"], hooks.log)
                     _shaped["structures"] = (_built, _objs_of, {_name: [dsf_compiler.obj_ref(_o) for _o in _objs] for _name, _objs in _objs_of.items()})
                 except Exception as e:

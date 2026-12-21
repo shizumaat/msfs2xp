@@ -135,6 +135,17 @@ class Grouping(unittest.TestCase):
         a = Airport(plate(300, 300, 320, 320, 70)); a.put('garage', 0, 0, box(-60, -30, 60, 30, 0, 9), 0.0, 100, ground=(500, 0)); a.put('row', 0, 10, box(-20, -1, 20, 1, 0, 1.5), 6.0, 108)
         st = a.build(); (s, m), (t, n) = of_model(st, 'garage'), of_model(st, 'row'); self.assertIs(s, t); self.assertAlmostEqual(n['up'] - m['up'], 9.0, 2)
 
+    def test_the_gates_tell_a_containers_ground(self):
+        a = Airport(plate(900, 900, 950, 950, 70)); a.put('hall', 0, 0, box(-60, -30, 60, 30, 0, 9), 6.0, 100, ground=(500, 0)); src = next(e['_src'] for e in a.entries)
+        s, _ = of_model(X.build({DSF: a.entries}, {DSF: a.rows}, a.fc, a.doc, solved={src['ground_at']: 88.5}), 'hall')
+        self.assertEqual((s['zero_msl']['value'], s['zero_msl']['source'], s['zero_msl']['evidence']['rule']), (88.5, 'derived', 'gates'))
+
+    def test_a_pier_does_not_decide_but_the_origin_does(self):
+        # a long bridge on ground nobody shapes: its piers go 5 m under the height its author calls the ground
+        a = Airport(plate(900, 900, 950, 950, 70)); a.put('bridge', 0, 0, both(box(-100, -5, 100, 5, 8, 9), box(-90, -1, -88, 1, -5, 8), box(88, -1, 90, 1, -5, 8)), 0.0, 100)
+        s, m = of_model(a.build(), 'bridge'); says = {(c['kind'], c['up'], c['foot']) for c in s['contacts'] if c['decides']}
+        self.assertIsNone(s['zero_msl']['value']); self.assertEqual(says, {('origin', 0.0, -5.0)}); self.assertTrue(any(c['up'] == -5.0 for c in s['contacts'] if not c['decides']))
+
     def test_storeys_that_repeat_give_no_answer_unless_one_fits_all(self):
         deck = lambda *zs: both(*[sheet(-30, -30, 30, 30, z) for z in zs]); spots = [(-20, -20), (0, 0), (20, 20), (20, -20)]
         def zero(heights):

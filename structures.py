@@ -5,7 +5,8 @@ point, stands on one another, touches, or runs on into one another. Its zero is 
 (the ground its author counted from) lies over that, stated by the author where the package shapes the ground at both points or both count from
 one point, else derived from the geometry, else null. `contacts` are the places where visible geometry stands on ground. With `shape`
 (a feature of msfs_terrain.geojson), `up` is the author's own ground there over the structure's zero; without, it is the foot's height.
-XPTerrainBuilder seats a structure by the median, over its contacts, of finished ground minus `up`.
+`decides` is false for a foot that may be under the ground (piers, deep walls): it says nothing about where the ground is meant to be.
+XPTerrainBuilder seats a structure by the median, over its contacts that decide, of finished ground minus `up`.
 Every object row of the DSFs is in exactly one of `structures` and `follow`: check()."""
 import collections
 import hashlib
@@ -35,6 +36,7 @@ HOUSE_M, HOUSE_NEAR_M = 150.0, 10.0      # a model this small, its origin so nea
 POINT_M, HAND_M = 0.5, 11.0  # origins this near are one point; models put by hand on a raised one miss it by so much (KDFW's ramps: 4 m)
 DEEP_M = 3.0                # walls go no deeper under a floor that lies on the ground
 FEET_MANY = 7               # feet on one height that need no other word
+WHOLE_N, WHOLE_SHARE = 20, 0.55  # feet of a whole complex that tell its height: so many, any other answer no more than that share of them
 CLEAR_ANSWER = 0.8          # an answer is clear when no other has this share of its votes (car parks repeat every storey)
 JOINT_FAR_M = 3.0           # two models' own grounds may differ by so much
 ROOF_REACH_M, ROOF_M = 80.0, 0.5       # a road is a ceiling for filled ground where the author's ground so near is as high as this under it
@@ -424,7 +426,7 @@ def _dense(T, lo, hi, step=1.0):
     return np.unique(q[(q[:, :2] >= lo).all(1) & (q[:, :2] <= hi).all(1)].round(1), axis=0)
 
 
-def build(entries, rows, fc, doc, log=lambda m: None):
+def build(entries, rows, fc, doc, log=lambda m: None, solved=None):
     """[structure], and {(DSF, row): its member's number, or None for what follows the ground}. entries: {DSF: [the objects the converter
     places]}, rows: terrain_write.rows() of them, fc: the author's ground, doc: msfs_terrain.geojson's"""
     import shapely
@@ -432,6 +434,12 @@ def build(entries, rows, fc, doc, log=lambda m: None):
     stack, origin = P.shapes(fc); fwd, back = P.metres(origin); z_at = P._on_shapes(stack)
     ms = [m for m in _members(entries, rows, fwd, z_at)]; _run_on(ms); follow = [m for m in ms if not m.fixed]; ms = [m for m in ms if m.fixed]
     big = [i for i, m in enumerate(ms) if m.size >= BIG_M]; tied = _Tied(len(ms)); first = {}
+    # solved: {(lat, lon) of a container: its ground's height, from the jetways that must meet its terminals} (jetway_mounts.container_grounds)
+    for (la, lo), z in (solved or {}).items():
+        at = {m.point for m in ms if m.src and m.src['kind'] == 'agl' and m.src['height'] >= 1.0 and m.known is None and abs(m.src['ground_at'][0] - la) < 1e-4 and abs(m.src['ground_at'][1] - lo) < 1e-4}
+        for m in ms:
+            if m.point in at and m.known is None:
+                m.known, m.stands = float(z), {'rule': 'gates'}
     seats = P.Seats(fc)
     for point, js in _by_point(ms, big).items():
         if all(ms[i].known is None for i in js):
@@ -506,7 +514,7 @@ def build(entries, rows, fc, doc, log=lambda m: None):
                     points.append(np.column_stack([f + [0, 0, up], np.full(len(f), k)]))
                 # walls go on under the ground (KMRY's hangars 0.95 m under the author's own flat pads), by nobody knows how much
                 if g is not None and m.known is None and BIG_M <= m.size < HOUSE_M and shapely.MultiPoint(m.T.reshape(-1, 3)[:, :2]).convex_hull.distance(shapely.Point(g)) < HOUSE_NEAR_M:
-                    origins.append((*g, up, k))
+                    origins.append((*g, up, k, float(f[np.hypot(*(f[:, :2] - g).T).argmin(), 2]) + up if len(f) else None))
             if m.shaped is not None and i not in lost:
                 at_shape.append((k, m.shaped, m.src['ground_at']))
         ids = {m['n']: m['id'] for m in members}
@@ -514,14 +522,20 @@ def build(entries, rows, fc, doc, log=lambda m: None):
             if m['evidence'] and 'with' in m['evidence']:
                 m['evidence'] = {**m['evidence'], 'with': ids.get(m['evidence']['with'])}
         contacts, off = [], 0; at_origin = {o[3] for o in origins}; points = [p for p in points if len(p) and p[0, 3] not in at_origin]
-        for x, y, h, k in origins:
+        for x, y, h, k, foot in origins:
             lon, lat = back(np.array([[x, y]]))[0]
-            contacts.append({'member': members[k]['id'], 'at': [round(float(lon), 8), round(float(lat), 8)], 'up': round(float(h), 3), 'kind': 'origin', 'foot': None, 'foot_over_ground': None,
+            contacts.append({'member': members[k]['id'], 'at': [round(float(lon), 8), round(float(lat), 8)], 'up': round(float(h), 3), 'kind': 'origin', 'foot': None if foot is None else round(foot, 3), 'foot_over_ground': None if foot is None else round(foot - float(h), 3),
                              'ground_msl': {'value': None, 'source': 'unknown'}, 'shape': None})
         if points:
             w = np.concatenate(points); w = w[_lowest(w)]
             o = np.lexsort((w[:, 2], w[:, 1] // CELL_M, w[:, 0] // CELL_M)); w = w[o]; w = w[np.r_[True, (np.diff(np.floor(w[:, :2] / CELL_M), axis=0) != 0).any(1)]]
             z = z_at(w[:, :2]); d = z - w[:, 2]
+            if z0 is None and members[0]['source'] != 'unknown':                        # many feet of the whole, on the author's ground (KPHX's Sky Train: 77, the next best 39)
+                e = np.sort(d[~np.isnan(d)]); n = np.searchsorted(e, e + AGREE_M, 'right') - np.arange(len(e))
+                if len(e) and n.max() >= WHOLE_N:
+                    at = int(n.argmax()); at_z = float(np.median(e[at:at + n[at]])); rival = int(max(n[np.abs(e + AGREE_M / 2 - at_z) > 1.0], default=0))
+                    if rival <= WHOLE_SHARE * n[at]:
+                        z0, src = at_z, 'derived'; ev = {'rule': 'whole_stands_on', 'n': int(n[at]), 'of': len(e), 'next_best': rival, 'spread_m': round(float(np.ptp(e[at:at + n[at]])), 3)}
             for (x, y, h, k), g, s in zip(w, z, feature(w[:, :2])):
                 touch = z0 is not None and not np.isnan(g) and abs(g - z0 - h) < P.TOUCH_M
                 off += z0 is not None and not np.isnan(g) and not touch
@@ -537,6 +551,24 @@ def build(entries, rows, fc, doc, log=lambda m: None):
             for (k, g, (la, lo)), s in zip(at_shape, feature(fwd(np.array([a[2][::-1] for a in at_shape]))) if at_shape else ()):
                 contacts.append({'member': members[k]['id'], 'at': [round(lo, 8), round(la, 8)], 'up': round(g - z0, 3), 'kind': 'origin', 'foot': None, 'foot_over_ground': None,
                                  'ground_msl': {'value': round(g, 3), 'source': 'author'}, 'shape': s})
+        zeros = {m['id']: tied.find(m['n'])[1] for m in members}
+        if z0 is None:
+            have = {c['member'] for c in contacts if c['kind'] == 'origin'}; points = set()
+            for k, i in enumerate(own):
+                m = ms[i]
+                if m.size >= BIG_M and m.src and m.src['kind'] == 'agl' and members[k]['source'] != 'unknown' and members[k]['id'] not in have and m.point not in points and m.shaped is None:
+                    points.add(m.point); g = fwd(np.array([m.src['ground_at'][::-1]]))[0]; f = feet(m.T, g); f = f[np.hypot(*(f[:, :2] - g).T).argmin()][2] + tied.find(i)[1] if len(f) else None
+                    contacts.append({'member': members[k]['id'], 'at': [round(m.src['ground_at'][1], 8), round(m.src['ground_at'][0], 8)], 'up': round(tied.find(i)[1], 3), 'kind': 'origin', 'foot': None if f is None else round(float(f), 3),
+                                     'foot_over_ground': None if f is None else round(float(f - tied.find(i)[1]), 3), 'ground_msl': {'value': None, 'source': 'unknown'}, 'shape': None})
+        # which of them say where the ground is meant to be: the author's ground, his height 0, a foot at it. A pier or a wall goes on under the ground, nobody knows how far
+        for c in contacts:
+            c['decides'] = c['ground_msl']['value'] is not None or c['kind'] == 'origin' or abs(c['up'] - zeros[c['member']]) <= FOOT_M
+        if not any(c['decides'] for c in contacts):                                 # something has to: the author's height 0, at the origin of its largest member
+            k = next((k for k, i in enumerate(own) if ms[i].src and ms[i].src['kind'] == 'agl' and members[k]['source'] != 'unknown'), None)
+            if k is not None:
+                la, lo = ms[own[k]].src['ground_at']
+                contacts.append({'member': members[k]['id'], 'at': [round(lo, 8), round(la, 8)], 'up': round(tied.find(own[k])[1], 3), 'kind': 'origin', 'foot': None, 'foot_over_ground': None,
+                                 'ground_msl': {'value': None, 'source': 'unknown'}, 'shape': None, 'decides': True})
         told = [c['up'] for c in contacts if c['ground_msl']['value'] is not None]; residual = [c['ground_msl']['value'] - c['up'] - z0 for c in contacts if c['ground_msl']['value'] is not None]
         shapes_ = feature(fwd(np.array([a[2][::-1] for a in at_shape]))) if at_shape else []
         out.append({'id': f's{number}', 'kind': 'structure', 'zero_msl': {'value': None if z0 is None else round(z0, 3), 'source': src, **({'evidence': ev} if ev else {})},
@@ -800,12 +832,16 @@ def check(doc, texts, features):
     bad += [f'{k[1]} at {k[3]}, {k[2]} ({k[0]}) is in {len(w)} places of the file' for k, w in where.items() if len(w) > 1]
     for s in doc['structures']:
         ids = {m['id'] for m in s['members']}
+        if s['zero_msl']['value'] is None and not any(c.get('decides') for c in s['contacts']) and any(m['stated'] and 'agl' in m['stated'] and m['up']['value'] is not None for m in s['members']):
+            bad.append(f"{s['id']}: neither a height nor a contact that decides it")
         for m in s['members']:
             if (m['up']['value'] is None) != (m['up']['source'] == 'unknown'):
                 bad.append(f"{m['id']}: a height without a source, or the other way round")
             if m['has_row'] != bool(m['rows']):
                 bad.append(f"{m['id']}: has_row is wrong")
         for c in s['contacts']:
+            if not isinstance(c.get('decides'), bool):
+                bad.append(f"{s['id']}: a contact of {c['member']} does not say whether it decides")
             if c['member'] not in ids or not math.isfinite(c['up']) or c['shape'] is not None and not 0 <= c['shape'] < features:
                 bad.append(f"{s['id']}: a contact of {c['member']} with shape {c['shape']}")
     return bad
