@@ -21,10 +21,12 @@ from shapely.geometry import LineString, Point, Polygon
 
 BANK_M, SAME_M = (2.0, 20.0), 0.10  # a bank between two shapes whose heights differ by more than this where they meet
 GRID_TOL_M, LINE_TOL_M = 0.03, 0.03      # how far the fewer points of a height grid / a ramp may be off its own heights
+EDGE_M = 0.5                        # a cut edge is compared with its ground this often
 SNAP_M = 0.01
 BIG_M, TOUCH_M, CELL_M = 16.0, 0.6, 2.0     # a model this long is stood on its own ground; within this of the ground it touches it
 CLOSE_M, GATE_M, LEAST_PAD_M2 = 15.0, 35.0, 60.0    # gaps between touching parts are filled; ground kept round a jetway
 LEAST_M2, LEAST_WIDTH_M = 2.0, 0.3       # pieces smaller than this are left to the terrain
+STRIP_M2 = 0.1                      # but the strips of one height grid are small by nature
 BANKS = False       # owner 2026-12-20: no slopes between shapes; Ortho4XP's triangulation slopes the ground between them
 WHOLE = True        # owner 2026-12-20: all the author's ground is kept, not only what models stand on (ground() is then unused)
 
@@ -89,11 +91,13 @@ def _grid(corners, Z):
         j, i = np.minimum(x.astype(int), nw - 2), np.minimum(y.astype(int), nh - 2); fx, fy = x - j, y - i
         return (Z[i, j] * (1 - fx) + Z[i, j + 1] * fx) * (1 - fy) + (Z[i + 1, j] * (1 - fx) + Z[i + 1, j + 1] * fx) * fy
 
-    def some(n, length, v, tol):
-        k = np.arange(n)            # every point of the author's grid is a candidate: none skipped before thinning (KDFW's ramp, 3.7 m off)
-        return k[_thin(k, v[k], tol)]
-    cols = some(nw, np.hypot(*right), Z.T, GRID_TOL_M)
-    rows = {j: some(nh, np.hypot(*along), Z[:, j], GRID_TOL_M) for j in cols}
+    def some(k, v, tol):
+        return k[_thin(k, v[k], tol)]       # of every point of the author's grid: none skipped before thinning (KDFW's ramp, 3.7 m off)
+    # columns bound the strips, which narrower than LEAST_WIDTH_M would be dropped (KMRY: a grid with 0.17 m between its columns)
+    every = max(1, math.ceil(1.2 * LEAST_WIDTH_M / (np.hypot(*right) / (nw - 1)))); k = np.arange(0, nw, every)
+    k = k if k[-1] == nw - 1 else np.r_[k[:-1] if len(k) > 1 else k, nw - 1]
+    cols = some(k, Z.T, GRID_TOL_M)
+    rows = {j: some(np.arange(nh), Z[:, j], GRID_TOL_M) for j in cols}
     at = lambda i, j: o + right * j / (nw - 1) + along * i / (nh - 1)
     pieces = [Polygon([at(i, a) for i in rows[a]] + [at(i, b) for i in reversed(rows[b])]) for a, b in zip(cols, cols[1:])]
     return pieces, z, Polygon(corners)
@@ -125,10 +129,11 @@ def metres(origin):
     return lambda q: (np.asarray(q, float) - [lon0, lat0]) * k, lambda q: np.asarray(q, float) / k + [lon0, lat0]
 
 
-def _polygons(g):
+def _polygons(g, least=LEAST_M2):
     """the polygons of a geometry that are worth drawing"""
-    g = shapely.set_precision(g, SNAP_M)
-    return [p for p in shapely.get_parts(g) if p.geom_type == 'Polygon' and p.area >= LEAST_M2
+    # the precision is taken off again: with it GEOS calls one whole rectangle in six empty when shrunk by 0.15 m (KMRY lost two ramps)
+    g = shapely.set_precision(shapely.set_precision(g, SNAP_M), 0)
+    return [p for p in shapely.get_parts(g) if p.geom_type == 'Polygon' and p.area >= least
             and not p.buffer(-LEAST_WIDTH_M / 2).is_empty]
 
 
@@ -138,6 +143,19 @@ def _no_holes(p):
         return [p]
     x = p.interiors[0].centroid.x; a, b, c, d = p.bounds
     return [q for half in (shapely.box(a, b, x, d), shapely.box(x, b, c, d)) for g in _polygons(p.intersection(half)) for q in _no_holes(g)]
+
+
+def noded(g, s):
+    """g, cut from the shape s, with a point on its outline wherever the ground of s leaves the straight line between two corners:
+    a cut through a height grid runs along nobody's points (KMRY: 68 m with none, 1.5 m off)"""
+    if s.kind == 'flatten' or g.interiors:
+        return g
+    ring = np.array(g.exterior.coords); out = []
+    for a, b in zip(ring, ring[1:]):
+        n = max(int(np.ceil(np.hypot(*(b - a)) / EDGE_M)), 1); t = np.linspace(0, 1, n + 1); q = a + t[:, None] * (b - a)
+        out += [q[k] for k in _thin(t, s.z(q), LINE_TOL_M)[:-1]]
+    p = Polygon(out)
+    return p if p.is_valid else g
 
 
 def faces(stack):
@@ -157,9 +175,9 @@ def faces(stack):
         if BANKS and step > SAME_M:
             banks = _polygons(edge); area = area.difference(edge); out += [(g, s, 'bank') for p in banks for g in _no_holes(p)]
         for piece in (s.pieces if len(s.pieces) > 1 else [area]):
-            out += [(g, s, s.kind) for p in _polygons(piece.intersection(area) if len(s.pieces) > 1 else piece) for g in _no_holes(p)]
+            out += [(g, s, s.kind) for p in (_polygons(piece.intersection(area), STRIP_M2) if len(s.pieces) > 1 else _polygons(piece)) for g in _no_holes(p)]
         done = shapely.union_all([done, s.area]); drawn.append(s)
-    return out
+    return [(noded(g, s) if kind == s.kind else g, s, kind) for g, s, kind in out]
 
 
 def _top(stack, q, default):

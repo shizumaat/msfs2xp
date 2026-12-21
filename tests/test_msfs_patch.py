@@ -52,6 +52,24 @@ class TestGridKept(unittest.TestCase):
         self.assertIn(30.0, xs); self.assertIn(33.0, xs)                    # the ridge's edges are points of the patch
 
 
+    def test_nothing_wide_enough_is_dropped(self):
+        """KMRY 2026-12-20: two whole ramps, and grid strips 0.17 m wide, were taken for slivers"""
+        import msfs_patch as P, shapely
+        for ring in ([(-666.4, 910.3), (-658.53, 902.56), (-682.33, 878.32), (-690.21, 886.06)], [(-1318.06, 634.05), (-1323.77, 628.38), (-1344.99, 649.74), (-1339.28, 655.41)]):
+            self.assertAlmostEqual(sum(p.area for p in P._polygons(shapely.Polygon(ring))), shapely.Polygon(ring).area, delta=0.5)
+        Z = np.random.default_rng(1).uniform(0, 5, (32, 64)); pieces, z, area = P._grid(np.array([(0, 0), (11, 0), (11, 20), (0, 20)], float), Z)
+        self.assertAlmostEqual(sum(p.area for g in pieces for p in P._polygons(g)), area.area, delta=0.5)
+
+    def test_a_cut_edge_follows_the_ground(self):
+        """KMRY 2026-12-20: another shape's edge through a height grid left a side of 68 m without a point, up to 1.5 m off"""
+        import msfs_patch as P, shapely
+        Z = np.zeros((64, 64)); Z[30:34] = 4.0                            # a ridge across the strips
+        pieces, z, area = P._grid(np.array([(0, 0), (63, 0), (63, 63), (0, 63)], float), Z)
+        s = P._Shape('heightmap', 1, pieces, z, area, 1.0, 0, False); g = P.noded(shapely.box(10.5, 0, 20.5, 63), s)
+        ys = {round(y, 1) for x, y in shapely.get_coordinates(g) if x == 10.5}
+        self.assertTrue({30.0, 33.0} <= ys, ys); self.assertAlmostEqual(g.area, 630.0, places=3)
+
+
 class TestScale(unittest.TestCase):
     def test_short_coordinates_count_in_bigger_steps(self):
         real, calls = M.decode, []

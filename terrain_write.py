@@ -582,12 +582,12 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         area = s.area.difference(done); done = shapely.union_all([done, s.area])
         area = clip(area)
         for piece in s.pieces if len(s.pieces) > 1 else [area]:
-            for q in P._polygons(piece.intersection(area) if len(s.pieces) > 1 else piece):
+            for q in (P._polygons(piece.intersection(area), P.STRIP_M2) if len(s.pieces) > 1 else P._polygons(piece)):
                 for g in P._no_holes(q):
                     pieces += [(g, s, 'pad')] if s.kind == 'flatten' and not s.cut else [(g, s, 'floor')] if ONE_UNIT else [(h, t, 'floor') for h, t in _flat(g, s)]
     for s in extra:
         pieces += [(g, s, 'pad') for q in P._polygons(s.area) for g in P._no_holes(q)]
-    pieces = _corners(pieces); polys = [p[0] for p in pieces]; tree = shapely.STRtree(polys); group = _Groups(len(pieces) + len(decks))
+    pieces = [(P.noded(g, s) if ONE_UNIT and kind == 'floor' else g, s, kind) for g, s, kind in _corners(pieces)]; polys = [p[0] for p in pieces]; tree = shapely.STRtree(polys); group = _Groups(len(pieces) + len(decks))
     pairs = [(i, j) for i, j in zip(*tree.query(polys, predicate='dwithin', distance=JOIN_M)) if i < j]
     for i, j in pairs:
         group.join((i, j))

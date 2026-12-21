@@ -44,6 +44,7 @@ GROUND = ('pad', 'floor')
 PLANAR = False          # floors may slope and bend: each point has its own height
 SHAPES = {'pad': 'Polygon', 'floor': 'Polygon', 'deck': 'Polygon', 'wall': 'LineString', 'portal': 'LineString', 'contact': 'LineString'}
 OVERLAP_M2, STEP_M, NEAR_M, SLOPE, THIN_M, AWAY_M = 0.5, 0.05, 0.6, 0.015, 0.1, 5.0
+THINNED_M = 0.06      # two outlines that meet are each within 0.03 m of their ground (msfs_patch.LINE_TOL_M)
 TOUCH_M, TOUCH_DZ = 0.05, 0.5     # a contact this near ground more than this above or below its height touches a drop
 
 
@@ -170,7 +171,7 @@ def check(doc, pack=None, airside=None, routes=None):
                 continue
             q = shapely.get_coordinates(both.boundary if both.geom_type == 'Polygon' else both)
             step = [abs(_along(xy, z, q[i:i + 1])[0] - _along(xy2, z2, q[i:i + 1])[0]) for i in range(len(q))]
-            open_ = [k for k in range(len(q)) if step[k] > STEP_M and not walls.intersects(shapely.Point(q[k]))]
+            open_ = [k for k in range(len(q)) if step[k] > STEP_M + THINNED_M and not walls.intersects(shapely.Point(q[k]))]
             if open_:
                 bad.append(f'features {n} and {m} meet {max(step[k] for k in open_):.2f} m apart, without a wall')
     for n, s, line, xy, z in lines['contact']:
