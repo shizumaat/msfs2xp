@@ -16,6 +16,8 @@ from shapely.geometry import LineString, Polygon
 import msfs_patch as P
 import terrain_contract as C
 
+ALONG_SHARE = 0.25        # a taxi route over this much of a ramp runs along it: a taxiway; less only crosses it: a road
+ROOF_M, CANOPY_M = 2.5, 35.0       # a roof's height over the ground; an A380's wheels are 32 m apart
 APART_M = 1.0      # how far a contact keeps from the author's ground at another height
 JOIN_M, NEAR_M, STRIP_M = 0.1, 2.0, 0.75     # pieces closer than this are one ground; an object touches ground this near; a wall's lowest strip
 SPAN_SHARE, ROOM_M, HIGH_M = 0.15, 3.5, 14.0    # a model over two structures ties them; a deck's height over its road
@@ -341,6 +343,52 @@ def _on_ground(g, top, bottom, z_at, areas, cell=2.0):
     return [(p, top, bottom) for p in P._polygons(g.difference(solid)) if p.area >= DECK_M2]
 
 
+def _canopy(parts, z_at):
+    """the ground under a roof on posts whose feet stand further apart than any aircraft's wheels (KPHX's BLD_42, 76 m, a taxi route
+    under it), else nothing: it has no walls to know it by, and on sloping ground its feet would not all meet it"""
+    feet, roof = [], []
+    for w, t in parts:
+        over = w[:, 2] - z_at(w[:, :2]); feet.append(w[np.abs(over) < P.TOUCH_M][:, :2]); high = t[(over[t] > ROOF_M).all(axis=1)]
+        if len(high):
+            f = shapely.polygons(w[high][:, :, :2]); roof.append(f[shapely.area(f) > 0.01])
+    feet = np.concatenate(feet) if feet else np.zeros((0, 2))
+    if not len(feet) or not roof or math.hypot(*np.ptp(feet, axis=0)) < CANOPY_M:
+        return Polygon()
+    g = shapely.union_all(np.concatenate(roof), grid_size=0.01).buffer(1.0, join_style='mitre').buffer(-1.0, join_style='mitre')
+    g = shapely.union_all([p for p in shapely.get_parts(g) if p.area >= DECK_M2])
+    return g if g.area and shapely.minimum_rotated_rectangle(shapely.multipoints(feet)).intersection(g).area > 0.5 * g.area else Polygon()
+
+
+def _airside_only(stack, paved, strips, lanes, reach, cover, solid):
+    """The author's ground that is only pavement for aircraft, which is left to XPTerrainBuilder: room to grade between the runways and
+    the buildings (owner 2026-12-20). paved: apt.dat's pavement; strips: its runways; cover: decks; solid: what stands on the ground
+    (buildings, decks). A shape that is mostly runway goes whole; of the others what aircraft reach. A road or a ramp that a taxi route
+    only crosses stays, and so does pavement no route or stand reaches. Then what is left between: level ground without a building,
+    a road or a bridge"""
+    paved = shapely.union_all([paved, strips]).difference(solid); shapely.prepare(paved); used = reach.difference(cover.buffer(JOIN_M))
+    way = shapely.union_all(lanes).difference(cover).buffer(LANE_M, cap_style='flat') if lanes else Polygon()
+    done, gone, left = Polygon(), [], []
+    for s in stack:
+        a = s.area.difference(done); done = shapely.union_all([done, s.area])
+        if a.is_empty:
+            continue
+        flat = s.kind == 'flatten' and not s.cut
+        if s.area.intersection(strips).area > 0.5 * s.area.area:
+            g = a.difference(solid)
+        else:
+            parts = [p for p in P._polygons(a.intersection(paved)) if p.intersects(used) and (flat or p.intersection(way).area > ALONG_SHARE * p.area)]
+            g = shapely.union_all(parts) if parts else Polygon()
+        gone.append(g); left += [(p, flat) for p in P._polygons(a.difference(g))]
+    gone = shapely.union_all(gone); near = gone.buffer(JOIN_M)
+    if gone.is_empty or not left:
+        return gone
+    polys = [p for p, _ in left]; group = _Groups(len(polys))
+    for i, j in zip(*shapely.STRtree(polys).query(polys, predicate='dwithin', distance=JOIN_M)):
+        group.join((int(i), int(j)))
+    held = {group(i) for i, (p, flat) in enumerate(left) if not flat or p.intersects(solid)}; beside = {group(i) for i, p in enumerate(polys) if p.intersects(near)}
+    return shapely.union_all([gone, *[p for i, p in enumerate(polys) if group(i) in beside - held]])
+
+
 def _facing(line, g, open_, out_m=1.5, least=1.0):
     """The runs of line (on g's edge), at least 1 m long, where the ground out_m beyond g lies in open_"""
     q = shapely.get_coordinates(shapely.segmentize(line, 1.0)); d = np.diff(q, axis=0); size = np.maximum(np.hypot(*d.T), 1e-9)
@@ -572,8 +620,14 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         if author.intersection(strips).area > 1.0:
             c = back(shapely.get_coordinates(author.intersection(strips).representative_point()))[0]
             log(f'MSFS terrain 2: {author.intersection(strips).area:.0f} m2 of the package\'s ground lie on runways (e.g. {c[1]:.5f}, {c[0]:.5f}): left out')
-        off = air.difference(shapely.union_all([author, cover, body, *[s.area for s in extra]]))
-        clip = lambda a: a.difference(strips)
+        # a building a little off the author's ground (KPHX's BLD_42), or one that follows it, stands on it as well
+        under = [g for (rank, _, msl, _), g in made if rank and g.area >= BODY_M2 and g.intersects(shaped)
+                 and (rank == 1 or np.nanmin(np.abs(z_at(shapely.get_coordinates(shapely.segmentize(g, 10.0))) - msl), initial=math.inf) < CUT_M)]
+        under += [c.difference(cover) for (_, _, msl, ws), g in made if msl is not None and g.area < BODY_M2 for c in [_canopy(ws, z_at)] if not c.is_empty]
+        solid = shapely.union_all([cover, body, *[s.area for s in extra]]); stood = shapely.union_all([solid, *under], grid_size=0.01); gone = _airside_only(stack, air, strips, lanes, reach, cover, stood)
+        log(f'MSFS terrain 2: {gone.area:.0f} of {author.area:.0f} m2 of the package\'s ground are only runway, taxiway or apron: left to XPTerrainBuilder')
+        gone = shapely.union_all([gone, strips]); off = air.difference(shapely.union_all([author.difference(gone), solid]))
+        clip = lambda a: a.difference(gone)
     else:
         off = air.difference(shapely.union_all([cover, body, *[s.area for s in extra]]))
         clip = lambda a: a.intersection(kept).difference(off)

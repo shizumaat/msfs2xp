@@ -164,6 +164,47 @@ class TestOnGround(unittest.TestCase):
                                       lambda q: np.full(len(q), 95.0), [pad])[0][0], deck)     # ground well below: all deck
 
 
+@unittest.skipIf(W is None, 'no shapely')
+class TestAirsideOnly(unittest.TestCase):
+    """what aircraft only drive over is left to XPTerrainBuilder (KMFR, KDFW 2026-12-20)"""
+    def gone(self, shapes, paved, strips=None, lanes=(), solid=None, cover=None):
+        import shapely, msfs_patch as P
+        E = shapely.Polygon(); level = lambda q: np.full(len(q), 5.0)
+        stack = []
+        for g, kind in shapes:
+            s = P._Shape(kind, 0, [g], level); stack.append(s)
+        reach = shapely.union_all(list(lanes)) if lanes else E
+        return W._airside_only(stack, paved, strips or E, list(lanes), reach, cover or E, solid or E)
+
+    def test_what_goes_and_what_stays(self):
+        import shapely
+        apron, house = shapely.box(0, 0, 300, 200), shapely.box(100, 50, 160, 100); lane = shapely.LineString([(0, 150), (300, 150)])
+        g = self.gone([(apron, 'flatten')], apron, lanes=[lane], solid=house)
+        self.assertAlmostEqual(g.area, apron.area - house.area, delta=1)                    # the apron goes, the building's ground stays
+        self.assertLess(g.intersection(house).area, 1)
+        self.assertEqual(self.gone([(apron, 'flatten')], apron).area, 0)                      # a car park: no route reaches it
+
+    def test_a_runways_own_surface_goes_whole(self):
+        import shapely
+        strip, own = shapely.box(-25, 0, 25, 2000), shapely.box(-31, 0, 31, 2000)             # KMFR: 6 m of it left along each side
+        self.assertAlmostEqual(self.gone([(own, 'ribbon')], strip, strip).area, own.area, delta=1)
+
+    def test_a_road_across_stays_a_taxiway_goes(self):
+        import shapely
+        paved = shapely.box(-200, 0, 200, 40); lane = shapely.LineString([(-200, 20), (200, 20)])
+        road, way = shapely.box(-10, -300, 10, 300), shapely.box(50, 5, 190, 35)
+        self.assertEqual(self.gone([(road, 'ribbon')], paved, lanes=[lane], cover=shapely.box(-15, 0, 15, 40), solid=shapely.box(-15, 0, 15, 40)).area, 0)
+        self.assertAlmostEqual(self.gone([(way, 'ribbon')], paved, lanes=[lane]).area, way.area, delta=1)
+
+    def test_a_large_roof_on_posts_keeps_its_ground(self):
+        def shed(size):
+            parts = [box(x, y, x + 0.5, y + 0.5, 0, 6) for x in (0, size) for y in (0, size)] + [box(0, 0, size, size, 6, 6.5)]
+            return [(np.c_[v[:, 0], -v[:, 2], v[:, 1]], t) for v, t in parts]
+        flat = lambda q: np.zeros(len(q))
+        self.assertAlmostEqual(W._canopy(shed(60), flat).area, 3600, delta=60)                 # KPHX's BLD_42
+        self.assertEqual(W._canopy(shed(20), flat).area, 0)                                    # no larger than an aircraft: follows the ground
+
+
 class TestSide(unittest.TestCase):
     def test_pieces_that_cross(self):
         """KDFW: two ramps side by side, one higher at one end and lower at the other: two walls, each with its own low side"""
