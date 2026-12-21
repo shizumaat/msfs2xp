@@ -2315,7 +2315,7 @@ WORK_OUT_STRUCTURES = False
 # True: a row off the author's ground is written over the ground as he states it, nothing solved and no terrain read. The one exception is what hangs from a
 # container's point, whose stated height counts from the ground there and not where it stands (KDFW's terminals). False: large models off his ground are seated
 # where their decks and feet meet it (msfs_patch.Seats), and raised ones count from X-Plane's default terrain
-STATED_HEIGHTS_ONLY = False
+STATED_HEIGHTS_ONLY = True
 LOG_FILE_NAME = "msfs2xp_conversion.log"
 NO_AUTODGS_NAME = "no_autodgs.txt"
 
