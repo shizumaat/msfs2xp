@@ -195,13 +195,57 @@ def _build_pool_and_scal(tile_lat, tile_lon, objects, include_elevation):
 _MAX_POLYGON_POOL_POINTS = 65535
 
 
+_REPEAT_EPS = 1e-4       # an atlas edge at 1.00001 is the edge, not a second repeat
+_MAX_REPEATS = 64        # along one side of one polygon: past that the pattern is drawn larger, not cut into millions
+
+
+def _cut(points, axis, at, above):
+    """The part of a convex polygon where coordinate axis is >= at (above) or <= at, every value interpolated along the edges."""
+    out = []; sign = 1.0 if above else -1.0
+    for a, b in zip(points, points[1:] + points[:1]):
+        da, db = sign * (a[axis] - at), sign * (b[axis] - at)
+        if da >= 0:
+            out.append(a)
+        if da * db < 0:
+            if b < a:                                    # the same point from either side's polygon
+                a, b, da, db = b, a, db, da
+            f = da / (da - db); q = [u + f * (v - u) for u, v in zip(a, b)]; q[axis] = at
+            out.append(tuple(q))
+    return out
+
+
+def within_repeat(points):
+    """A polygon [(lon, lat, s, t), ...] whose texture repeats, cut along the repeats into polygons with s and t in 0..1, which is
+    all this file stores. Clamped instead, a corner at t = 5 lands on 1 with its neighbours: KDFW's grass and KMRY's stains were one
+    line of texture pulled across the ground (owner 2026-12-21)."""
+    lo = [min(p[k] for p in points) for k in (2, 3)]; hi = [max(p[k] for p in points) for k in (2, 3)]
+    if min(lo) >= -_REPEAT_EPS and max(hi) <= 1 + _REPEAT_EPS:
+        return [points]
+    base = [math.floor(v + _REPEAT_EPS) for v in lo]; k = max(1.0, max(h - b for h, b in zip(hi, base)) / _MAX_REPEATS)
+    pieces = [[(p[0], p[1], (p[2] - base[0]) / k, (p[3] - base[1]) / k) for p in points]]
+    for axis in (2, 3):
+        done = []
+        for piece in pieces:
+            first = math.floor(min(p[axis] for p in piece) + _REPEAT_EPS); last = math.ceil(max(p[axis] for p in piece) - _REPEAT_EPS)
+            for n in range(first, max(last, first + 1)):
+                q = piece
+                if n > first:
+                    q = _cut(q, axis, n, True)
+                if n + 1 < last and len(q) > 2:
+                    q = _cut(q, axis, n + 1, False)
+                if len(q) > 2:
+                    done.append([p[:axis] + (min(max(p[axis] - n, 0.0), 1.0),) + p[axis + 1:] for p in q])
+        pieces = done
+    return pieces
+
+
 def _build_polygon_pool_and_scal(tile_lat, tile_lon, points):
     """points: a flat list of (lon, lat, s, t) tuples -- one polygon-POOL
     VERTEX each, not one per placement (a single merged draped-content
-    triangle contributes 3 of these). s/t are always in [0,1] (real
-    per-vertex UV straight from the source mesh -- see pol_writer.py's own
-    docstring for why this project always uses DSF's explicit-UV polygon
-    mode), so their own SCAL entry is a trivial identity (scale=1,
+    triangle contributes 3 of these). s/t are always in [0,1] (build_dsf
+    cuts a repeating texture along its repeats, see within_repeat -- and
+    pol_writer.py's docstring for why this project always uses DSF's
+    explicit-UV polygon mode), so their own SCAL entry is a trivial identity (scale=1,
     offset=0), same as the lon/lat planes' convention already used by
     _build_pool_and_scal above.
 
@@ -504,7 +548,7 @@ def build_dsf(tile_lat, tile_lon, objects, out_path: Path, exclusions=None, excl
     draped_objects = [o for o in objects if o.get("msl") is None and abs(o.get("agl", 0.0)) < 0.01]
     agl_objects = [o for o in objects if o.get("msl") is None and abs(o.get("agl", 0.0)) >= 0.01]
 
-    polygons = polygons or []
+    polygons = [{**poly, "points": q} for poly in polygons or [] for q in within_repeat([tuple(p) for p in poly["points"]])]
     unique_pol_paths = []
     _seen_pol_paths = set()
     for poly in polygons:

@@ -9,6 +9,7 @@ import math
 import struct
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import dsf_compiler
@@ -332,6 +333,56 @@ class TestDsfObjectPoolLimit(unittest.TestCase):
         last = tile.objects[n - 1]
         self.assertAlmostEqual(last["lat"], objects[n - 1]["lat"], places=6)
         self.assertAlmostEqual(last["lon"], objects[n - 1]["lon"], places=6)
+
+
+class RepeatingTexture(unittest.TestCase):
+    """A ground texture that repeats is cut along its repeats (KDFW's grass, KMRY's stains, owner 2026-12-21)."""
+
+    @staticmethod
+    def area(q, x=0, y=1):
+        return sum(a[x] * b[y] - b[x] * a[y] for a, b in zip(q, q[1:] + q[:1])) / 2
+
+    def check(self, tri):
+        pieces = dsf_compiler.within_repeat(tri); (ax, ay, *_), b, c = tri
+        det = (b[0] - ax) * (c[1] - ay) - (c[0] - ax) * (b[1] - ay)
+        self.assertAlmostEqual(sum(self.area(q) for q in pieces), self.area(tri), delta=1e-9 * abs(self.area(tri)) + 1e-15)
+        for q in pieces:
+            self.assertGreater(self.area(q) * self.area(tri), 0)             # none turned over
+            shift = None
+            for x, y, s, t in q:
+                self.assertTrue(0 <= s <= 1 and 0 <= t <= 1)
+                f = ((x - ax) * (c[1] - ay) - (c[0] - ax) * (y - ay)) / det; g = ((b[0] - ax) * (y - ay) - (x - ax) * (b[1] - ay)) / det
+                d = [tri[0][k] + f * (b[k] - tri[0][k]) + g * (c[k] - tri[0][k]) - v for k, v in ((2, s), (3, t))]
+                for v in d:
+                    self.assertAlmostEqual(v, round(v), places=5)            # whole repeats away from the author's
+                shift = shift or [round(v) for v in d]
+                self.assertEqual(shift, [round(v) for v in d])               # and the same ones all over the piece
+        return pieces
+
+    def test_cut_along_the_repeats(self):
+        self.assertGreater(len(self.check([(0.0, 0.0, 0.5516, 1.0), (0.001, 0.0, 9.3, 1.4), (0.0, 0.002, 0.2, 7.9)])), 20)
+        self.check([(0.0, 0.0, -2.3, -1.7), (0.0, 0.002, 1.2, 0.4), (0.001, 0.0, 0.3, 2.0)])
+        self.check([(0.0, 0.0, 0.0, 0.0), (0.001, 0.0, 3.0, 0.0), (0.0, 0.001, 0.0, 3.0)])
+
+    def test_within_one_repeat(self):
+        tri = [(0.0, 0.0, 0.0, 0.0), (1e-3, 0.0, 1.00001, 0.0), (0.0, 1e-3, 0.0, 1.0)]
+        self.assertEqual(dsf_compiler.within_repeat(tri), [tri])             # an atlas edge stays as it is
+        self.assertEqual(len(self.check([(p[0], p[1], p[2] * 0.9 + 4, p[3] * 0.9 + 7) for p in tri])), 1)
+
+    def test_tiny_repeats_are_limited(self):
+        self.assertLess(len(dsf_compiler.within_repeat([(0.0, 0.0, 0.0, 0.0), (0.01, 0.0, 1e6, 0.0), (0.0, 0.01, 0.0, 1e6)])), 5000)
+        self.assertEqual(len(dsf_compiler.within_repeat([(0.0, 0.0, 5.0, 5.0)] * 3)), 1)
+
+    def test_written_file_has_no_flattened_texture(self):
+        tri = [(8.5, 47.5, 0.55, 1.0), (8.501, 47.5, 5.1, 6.2), (8.5, 47.502, 0.1, 9.0)]
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "a.dsf"
+            with unittest.mock.patch.object(dsf_compiler, "_build_polygon_pool_and_scal", wraps=dsf_compiler._build_polygon_pool_and_scal) as m:
+                dsf_compiler.build_dsf(47, 8, [], out, polygons=[{"pol_path": "polygons/a.pol", "points": tri}])
+            pts = [p for c in m.call_args_list for p in c.args[2]]
+            self.assertGreater(len(pts), 60)
+            self.assertTrue(all(0 <= v <= 1 for p in pts for v in p[2:]))
+
 
 if __name__ == "__main__":
     unittest.main()
