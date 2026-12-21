@@ -17,6 +17,7 @@ import msfs_patch as P
 import terrain_contract as C
 
 ALONG_SHARE = 0.25        # a taxi route over this much of a ramp runs along it: a taxiway; less only crosses it: a road
+STEEP_M = 0.5             # two of the author's shapes this far apart in height meet in a wall
 EDGE_KEEP_M = 5.0         # the author's pavement kept beside the ground that stays
 ROOF_M, CANOPY_M = 2.5, 35.0       # a roof's height over the ground; an A380's wheels are 32 m apart
 APART_M = 1.0      # how far a contact keeps from the author's ground at another height
@@ -360,6 +361,28 @@ def _canopy(parts, z_at):
     return g if g.area and shapely.minimum_rotated_rectangle(shapely.multipoints(feet)).intersection(g).area > 0.5 * g.area else Polygon()
 
 
+def _feet(parts, z_at):
+    """the ground under the feet of a model too long to follow sloping ground, or nothing: its parts keep one height (KDFW's cargo ramp:
+    145 m of stands and containers in one model, KPHX's shelters)"""
+    p = [w[np.abs(w[:, 2] - z_at(w[:, :2])) < P.TOUCH_M][:, :2] for w, _ in parts]; p = np.concatenate(p) if p else np.zeros((0, 2))
+    if not len(p) or math.hypot(*np.ptp(p, axis=0)) < CANOPY_M:
+        return Polygon()
+    c = np.unique(np.floor(p / P.CELL_M).astype(int), axis=0) * P.CELL_M
+    return shapely.union_all(shapely.box(c[:, 0], c[:, 1], c[:, 0] + P.CELL_M, c[:, 1] + P.CELL_M))
+
+
+def _steps(seen):
+    """the lines where two of the author's shapes meet more than STEEP_M apart: a retaining wall, a terrace. seen: [(what shows of a shape, the shape)]"""
+    polys = [g for a, _ in seen for g in P._polygons(a)]; own = [s for a, s in seen for _ in P._polygons(a)]; out = []
+    for i, j in zip(*shapely.STRtree(polys).query(polys, predicate='dwithin', distance=JOIN_M)) if polys else ():
+        if i < j:
+            line = polys[i].boundary.intersection(polys[j].buffer(2 * JOIN_M))
+            for l in _chains(line):
+                q = shapely.get_coordinates(shapely.segmentize(l, 5.0)); d = np.abs(own[i].z(q) - own[j].z(q)) > STEEP_M
+                out += [LineString(q[k:k + 2]) for k in np.nonzero(d[:-1] & d[1:])[0]]
+    return shapely.union_all(out) if out else Polygon()
+
+
 def _airside_only(stack, paved, strips, lanes, reach, cover, solid):
     """The author's ground that is only pavement for aircraft, which is left to XPTerrainBuilder: room to grade between the runways and
     the buildings (owner 2026-12-20). paved: apt.dat's pavement; strips: its runways; cover: decks; solid: what stands on the ground
@@ -368,11 +391,12 @@ def _airside_only(stack, paved, strips, lanes, reach, cover, solid):
     a road or a bridge"""
     paved = shapely.union_all([paved, strips]).difference(solid); shapely.prepare(paved); used = reach.difference(cover.buffer(JOIN_M))
     way = shapely.union_all(lanes).difference(cover).buffer(LANE_M, cap_style='flat') if lanes else Polygon()
-    done, gone, left = Polygon(), [], []
+    done, gone, left, seen = Polygon(), [], [], []
     for s in stack:
         a = s.area.difference(done); done = shapely.union_all([done, s.area])
         if a.is_empty:
             continue
+        seen.append((a, s))
         flat = s.kind == 'flatten' and not s.cut
         if s.area.intersection(strips).area > 0.5 * s.area.area:
             g = a.difference(solid)
@@ -389,7 +413,7 @@ def _airside_only(stack, paved, strips, lanes, reach, cover, solid):
     held = {group(i) for i, (p, flat) in enumerate(left) if not flat or p.intersects(solid)}; beside = {group(i) for i, p in enumerate(polys) if p.intersects(near)}
     gone = shapely.union_all([gone, *[p for i, p in enumerate(polys) if group(i) in beside - held]])
     # a strip of it stays round all that is kept: the pavement meets a retaining wall or a building at the author's height (owner 2026-12-21)
-    kept = shapely.union_all([solid, *[p for i, p in enumerate(polys) if group(i) not in beside - held]], grid_size=0.01)
+    kept = shapely.union_all([solid, _steps(seen), *[p for i, p in enumerate(polys) if group(i) not in beside - held]], grid_size=0.01)
     return gone.difference(kept.buffer(EDGE_KEEP_M, join_style='mitre', mitre_limit=1.5))
 
 
@@ -628,6 +652,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         under = [g for (rank, _, msl, _), g in made if rank and g.area >= BODY_M2 and g.intersects(shaped)
                  and (rank == 1 or np.nanmin(np.abs(z_at(shapely.get_coordinates(shapely.segmentize(g, 10.0))) - msl), initial=math.inf) < CUT_M)]
         under += [c.difference(cover) for (_, _, msl, ws), g in made if msl is not None and g.area < BODY_M2 for c in [_canopy(ws, z_at)] if not c.is_empty]
+        under += [c for (_, _, msl, ws), _ in made if msl is not None for c in [_feet(ws, z_at)] if not c.is_empty]
         solid = shapely.union_all([cover, body, *[s.area for s in extra]]); stood = shapely.union_all([solid, *under], grid_size=0.01); gone = _airside_only(stack, air, strips, lanes, reach, cover, stood)
         log(f'MSFS terrain 2: {gone.area:.0f} of {author.area:.0f} m2 of the package\'s ground are only runway, taxiway or apron: left to XPTerrainBuilder')
         gone = shapely.union_all([gone, strips]); off = air.difference(shapely.union_all([author.difference(gone), solid]))

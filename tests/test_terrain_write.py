@@ -198,6 +198,20 @@ class TestAirsideOnly(unittest.TestCase):
         self.assertEqual(self.gone([(road, 'ribbon')], paved, lanes=[lane], cover=shapely.box(-15, 0, 15, 40), solid=shapely.box(-15, 0, 15, 40)).area, 0)
         self.assertAlmostEqual(self.gone([(way, 'ribbon')], paved, lanes=[lane]).area, way.area, delta=1)
 
+    def test_a_step_between_two_aprons_stays(self):
+        import shapely, msfs_patch as P
+        low, high = shapely.box(0, 0, 200, 100), shapely.box(200, 0, 400, 100); E = shapely.Polygon(); lane = shapely.LineString([(0, 50), (400, 50)])
+        for drop, want in ((3.0, 10 * 100), (0.1, 0)):                                         # a retaining wall; the same apron going on
+            stack = [P._Shape('flatten', 0, [g], lambda q, z=z: np.full(len(q), z)) for g, z in ((low, 5.0), (high, 5.0 + drop))]
+            g = W._airside_only(stack, shapely.box(0, 0, 400, 100), E, [lane], lane, E, E)
+            self.assertAlmostEqual(low.area + high.area - g.area, want, delta=60)
+
+    def test_ground_under_a_long_model_stays(self):
+        row = lambda n: [(np.c_[v[:, 0], -v[:, 2], v[:, 1]], t) for v, t in (box(x, 0, x + 1, 1, 0, 2) for x in range(0, n, 10))]
+        flat = lambda q: np.zeros(len(q))
+        self.assertAlmostEqual(W._feet(row(100), flat).area, 40, delta=1)
+        self.assertEqual(W._feet(row(20), flat).area, 0)                                       # a truck: follows the ground
+
     def test_a_large_roof_on_posts_keeps_its_ground(self):
         def shed(size):
             parts = [box(x, y, x + 0.5, y + 0.5, 0, 6) for x in (0, size) for y in (0, size)] + [box(0, 0, size, size, 6, 6.5)]
