@@ -17,6 +17,7 @@ import msfs_patch as P
 import terrain_contract as C
 
 ALONG_SHARE = 0.25        # a taxi route over this much of a ramp runs along it: a taxiway; less only crosses it: a road
+EDGE_KEEP_M = 5.0         # the author's pavement kept beside the ground that stays
 ROOF_M, CANOPY_M = 2.5, 35.0       # a roof's height over the ground; an A380's wheels are 32 m apart
 APART_M = 1.0      # how far a contact keeps from the author's ground at another height
 JOIN_M, NEAR_M, STRIP_M = 0.1, 2.0, 0.75     # pieces closer than this are one ground; an object touches ground this near; a wall's lowest strip
@@ -380,13 +381,16 @@ def _airside_only(stack, paved, strips, lanes, reach, cover, solid):
             g = shapely.union_all(parts) if parts else Polygon()
         gone.append(g); left += [(p, flat) for p in P._polygons(a.difference(g))]
     gone = shapely.union_all(gone); near = gone.buffer(JOIN_M)
-    if gone.is_empty or not left:
+    if gone.is_empty:
         return gone
     polys = [p for p, _ in left]; group = _Groups(len(polys))
-    for i, j in zip(*shapely.STRtree(polys).query(polys, predicate='dwithin', distance=JOIN_M)):
+    for i, j in zip(*shapely.STRtree(polys).query(polys, predicate='dwithin', distance=JOIN_M)) if polys else ():
         group.join((int(i), int(j)))
     held = {group(i) for i, (p, flat) in enumerate(left) if not flat or p.intersects(solid)}; beside = {group(i) for i, p in enumerate(polys) if p.intersects(near)}
-    return shapely.union_all([gone, *[p for i, p in enumerate(polys) if group(i) in beside - held]])
+    gone = shapely.union_all([gone, *[p for i, p in enumerate(polys) if group(i) in beside - held]])
+    # a strip of it stays round all that is kept: the pavement meets a retaining wall or a building at the author's height (owner 2026-12-21)
+    kept = shapely.union_all([solid, *[p for i, p in enumerate(polys) if group(i) not in beside - held]], grid_size=0.01)
+    return gone.difference(kept.buffer(EDGE_KEEP_M, join_style='mitre', mitre_limit=1.5))
 
 
 def _facing(line, g, open_, out_m=1.5, least=1.0):
@@ -887,7 +891,10 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         for r in ends:
             edges[group(i)].append(_edge(LineString(r), r, C._along(q, hs, r), g, z_at, 'deck'))
         crossed = shapely.union_all([LineString(r).buffer(0.5) for r in ends]) if ends else Polygon()
-        for line in _chains(g.boundary.intersection(air.buffer(-0.5)).intersection(off.buffer(0.3)).difference(crossed)):      # not where a road runs beside it, below
+        sides = _chains(g.boundary.intersection(air.buffer(-0.5)).intersection(off.buffer(0.3)).difference(crossed))      # not where a road runs beside it, below
+        if ONE_UNIT:                     # nor where the author's ground lies beside it and pavement only begins at the corner (KDFW)
+            sides = [r for c in sides for r in _facing(c, g, off, 0.5)]
+        for line in sides:
             if line.length < 1.0:
                 continue
             for r in _level_with(shapely.get_coordinates(line), lambda p: C._along(q, hs, p), g, z_at, lanes):    # not its long sides over a road

@@ -180,8 +180,10 @@ class TestAirsideOnly(unittest.TestCase):
         import shapely
         apron, house = shapely.box(0, 0, 300, 200), shapely.box(100, 50, 160, 100); lane = shapely.LineString([(0, 150), (300, 150)])
         g = self.gone([(apron, 'flatten')], apron, lanes=[lane], solid=house)
-        self.assertAlmostEqual(g.area, apron.area - house.area, delta=1)                    # the apron goes, the building's ground stays
-        self.assertLess(g.intersection(house).area, 1)
+        self.assertAlmostEqual(g.area, apron.area - 70 * 60, delta=1)                       # the apron goes, the building's ground stays and 5 m round it
+        self.assertAlmostEqual(g.distance(house), 5, delta=0.02)
+        g = self.gone([(shapely.box(0, 200, 300, 230), 'ribbon'), (apron, 'flatten')], apron, lanes=[lane])
+        self.assertAlmostEqual(g.bounds[3], 195, delta=0.02)                                # beside a road at another height
         self.assertEqual(self.gone([(apron, 'flatten')], apron).area, 0)                      # a car park: no route reaches it
 
     def test_a_runways_own_surface_goes_whole(self):
