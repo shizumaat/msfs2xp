@@ -1,4 +1,5 @@
 """terrain_write on a made-up airport: a terminal on a plate, a taxiway bridge over a road cut, a hangar on unshaped ground"""
+import collections
 import math
 import unittest
 
@@ -183,6 +184,31 @@ class TestAirsideOnly(unittest.TestCase):
         for f in doc['features']:
             c = f['geometry']['coordinates']; q = to_m(c[0] if f['geometry']['type'] == 'Polygon' else c)
             self.assertFalse(((q > 690) & (q < 770)).all(1).any() and f['properties'].get('z') is not None, f['properties'])
+
+    def test_the_authors_ground_keeps_its_wall_where_a_building_stands_beyond_it(self):
+        # KMRY's terminal: apt.dat's pavement covers it as well, and 33 m of wall went from the ramp's edge once the building stood lower
+        def behind(objects, apt):
+            """how much of the plate's edge behind the house has a wall, and the contacts there"""
+            import shapely
+            fc, _, _ = airport(); fc['features'].append(plate(360, 0, 400, 100, 90.0, 0)); logs = []; edge = shapely.box(399.5, 21, 400.5, 79); out = collections.Counter()
+            doc, *_ = W.build(fc, 'TEST', {'a.dsf': objects}, apt, log=logs.append, terrain=lambda la, lo: 99.0); self.assertEqual(C.check(doc), [])
+            for f in doc['features']:
+                if f['geometry']['type'] == 'LineString':
+                    line = shapely.LineString([((x - 20) * K[0], (y - 10) * K[1]) for x, y, *_ in f['geometry']['coordinates']]); out[f['properties']['kind']] += line.intersection(edge).length
+                    if f['properties']['kind'] == 'wall' and line.intersects(edge):
+                        self.assertAlmostEqual(min(f['properties']['foot']), 90.0, 2); self.assertTrue(f['properties']['flush'])
+            return out, any('no ground written under' in m for m in logs)
+        _, objects, apt = airport(); apt = apt[:2] + ring((-200, -60), (600, -60), (600, 280), (-200, 280)) + apt[-5:]
+        house = ('msl', 10, 20, 0, 90.6, *box(400.5, 20, 460, 80, 0, 12))
+        free, _ = behind(objects, apt); built, made_up = behind(objects + [house], apt)
+        self.assertTrue(made_up); self.assertGreater(free['wall'], 57.0); self.assertGreater(built['wall'], 57.0); self.assertEqual(built['contact'], free['contact'])
+
+    def test_a_ramp_that_climbs_past_the_pavement_keeps_the_wall_of_its_cut(self):
+        # KPHX's ramps: a few cm over the pavement at the top, 6 m under it at the foot, and none of their 60 m of wall was written
+        q = np.array([[0.0, 0], [10, 0], [20, 0], [60, 0]]); ramp = np.array([343.20, 343.20, 343.14, 337.13]); (p, high, low), = W._one_sided(q, np.full(4, 343.17), ramp)
+        self.assertAlmostEqual(p[0, 0], 15.0); self.assertEqual(p[-1, 0], 60.0); self.assertAlmostEqual(high[0], low[0]); self.assertTrue((high >= low - 1e-9).all())
+        self.assertEqual(W._one_sided(q, ramp, ramp + 0.03), []); self.assertEqual(W._one_sided(q, np.array([350.0, 350, 330, 330]), ramp), [])
+        (whole, *_), = W._one_sided(q, np.full(4, 350.0), ramp); self.assertEqual(len(whole), 4)
 
     def test_what_goes_and_what_stays(self):
         import shapely

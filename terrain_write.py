@@ -468,6 +468,32 @@ def _one_pavement(lines):
     return [lines[k] for k in np.nonzero(left)[0]], out
 
 
+def _one_sided(q, a, b):
+    """[(points, a, b)] of the line q with the heights a and b along it, parted where one passes the other (a ramp that climbs out of its cut), and of
+    the parts those with a step. None where a, the pavement, itself jumps from one level to another on the way: which of them lies there nobody knows"""
+    d = a - b; over = np.nonzero(d[:-1] * d[1:] < 0)[0]
+    if len(over) and (np.abs(np.diff(a)) > C.SLOPE * np.hypot(*np.diff(q, axis=0).T) + C.STEP_M).any():
+        return []
+    if len(over):
+        f = (d[over] / (d[over] - d[over + 1]))[:, None]; t = np.column_stack([q, a, b]); t = np.insert(t, over + 1, t[over] + (t[over + 1] - t[over]) * f, axis=0)
+        cuts = [0, *(over + np.arange(1, len(over) + 1)), len(t) - 1]; parts = [t[i:j + 1] for i, j in zip(cuts, cuts[1:])]; parts = [(t[:, :2], t[:, 2], t[:, 3]) for t in parts]
+    else:
+        parts = [(q, a, b)]
+    return [p for p in parts if len(p[0]) > 1 and np.abs(p[1] - p[2]).max() > C.STEP_M]
+
+
+def _off_pavement(lines, meets):
+    """[(edge, the pavement's height along it)] of those edges one pavement cannot meet together with the edges it does meet. They have no say themselves"""
+    if not meets:
+        return []
+    p = np.concatenate([e['p'] for e in meets]); h = np.concatenate([e['h'] for e in meets]); out = []
+    for e in lines:
+        near = lambda q: np.hypot(q[:, None, 0] - p[None, :, 0], q[:, None, 1] - p[None, :, 1])
+        if (np.abs(e['h'][:, None] - h[None]) > C.SLOPE * near(e['p']) + C.STEP_M - 0.002).any():
+            out.append((e, h[np.argmin(near(e['q']), axis=1)]))
+    return out
+
+
 def _samples(parts, box):
     """Points every metre along the edges of a model's triangles within box"""
     out = []
@@ -657,6 +683,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         solid = shapely.union_all([cover, body, *[s.area for s in extra]]); stood = shapely.union_all([solid, *under], grid_size=0.01); gone = _airside_only(stack, air, strips, lanes, reach, cover, stood)
         log(f'MSFS terrain 2: {gone.area:.0f} of {author.area:.0f} m2 of the package\'s ground are only runway, taxiway or apron: left to XPTerrainBuilder')
         gone = shapely.union_all([gone, strips]); off = air.difference(shapely.union_all([author.difference(gone), solid]))
+        bare_air = air.difference(shapely.union_all([author.difference(gone), cover]))      # off, and on under the buildings, as apt.dat has it
         clip = lambda a: a.difference(gone)
     else:
         off = air.difference(shapely.union_all([cover, body, *[s.area for s in extra]]))
@@ -904,7 +931,8 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         for r, top, low, side in _walls(polys[i], pieces[i][1].z, polys[j], pieces[j][1].z, others):
             add('wall', group(i), r, top, foot=[round(float(x), 3) for x in low], low=side, thickness_m=WALL_M, flush=False)
     edge = off.boundary.buffer(0.05); wide = off.buffer(-1.0).buffer(0.9) if ONE_UNIT else off
-    edges = collections.defaultdict(list)
+    edges, inner = collections.defaultdict(list), collections.defaultdict(list)
+    room = bare_air.buffer(-1.0).buffer(0.9) if ONE_UNIT else Polygon(); rim = bare_air.boundary.buffer(0.05) if ONE_UNIT else Polygon(); shapely.prepare(room)
     for i, (g, s, kind) in enumerate(pieces):
         if i in made_up or np.isnan(s.z(np.zeros((1, 2)))[0]):
             continue                                         # its level is not the package's, so neither is the pavement's there
@@ -913,6 +941,11 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
             ends = [r for c in ends for r in _facing(c, g, wide, 0.3)]
         for line in ends:
             q = shapely.get_coordinates(line); edges[group(i)].append(_edge(line, q, s.z(q), g, z_at, kind))
+        if not room.is_empty and room.dwithin(g, 1.0):                     # the author's ground ends under a building: nothing meets it there, but it still ends
+            here = shapely.union_all(ends).buffer(0.05) if ends else Polygon()
+            for c in _chains(g.boundary.intersection(rim).difference(cover)):
+                for line in (l for r in _facing(c, g, room, 0.3) for l in _chains(r.difference(here)) if l.length >= 0.5):
+                    q = shapely.get_coordinates(line); inner[group(i)].append(_edge(line, q, s.z(q), g, z_at, kind))
         if s.kind == 'ribbon':
             rest = shapely.union_all([polys[k] for k in tree.query(g, predicate='dwithin', distance=JOIN_M) if k != i] or [Polygon()])
             for end in _ends(fc['features'][s.feature], fwd):
@@ -951,12 +984,11 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         meets, off_level = _one_pavement(lines)
         for e in meets:
             add('contact', g, e['q'], e['z'], meets='airside')
-        for e, z in off_level:                                # a road beside the apron in its cut, a plate above it: a wall, not a way
-            d = z - e['z']; run = np.abs(d) > C.STEP_M
-            if not run.any() or not ((d >= 0).all() or (d <= 0).all()):
-                continue
-            below = d.max() > C.STEP_M; side = e['side'] if below else {'left': 'right', 'right': 'left'}[e['side']]
-            add('wall', g, e['q'], np.maximum(z, e['z']), foot=[round(float(x), 3) for x in np.minimum(z, e['z'])], low=side, thickness_m=WALL_M, flush=bool(below))
+        under = [e for e in inner[g] if reach.distance(shapely.LineString(e['q'])) <= REACH_M]
+        for e, z in off_level + _off_pavement(under, meets):   # a road beside the apron in its cut, a plate above it: a wall, not a way
+            for q, z, own in _one_sided(e['q'], z, e['z']):
+                d = z - own; below = d.max() > C.STEP_M; side = e['side'] if below else {'left': 'right', 'right': 'left'}[e['side']]
+                add('wall', g, q, np.maximum(z, own), foot=[round(float(x), 3) for x in np.minimum(z, own)], low=side, thickness_m=WALL_M, flush=bool(below))
     if ONE_UNIT and bare is not None:            # X-Plane's own terrain, not a tile that may be graded from this very file
         at = collections.defaultdict(list)
         for key, w in fixed.items():
