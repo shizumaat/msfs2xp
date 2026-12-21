@@ -41,6 +41,11 @@ class TestModels(unittest.TestCase):
         self.assertEqual(M.ground({'small': [sheet(0, 0, 20, 20, 50.0)]}, self.hill, self.none), [])
         self.assertEqual(M.ground({'shaped': steps}, self.hill, shapely.box(0, 0, 60, 50)), [])                              # the author's own ground there
 
+    def test_an_unseen_sheet_over_everything(self):
+        steps = [sheet(0, 0, 60, 60, 50.0)]
+        self.assertEqual(len(M.ground({'road': steps, 'train': [sheet(-600, -600, 700, 700, 53.0)]}, self.hill, self.none)),
+                         len(M.ground({'road': steps}, self.hill, self.none)))
+
     def test_a_slab_is_no_ground(self):
         self.assertEqual(M.ground({'ramp': [sheet(0, 0, 60, 60, 50.0), sheet(0, 0, 60, 60, 49.3, up=False)]}, self.hill, self.none), [])
 
@@ -56,6 +61,12 @@ class TestModels(unittest.TestCase):
         road = shapely.box(-10, 20, 70, 28)
         got = M.ground({'terraces': [sheet(0, 0, 60, 60, 50.0)]}, self.hill, road)
         self.assertGreater(min(g.distance(road) for g, _, _ in got), M.GAP_M - 0.01)
+
+    def test_pavement_is_left_out(self):
+        two = [sheet(0, 0, 60, 60, 50.0), sheet(60, 0, 100, 60, 55.0)]            # a taxi route over the lower one
+        got = M.ground({'sheet': two}, self.hill, self.none, shapely.LineString([(-10, 30), (30, 30)]).buffer(5))
+        self.assertTrue(got)
+        self.assertGreater(min(g.bounds[0] for g, _, _ in got), 60)
 
     def test_the_file_may_carry_it(self):
         ring = [[-97.0, 32.0, 50.0], [-96.999, 32.0, 50.0], [-96.999, 32.001, 50.0], [-97.0, 32.001, 50.0], [-97.0, 32.0, 50.0]]

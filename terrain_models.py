@@ -18,13 +18,14 @@ SLAB_M = 0.3                        # an underside this far below its top: a sla
 FILL_M = 8.0                        # what stands further over the terrain is a structure, not ground (a ramp on columns)
 STEP_M, FIT_M = 0.55, 0.25          # a bank of 45 degrees is one piece; cells further apart in height are two terraces; how far a piece's top may bend from a plane
 CLEAR_M, GAP_M = 0.15, 0.5          # the ground lies so far under the model's faces; and so far back from every edge
+LONG_M = 400.0                      # one face longer than this is no roof or ground: KPHX's trains carry unseen ones, 1288 m, over two terminals
 WIDE_M = 1500.0                     # wider than this is no one place (a railway's cars)
 
 
 def _tops(w, t):
     """(the faces of a model that look up or down, heights MSL; their areas on the map; which of them look up, by the way they are wound)"""
     T = w[t]; n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); size = np.linalg.norm(n, axis=1)
-    k = (np.abs(n[:, 2]) > LEVEL * size) & (size > 1e-6)
+    k = (np.abs(n[:, 2]) > LEVEL * size) & (size > 1e-6) & (np.ptp(T[:, :, :2], axis=1).max(1) < LONG_M)
     return T[k], np.abs(n[k, 2]) / 2, n[k, 2] < 0
 
 
@@ -95,16 +96,18 @@ def _surface(cells, z, x0, y0):
     return f
 
 
-def ground(sites, terrain_at, taken):
+def ground(sites, terrain_at, taken, ways=None):
     """[(outline, f(points) -> heights, the site)] of the ground the models make themselves.
-    sites: {key: [(points MSL, triangles)] of the models at one place}; terrain_at(points) -> X-Plane's heights; taken: ground and
-    decks the file has already"""
+    sites: {key: [(points MSL, triangles)] of the models at one place}; terrain_at(points) -> X-Plane's heights; taken: where the
+    author shaped ground, and the file's decks; ways: the taxi routes and runways: a surface one of them crosses is pavement, all of it"""
     out, tops = [], {}
     for key, parts in sites.items():
         got = [_tops(w, t) for w, t in parts if len(t)]
         if got and sum(g[1].sum() for g in got):
             tops[key] = tuple(np.concatenate(c) for c in zip(*got))
     shapely.prepare(taken)
+    if ways is not None:
+        shapely.prepare(ways)
     for key, (T, a, up) in tops.items():
         (x0, y0), (x1, y1) = T[:, :, :2].min((0, 1)), T[:, :, :2].max((0, 1))
         if a.sum() < LEAST_M2 or max(x1 - x0, y1 - y0) > WIDE_M:
@@ -137,6 +140,8 @@ def ground(sites, terrain_at, taken):
                 continue
             cells = _no_walls(cells, Z)
             if len(cells) * CELL_M ** 2 < PIECE_M2:
+                continue
+            if ways is not None and shapely.contains_xy(ways, x0 + (cells[:, 1] + 0.5) * CELL_M, y0 + (cells[:, 0] + 0.5) * CELL_M).any():
                 continue
             z = Z[cells[:, 0], cells[:, 1]]; f = _surface(cells, z, x0, y0); parts = _parts(cells, z); boxes = []
             for c in parts:

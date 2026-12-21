@@ -958,10 +958,10 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
             return np.array([math.nan if x is None else x for x in z], float)
         ends = [LineString(fwd(np.array(f['geometry']['coordinates'], float)[:, :2])) for f in feats if f['properties']['kind'] == 'contact']
         own = [Polygon(fwd(np.array(f['geometry']['coordinates'][0], float)[:, :2])).buffer(0) for f in feats if f['geometry']['type'] == 'Polygon']
-        way = [shapely.union_all(lanes).buffer(LANE_M)] if lanes else []        # not apt.dat's pavement, which at KMRY covers the hillside too
-        taken = shapely.union_all([*own, strips, *way, *[e.buffer(APART_M) for e in ends]], grid_size=0.01)
+        way = shapely.union_all([strips, *[l.buffer(LANE_M) for l in lanes]])     # not apt.dat's pavement, which at KMRY covers the hillside too
+        taken = shapely.union_all([*own, way, author, *[e.buffer(APART_M) for e in ends]], grid_size=0.01)
         n = 0
-        for g, z, site in M.ground({k: [(w, t) for w, t, _ in ps] for k, ps in at.items()}, terrain_at, taken):
+        for g, z, site in M.ground({k: [(w, t) for w, t, _ in ps] for k, ps in at.items()}, terrain_at, taken, way):
             for q in P._polygons(g, P.STRIP_M2):
                 for h in P._no_holes(q):
                     c = np.array(h.exterior.coords); add('floor', owner[at[site][0][2]], c, z(c), source='model'); n += 1

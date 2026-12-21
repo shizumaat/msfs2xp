@@ -22,7 +22,8 @@ Every feature has properties.kind and properties.structure (an id):
   floor    Polygon with heights: a road or rail bed in a cut or tunnel, a ramp. A height at each of its points, as the author's strip has them (owner 2026-12-20: no plane)
            source: 'model' on a floor taken from a model that is itself the ground (terraces, terrain_models.py) where the author shaped
            none. Each may be left out, where the elevation data already shows that ground: no other feature and no object needs it, it
-           touches no other ground, and what is between two of them is a terrace's wall
+           touches no other ground, and is on no runway or taxi route, though it may lie on what apt.dat calls an apron
+           (KMRY's outline takes in the hillside): there it counts, not the pavement. What is between two of them is a terrace's wall
   wall     LineString with the heights of its top; foot: [height at each point]; low: 'left' or 'right' of the line; thickness_m;
            flush: the top meets pavement and takes that pavement's height
   portal   LineString with the floor's heights, on the edge of what a floor goes under; roof: its underside, [height at each point]
@@ -162,7 +163,7 @@ def check(doc, pack=None, airside=None, routes=None):
     walls = shapely.union_all([w[2].buffer(NEAR_M + doc['features'][w[0]]['properties']['thickness_m']) for w in lines['wall']]) if lines['wall'] else Polygon()
     tree = shapely.STRtree([g[2] for g in ground])
     for a, (n, s, g, xy, z) in enumerate(ground):
-        if airside is not None and g.intersection(airside).difference(cover).area > OVERLAP_M2 + 0.005 * g.length:
+        if airside is not None and 'source' not in doc['features'][n]['properties'] and g.intersection(airside).difference(cover).area > OVERLAP_M2 + 0.005 * g.length:
             bad.append(f'feature {n} lies on taxiways or aprons')
         for b in tree.query(g, predicate='intersects'):
             if b <= a:

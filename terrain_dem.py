@@ -514,16 +514,17 @@ def flat_elevation(lat, lon):
     return None
 
 
-def get_elevation(xplane_root, lat, lon, layer_name="elevation"):
+def get_elevation(xplane_root, lat, lon, layer_name="elevation", levelled=True):
     """Real X-Plane terrain elevation (meters) at (lat, lon): on the
     terrain mesh X-Plane draws (terrain_mesh.py) where the tile's mesh can
     be read, otherwise bilinearly sampled from its elevation raster, or
     None if unavailable (no X-Plane install found, tile missing, py7zr not
     installed, or that post is NODATA in the source data). Inside a flat
-    zone (see set_flat_zones) it is the zone's levelled elevation."""
+    zone (see set_flat_zones) it is the zone's levelled elevation, unless
+    levelled is False."""
     if xplane_root is None:
         return None
-    if layer_name == "elevation":
+    if layer_name == "elevation" and levelled:
         flat = flat_elevation(lat, lon)
         if flat is not None:
             return flat
