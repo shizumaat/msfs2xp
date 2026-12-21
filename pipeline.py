@@ -2280,6 +2280,16 @@ class PipelineHooks:
         by default (nothing to show it on)."""
 
 
+def file_missing(shaped, name, error, log):
+    """The conversion goes on without the file `name` XPTerrainBuilder needs: said as an error now, and kept in shaped['missing'] to be said again as
+    the log's last word (KDFW 2026-12-21: a pack without msfs_structures.json passed for a finished one, its only trace a warning among 4,000 lines)"""
+    needs = {"msfs_structures.json": "XPTerrainBuilder does not know which objects belong together and may move connected buildings apart",
+             "msfs_terrain.geojson": "XPTerrainBuilder has none of the author's ground and grades this airport as any other"}
+    text = f"ERROR: {name} is MISSING from this scenery pack ({type(error).__name__}: {error}). Without it {needs[name]}. Do not use this pack with XPTerrainBuilder."
+    shaped.setdefault("missing", {})[name] = text
+    log(text, "error")
+
+
 LOG_FILE_NAME = "msfs2xp_conversion.log"
 NO_AUTODGS_NAME = "no_autodgs.txt"
 
@@ -4158,9 +4168,10 @@ def _run_pipeline(opts, hooks):
                     structures.add_ceilings(_doc, _built, _objs_of, _shaped["fc"], hooks.log)
                     _shaped["structures"] = (_built, _objs_of, {_name: [dsf_compiler.obj_ref(_o) for _o in _objs] for _name, _objs in _objs_of.items()})
                 except Exception as e:
-                    hooks.log(f"(couldn't work out which objects stand together: no msfs_structures.json: {e})", "warning")
+                    file_missing(_shaped, "msfs_structures.json", e, hooks.log)
             except Exception as e:
-                hooks.log(f"(couldn't work out the ground the objects need, so XPTerrainBuilder grades this airport as any other: {e})", "warning")
+                for _file in ("msfs_terrain.geojson", "msfs_structures.json"):
+                    file_missing(_shaped, _file, e, hooks.log)
         all_tile_keys = set(dsf_tiles.keys()) | set(tile_exclusions.keys()) | set(tile_forests)
         if not all_tile_keys:
             hooks.log("[CRITICAL ERROR] No DSF tiles generated! Zero placements successfully matched to valid models.", "error")
@@ -4480,12 +4491,16 @@ def _run_pipeline(opts, hooks):
         if _shaped.get("doc"):                     # after the last pass that may write a DSF: the file names their rows and contents
             try:
                 import terrain_write
+                _file = "msfs_terrain.geojson"
                 terrain_write.write(*_shaped["doc"], out, log=hooks.log)
+                _file = "msfs_structures.json"
                 if _shaped.get("structures"):
                     structures.write(*_shaped["structures"], _shaped["fc"], out, converter=_converter_version(), log=hooks.log)
             except Exception as e:
                 import traceback
-                hooks.log(f"(couldn't write msfs_terrain.geojson: {e})", "warning")
+                for _file in (_file, "msfs_structures.json") if _file != "msfs_structures.json" else (_file,):          # it names the other's hash
+                    (out / _file).unlink(missing_ok=True)                 # nor one of an earlier conversion, whose rows are not these
+                    file_missing(_shaped, _file, e, hooks.log)
                 hooks.log("".join(traceback.format_exc().splitlines(True)[-8:]), "info")
 
         # objects/ picked up pipeline-internal scratch sidecars along the
@@ -4513,6 +4528,8 @@ def _run_pipeline(opts, hooks):
         if dsf_tiles:
             hooks.mark_complete()
         hooks.log(f"\n{'='*50}\nPIPELINE EXECUTION FINISHED\n{'='*50}", "success")
+        for _text in _shaped.get("missing", {}).values():
+            hooks.log(_text, "error")
 
     finally:
         # Previously only reached on the success path (it sat at the end
