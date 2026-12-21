@@ -39,7 +39,10 @@ Every feature has properties.kind and properties.structure (an id):
 Pads and floors never overlap, and stay off taxiways, aprons and runways except under a deck or inside a building's walls (packages
 draw the apron on under those: there the pad counts, not the pavement).
 With all the author's ground as one unit (the converter's first version) pads and floors also lie under the aprons and taxiways the
-package shaped, never on runways: the pavement the file then names as airside is what lies outside the author's ground."""
+package shaped, never on runways: the pavement the file then names as airside is what lies outside the author's ground.
+
+What the converter writes now (owner 2026-12-21): 'content': 'author', terrain_patch.py. Only pads and floors, all of one structure, 'source': 'author' on
+the author's own (runways and taxiways too) and 'model' on terraces. The other kinds are of terrain_write.build, which is no longer called."""
 import hashlib
 import math
 from pathlib import Path
@@ -49,6 +52,7 @@ import shapely
 from shapely.geometry import LineString, Polygon
 
 SCHEMA = 'xptb.authored_ground/2'
+AUTHOR = 'author'      # doc['content']: only the author's shapes (terrain_patch.py). Where two meet at two heights the author has a step there, and no wall says so
 GROUND = ('pad', 'floor')
 PLANAR = False          # floors may slope and bend: each point has its own height
 SHAPES = {'pad': 'Polygon', 'floor': 'Polygon', 'deck': 'Polygon', 'wall': 'LineString', 'portal': 'LineString', 'contact': 'LineString'}
@@ -165,7 +169,7 @@ def check(doc, pack=None, airside=None, routes=None):
             bad.append(f"{what}: '{extra}' needs a height at each point, on the right side of the line's own"); continue
         if kind == 'wall' and (p.get('low') not in ('left', 'right') or not p.get('thickness_m', 0) >= THIN_M):
             bad.append(f'{what}: which side is low, and how thick it is'); continue
-        if 'source' in p and (kind, p['source']) not in (('floor', 'model'), ('wall', 'model'), ('deck', 'derived')):
+        if 'source' in p and (kind, p['source']) not in (('floor', 'model'), ('wall', 'model'), ('deck', 'derived'), ('pad', 'author'), ('floor', 'author')):
             bad.append(f"{what}: source {p['source']!r}"); continue
         if kind == 'contact' and p.get('meets') not in ('airside', 'road'):
             bad.append(f"{what}: what it meets"); continue
@@ -196,7 +200,7 @@ def check(doc, pack=None, airside=None, routes=None):
                 bad.append(f'features {n} and {m} overlap by {both.area:.1f} m2')
             if s != t:
                 bad.append(f'features {n} and {m} touch but belong to structures {s} and {t}')
-            if z is None or z2 is None:
+            if z is None or z2 is None or doc.get('content') == AUTHOR:
                 continue
             q = shapely.get_coordinates(both.boundary if both.geom_type == 'Polygon' else both)
             step = [abs(_along(xy, z, q[i:i + 1])[0] - _along(xy2, z2, q[i:i + 1])[0]) for i in range(len(q))]

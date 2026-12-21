@@ -261,6 +261,18 @@ def find_installed_mesh(xplane_root, lat, lon):
     return found
 
 
+def terrain_source(xplane_root, lat, lon):
+    """Which files installed_elevation() reads at (lat, lon), the first one first: [{file (in the X-Plane folder), bytes, modified (UTC)}]"""
+    import datetime
+    out = []
+    for f in (find_installed_mesh(xplane_root, lat, lon), find_dsf_for_latlon(xplane_root, lat, lon)):
+        if f is not None:
+            st = Path(f).stat(); p = Path(f)
+            out.append({"file": p.relative_to(xplane_root).as_posix() if p.is_relative_to(xplane_root) else p.name, "bytes": st.st_size,
+                        "modified": datetime.datetime.fromtimestamp(st.st_mtime, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    return out
+
+
 def installed_elevation(xplane_root, lat, lon):
     """Ground height (m) as X-Plane draws it: on the installed custom terrain tile, else get_elevation()."""
     if xplane_root is None:

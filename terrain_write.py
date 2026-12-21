@@ -1132,8 +1132,8 @@ def write(doc, air, routes, names, tiles, pack, log=print):
                 texts[name] = f.read_text(errors='replace').splitlines()
         number_by_dsf(doc, names, tiles, texts)
     finish(doc, pack, Path(pack) / 'msfs_terrain.geojson')
-    air = shapely.make_valid(shapely.transform(air, C.metres(doc)))          # KDFW: an airside outline touching itself
+    air = air and shapely.make_valid(shapely.transform(air, C.metres(doc)))          # KDFW: an airside outline touching itself
     bad = [b for name, text in texts.items() for b in C.outside(name, text)] + C.check(doc, pack, air, routes and shapely.transform(routes, C.metres(doc)))
     for b in bad[:10]:
         log(f'msfs_terrain.geojson: {b}', 'warning')
-    log(f"msfs_terrain.geojson: the ground of {len(doc['structures'])} complexes for XPTerrainBuilder, {len(bad)} problem(s)", 'info' if not bad else 'warning')
+    log(f"msfs_terrain.geojson: {len(doc['features'])} shapes, the ground of {len(doc['structures'])} complexes for XPTerrainBuilder, {len(bad)} problem(s)", 'info' if not bad else 'warning')

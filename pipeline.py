@@ -5,6 +5,7 @@ main.py (the Tk GUI) and cli.py (headless) both call run_pipeline() with a
 PipelineOptions and a PipelineHooks; nothing in here imports tkinter, so
 the pipeline and its helpers can be imported and tested anywhere.
 """
+import collections
 import contextlib
 import functools
 import os
@@ -1114,6 +1115,13 @@ def pool_worker_count():
 PLACEMENT_REPORT_NAME = "msfs2xp_placements.csv"
 
 
+def _fixed_from(entry):
+    """What the height of a row at a fixed height counts from, in words"""
+    src = entry.get("_src") or {}
+    return {"flatten": "author's ground", "ribbon": "author's ground", "heightmap": "author's ground", "seated": "solved from the model on the author's ground",
+            "terrain": "X-Plane's terrain, or a container's ground solved from its gates"}.get(entry.get("_from")) or ("MSL as the package states it" if src.get("kind") == "msl" else "not recorded")
+
+
 def _write_placement_report(path, cands, obj_dir, dsf_tiles, airport_alt):
     """One CSV row per converted placement: where its height came from and
     what each step did to it -- for tracking down an object that floats or
@@ -1153,6 +1161,17 @@ def _write_placement_report(path, cands, obj_dir, dsf_tiles, airport_alt):
                 len(solid), len(draped), " ".join(reasons), f"{c.get('ground_lift', 0.0):+.3f}",
                 " ".join(final),
             ])
+        # what stands on a library object or was added beside the placements above: its stated height, for every row at a fixed height
+        told = {id(c["src"]) for c in cands if c.get("src") is not None}
+        for objects in dsf_tiles.values():
+            for o in objects:
+                s = o.get("_src")
+                if s is None or id(s) in told:
+                    continue
+                told.add(id(s)); msl = s["kind"] == "msl"
+                w.writerow([s["model"], "", "library", f"{s['at'][0]:.7f}", f"{s['at'][1]:.7f}", f"{s['hdg']:.1f}", "", "no (MSL)" if msl else "yes",
+                            "" if airport_alt is None else f"{airport_alt:.3f}", f"{s['height'] - (airport_alt or 0.0 if msl else 0.0):+.3f}", f"{s['lift']:+.3f}",
+                            "", "", 0, 0, "", "", str(o.get("name") or o.get("lib") or s["model"])])
 
 
 _TFIT_SUFFIX = re.compile(r"_tfit_[0-9a-f]+$")
@@ -2290,6 +2309,9 @@ def file_missing(shaped, name, error, log):
     log(text, "error")
 
 
+# owner 2026-12-21: a straight port. Objects keep the heights the package gives them, and XPTerrainBuilder gets the author's ground (terrain_patch.py), nothing
+# worked out from it. True: structures.py and terrain_write.build as before, which seat what touches at one height and write msfs_structures.json
+WORK_OUT_STRUCTURES = False
 LOG_FILE_NAME = "msfs2xp_conversion.log"
 NO_AUTODGS_NAME = "no_autodgs.txt"
 
@@ -3265,6 +3287,7 @@ def _run_pipeline(opts, hooks):
                         elif _base is not None:
                             # on the author's ground: MSFS MSL as placed, MSFS AGL over the core's height
                             entry["msl"] = (_apt_alt + agl) if _abs else (_base[2] + agl)
+                            entry["_from"] = None if _abs else _base[1]
                             if _base[1] in ("seated", "terrain") or p.get("_split"):
                                 entry["_rigid"] = True         # its height is the whole model's, not this piece's
                             if _core is not None and _core[1] == 'flatten':
@@ -3291,7 +3314,7 @@ def _run_pipeline(opts, hooks):
                     "group_key": _fit_gk, "raw_lat": p["lat"], "raw_lon": p["lon"], "hdg": p["hdg"],
                     "abs_lat": abs_lat, "abs_lon": abs_lon,
                     "agl": agl, "height_offset": p.get("height_offset", 0.0), "mid_x": mid_x, "mid_z": mid_z,
-                    "mid_y": mid_y, "model": original_stem, "title": p.get("title") or "",
+                    "mid_y": mid_y, "model": original_stem, "title": p.get("title") or "", "src": _src,
                     "source": p.get("source") or "", "is_agl": p.get("is_agl"), "alt": p.get("alt"),
                     "any_applied": group_any_applied, "stem_entries": _stem_entries,
                     "ground_lift": ground_lift,
@@ -3347,6 +3370,7 @@ def _run_pipeline(opts, hooks):
                         _base = _core if _abs else _authored.under(p, p["lat"], p["lon"], _h, _drawn_ground)
                         if _base is not None:
                             _lib_entry["msl"] = (_apt_alt + _h) if _abs else (_base[2] + _h)
+                            _lib_entry["_from"] = None if _abs else _base[1]
                             if _core is not None and _core[1] == 'flatten':
                                 _need.setdefault(_core[0], {})[(p["lat"], p["lon"], p["hdg"], lib_path)] = \
                                     terrain_fit.footprint_corners(p["lat"], p["lon"], p["hdg"],
@@ -4142,35 +4166,48 @@ def _run_pipeline(opts, hooks):
                 else:
                     _lines = matched_apt_block or []
                 _rows = terrain_write.rows(dsf_tiles, obj_dir)
-                try:                                   # what belongs together at one height, before the ground is worked out from the objects
-                    _objs_of = dict(zip(_rows, dsf_tiles.values()))
-                    if structures.seat(structures.build(_objs_of, _rows, _shaped["fc"], {"features": []}, solved=_container_ground), _objs_of, hooks.log):
-                        _rows = terrain_write.rows(dsf_tiles, obj_dir)
-                except Exception as e:
-                    hooks.log(f"(couldn't seat what stands together: {e})", "warning")
-                _doc, _air, _follow, _routes = terrain_write.build(
-                    _shaped["fc"], native_airport_layout.ident if native_airport_layout is not None else "", _rows, _lines,
-                    gates=[jetway_rig.placed(_jw, _la, _lo, _h)[:2] for _jw, _la, _lo, _h in jetway_instances],
-                    log=lambda m: hooks.log(m, "info"), terrain=_ground_at(ground, xplane_root) if xplane_root is not None else None,
-                    bare=(lambda la, lo: terrain_dem.get_elevation(xplane_root, la, lo, levelled=False)) if xplane_root is not None else None,
-                    converter=_converter_version(), kept=_shaped.get("kept"), parts_of=terrain_write.parts_of(dsf_tiles, _rows))
-                for (_name, _k), _objs in zip(_rows.items(), dsf_tiles.values()):
-                    for _n, _o in enumerate(_objs):
-                        if (_name, _n) in _follow:
-                            del _o["msl"]
-                            _o["agl"] = _follow[_name, _n]
-                _order = terrain_write.follow_terrain(_doc, _rows, _follow)
-                _names = {_name: [dsf_compiler.obj_ref(_objs[_n]) for _n in _order[_name]] for _name, _objs in zip(_rows, dsf_tiles.values())}
-                _shaped["doc"] = (_doc, _air, _routes, _names, {_name: [_rows[_name][_n] for _n in _order[_name]] for _name in _rows})
-                try:                                   # what moves together, for XPTerrainBuilder to seat (msfs_structures.json)
-                    _objs_of = dict(zip(_rows, dsf_tiles.values()))
-                    _built = structures.build(_objs_of, _rows, _shaped["fc"], _doc, solved=_container_ground)
-                    structures.add_ceilings(_doc, _built, _objs_of, _shaped["fc"], hooks.log)
-                    _shaped["structures"] = (_built, _objs_of, {_name: [dsf_compiler.obj_ref(_o) for _o in _objs] for _name, _objs in _objs_of.items()})
-                except Exception as e:
-                    file_missing(_shaped, "msfs_structures.json", e, hooks.log)
+                _bare = (lambda la, lo: terrain_dem.get_elevation(xplane_root, la, lo, levelled=False)) if xplane_root is not None else None
+                if not WORK_OUT_STRUCTURES:
+                    import terrain_patch
+                    _doc = terrain_patch.build(_shaped["fc"], native_airport_layout.ident if native_airport_layout is not None else "", _rows, _lines,
+                                               log=lambda m: hooks.log(m, "info"), bare=_bare, converter=_converter_version(), header={
+                                                   "terrain": {"tiles": {_name: terrain_dem.terrain_source(xplane_root, _la + 0.5, _lo + 0.5) for _name, (_la, _lo) in zip(_rows, dsf_tiles)}
+                                                               if xplane_root is not None else {}},
+                                                   "heights_from": dict(collections.Counter(_fixed_from(_o) for _objs in dsf_tiles.values() for _o in _objs if _o.get("msl") is not None)),
+                                                   "solved_ground": [[_lo, _la, round(_z, 3)] for (_la, _lo), _z in _container_ground.items()]})
+                    _order = terrain_write.follow_terrain(_doc, _rows, {})            # only the rows' numbers, in the DSFs' order
+                    _names = {_name: [dsf_compiler.obj_ref(_objs[_n]) for _n in _order[_name]] for _name, _objs in zip(_rows, dsf_tiles.values())}
+                    _shaped["doc"] = (_doc, None, None, _names, {_name: [_rows[_name][_n] for _n in _order[_name]] for _name in _rows})
+                else:
+                    try:                                   # what belongs together at one height, before the ground is worked out from the objects
+                        _objs_of = dict(zip(_rows, dsf_tiles.values()))
+                        if structures.seat(structures.build(_objs_of, _rows, _shaped["fc"], {"features": []}, solved=_container_ground), _objs_of, hooks.log):
+                            _rows = terrain_write.rows(dsf_tiles, obj_dir)
+                    except Exception as e:
+                        hooks.log(f"(couldn't seat what stands together: {e})", "warning")
+                    _doc, _air, _follow, _routes = terrain_write.build(
+                        _shaped["fc"], native_airport_layout.ident if native_airport_layout is not None else "", _rows, _lines,
+                        gates=[jetway_rig.placed(_jw, _la, _lo, _h)[:2] for _jw, _la, _lo, _h in jetway_instances],
+                        log=lambda m: hooks.log(m, "info"), terrain=_ground_at(ground, xplane_root) if xplane_root is not None else None,
+                        bare=_bare,
+                        converter=_converter_version(), kept=_shaped.get("kept"), parts_of=terrain_write.parts_of(dsf_tiles, _rows))
+                    for (_name, _k), _objs in zip(_rows.items(), dsf_tiles.values()):
+                        for _n, _o in enumerate(_objs):
+                            if (_name, _n) in _follow:
+                                del _o["msl"]
+                                _o["agl"] = _follow[_name, _n]
+                    _order = terrain_write.follow_terrain(_doc, _rows, _follow)
+                    _names = {_name: [dsf_compiler.obj_ref(_objs[_n]) for _n in _order[_name]] for _name, _objs in zip(_rows, dsf_tiles.values())}
+                    _shaped["doc"] = (_doc, _air, _routes, _names, {_name: [_rows[_name][_n] for _n in _order[_name]] for _name in _rows})
+                    try:                                   # what moves together, for XPTerrainBuilder to seat (msfs_structures.json)
+                        _objs_of = dict(zip(_rows, dsf_tiles.values()))
+                        _built = structures.build(_objs_of, _rows, _shaped["fc"], _doc, solved=_container_ground)
+                        structures.add_ceilings(_doc, _built, _objs_of, _shaped["fc"], hooks.log)
+                        _shaped["structures"] = (_built, _objs_of, {_name: [dsf_compiler.obj_ref(_o) for _o in _objs] for _name, _objs in _objs_of.items()})
+                    except Exception as e:
+                        file_missing(_shaped, "msfs_structures.json", e, hooks.log)
             except Exception as e:
-                for _file in ("msfs_terrain.geojson", "msfs_structures.json"):
+                for _file in ("msfs_terrain.geojson", "msfs_structures.json")[:1 + WORK_OUT_STRUCTURES]:
                     file_missing(_shaped, _file, e, hooks.log)
         all_tile_keys = set(dsf_tiles.keys()) | set(tile_exclusions.keys()) | set(tile_forests)
         if not all_tile_keys:
@@ -4488,6 +4525,8 @@ def _run_pipeline(opts, hooks):
             hooks.log(f"Power-of-two texture pass skipped ({e}).", "warning")
         _finish.close()
 
+        if not WORK_OUT_STRUCTURES:
+            (out / "msfs_structures.json").unlink(missing_ok=True)            # an earlier conversion's
         if _shaped.get("doc"):                     # after the last pass that may write a DSF: the file names their rows and contents
             try:
                 import terrain_write
@@ -4498,7 +4537,7 @@ def _run_pipeline(opts, hooks):
                     structures.write(*_shaped["structures"], _shaped["fc"], out, converter=_converter_version(), log=hooks.log)
             except Exception as e:
                 import traceback
-                for _file in (_file, "msfs_structures.json") if _file != "msfs_structures.json" else (_file,):          # it names the other's hash
+                for _file in (_file, "msfs_structures.json") if _file != "msfs_structures.json" and WORK_OUT_STRUCTURES else (_file,):          # it names the other's hash
                     (out / _file).unlink(missing_ok=True)                 # nor one of an earlier conversion, whose rows are not these
                     file_missing(_shaped, _file, e, hooks.log)
                 hooks.log("".join(traceback.format_exc().splitlines(True)[-8:]), "info")
