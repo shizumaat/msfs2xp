@@ -28,7 +28,8 @@ def airport():
         f('deck', 'Polygon', ring((40, 50, 102), (60, 50, 102), (60, 70, 102), (40, 70, 102)), under=[100.5] * 5),
         f('portal', 'LineString', [at(40, 50, 96), at(40, 70, 96)], roof=[100.5, 100.5]),
         f('contact', 'LineString', [at(40, 70, 102), at(60, 70, 102)], meets='airside'),
-        f('contact', 'LineString', [at(200, 50, 101), at(200, 70, 101)], meets='road')]}
+        f('contact', 'LineString', [at(200, 50, 101), at(200, 70, 101)], meets='road'),
+        f('wall', 'LineString', [at(0, 70, 102), at(100, 70, 102)], foot=[96.0, 96.0], low='right', thickness_m=0.5, flush=False)]}
 
 
 @unittest.skipIf(T is None, 'no shapely')
@@ -38,6 +39,10 @@ class TestContract(unittest.TestCase):
 
     def test_a_good_file(self):
         self.assertEqual(T.check(airport()), [])
+
+    def test_a_contact_never_touches_a_drop(self):
+        """XPTerrainBuilder 2026-12-20: a bridge end's pavement cannot meet the road under it, unless a wall stands between"""
+        self.assertIn('touches ground 6.00 m', self.wrong(lambda d, f: f.pop()))
         self.assertEqual(T.check(airport(), airside=box(40, 50, 60, 200)), [])              # the cut under the deck is allowed
 
     def test_what_it_finds(self):

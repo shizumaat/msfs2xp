@@ -16,6 +16,7 @@ from shapely.geometry import LineString, Polygon
 import msfs_patch as P
 import terrain_contract as C
 
+APART_M = 1.0      # how far a contact keeps from the author's ground at another height
 JOIN_M, NEAR_M, STRIP_M = 0.1, 2.0, 0.75     # pieces closer than this are one ground; an object touches ground this near; a wall's lowest strip
 SPAN_SHARE, ROOM_M, HIGH_M = 0.15, 3.5, 14.0    # a model over two structures ties them; a deck's height over its road
 DECK_M2, LAYER_SHARE, DECK_T_M, BODY_M2 = 400.0, 0.25, 1.2, 60.0
@@ -325,6 +326,23 @@ def _crossed(g, lanes):
     return out
 
 
+def _facing(line, g, open_, out_m=1.5, least=1.0):
+    """The runs of line (on g's edge), at least 1 m long, where the ground out_m beyond g lies in open_"""
+    q = shapely.get_coordinates(shapely.segmentize(line, 1.0)); d = np.diff(q, axis=0); size = np.maximum(np.hypot(*d.T), 1e-9)
+    m = (q[:-1] + q[1:]) / 2; n = np.column_stack([-d[:, 1], d[:, 0]]) / size[:, None] * out_m
+    out = np.where(shapely.contains_xy(g, *(m + n).T)[:, None], m - n, m + n); ok = shapely.contains_xy(open_, *out.T)
+    runs, run = [], []
+    for k in range(len(m)):
+        if ok[k]:
+            run.append(k)
+        if (not ok[k] or k == len(m) - 1) and run:
+            r = LineString(q[run[0]:run[-1] + 2])
+            if r.length >= least:
+                runs.append(r)
+            run = []
+    return runs
+
+
 def _edge(line, q, z, g, z_at, kind):
     """What _one_pavement needs of an edge where a piece g (kind) and aircraft pavement lie side by side"""
     p = shapely.get_coordinates(shapely.segmentize(line, 10.0)); m, d = (q[0] + q[1]) / 2, q[1] - q[0]; n = np.array([-d[1], d[0]]) / max(np.hypot(*d), 1e-9)
@@ -445,9 +463,9 @@ def _corners(pieces):
     return out
 
 
-def _walls(a, za, b, zb):
-    """[(line, tops, feet, low side)] where two pieces that touch differ in height"""
-    out = []
+def _walls(a, za, b, zb, others=None):
+    """[(line, tops, feet, low side)] where two pieces that touch differ in height; not where others lie beyond a (KDFW)"""
+    out = []; beyond = shapely.box(*a.buffer(5.0).bounds).difference(others.difference(b.buffer(2 * JOIN_M))) if others is not None and not others.is_empty else None
     for line in _chains(a.boundary.intersection(b.buffer(2 * P.SNAP_M))):
         q = shapely.get_coordinates(shapely.segmentize(line, 25.0)); d = za(q) - zb(q); over = np.nonzero(d[:-1] * d[1:] < 0)[0]; run = []
         if len(over):                                                        # the pieces cross: each side of that is a wall of its own
@@ -459,7 +477,11 @@ def _walls(a, za, b, zb):
             if run:
                 r = q[run[0]:run[-1] + 2]; s = sign[run[0]]; hi, lo = (za(r), zb(r)) if s > 0 else (zb(r), za(r))
                 low = b if s > 0 else a
-                out.append((r, np.maximum(hi, lo), np.minimum(hi, lo), _side(r, low)))
+                for f in ([LineString(r)] if beyond is None else _facing(LineString(r), a, beyond, 3 * JOIN_M, 0.0)):    # only where b lies beyond, not a third piece (KDFW)
+                    f = shapely.get_coordinates(f); h1, h2 = za(f), zb(f)
+                    if np.isnan(h1).any() or np.isnan(h2).any():
+                        f, h1, h2 = r, (hi if s > 0 else lo), (lo if s > 0 else hi)
+                    out.append((f, np.maximum(h1, h2), np.minimum(h1, h2), _side(f, low)))
             run = [k] if k < len(sign) and sign[k] else []
     return out
 
@@ -732,11 +754,35 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
     feats = []
 
     def add(kind, owner_, q, hs=None, **p):
+        if kind == 'contact':           # never meeting ground of another height: kept APART_M back from it (KPHX: a bridge end's corner on the road below)
+            for r in _apart(np.asarray(q), np.asarray(hs, float)):
+                add('contact2', owner_, r[:, :2], r[:, 2], **p)
+            return
+        kind = kind.replace('contact2', 'contact')
         c = [[round(float(a), 9), round(float(b), 9)] + ([] if hs is None else [round(float(h), 3)])
              for (a, b), h in zip(back(np.asarray(q)), hs if hs is not None else [0] * len(q))]
         poly = C.SHAPES[kind] == 'Polygon'
         feats.append({'type': 'Feature', 'geometry': {'type': C.SHAPES[kind], 'coordinates': [c] if poly else c},
                       'properties': {'kind': kind, 'structure': number(owner_), **p}})
+    def _apart(q, hs):
+        line = LineString(q); p = shapely.get_coordinates(shapely.segmentize(line, 0.5)); h = C._along(q, hs, p); ok = np.ones(len(p), bool)
+        for k in tree.query(line, predicate='dwithin', distance=APART_M):
+            inner = polys[k].buffer(-0.01); inner = inner if inner.area else polys[k]
+            at = shapely.get_coordinates(shapely.shortest_line(inner, shapely.points(p)))[0::2]
+            zk = pieces[k][1].z(at)
+            near = shapely.distance(polys[k], shapely.points(p)) <= APART_M
+            ok &= ~(near & (np.abs(np.nan_to_num(zk, nan=0.0) - h) > C.TOUCH_DZ) & ~np.isnan(zk))
+        if ok.all():
+            return [np.column_stack([q, hs])]
+        runs, run = [], []
+        for k in range(len(p)):
+            if ok[k]:
+                run.append(k)
+            if (not ok[k] or k == len(p) - 1) and run:
+                if len(run) > 1 and LineString(p[run]).length >= 1.0:
+                    runs.append(np.column_stack([p[run], h[run]]))
+                run = []
+        return runs
     held = shapely.union_all([polys[i] for i in range(len(pieces)) if not isinstance(group(i), tuple)]).buffer(2 * JOIN_M) if ONE_UNIT else None
     for i, (g, s, kind) in enumerate(pieces):
         if isinstance(group(i), tuple):          # free ground beside the unit: a gap between them, which the terrain fills
@@ -746,14 +792,17 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         q = np.array(g.exterior.coords); z = s.z(q)
         add(kind, group(i), q, None, z=None if np.isnan(z[0]) else round(float(z[0]), 3), **({'z_from': s.how} if hasattr(s, 'how') else {})) if kind == 'pad' else add(kind, group(i), q, z)
     for i, j in pairs:
-        for r, top, low, side in _walls(polys[i], pieces[i][1].z, polys[j], pieces[j][1].z):
+        others = shapely.union_all([polys[k] for k in tree.query(polys[i].buffer(1.0)) if k not in (i, j)] or [Polygon()]) if ONE_UNIT else None
+        for r, top, low, side in _walls(polys[i], pieces[i][1].z, polys[j], pieces[j][1].z, others):
             add('wall', group(i), r, top, foot=[round(float(x), 3) for x in low], low=side, thickness_m=WALL_M, flush=False)
-    edge = off.boundary.buffer(0.05)
+    edge = off.boundary.buffer(0.05); wide = off.buffer(-1.0).buffer(0.9) if ONE_UNIT else off
     edges = collections.defaultdict(list)
     for i, (g, s, kind) in enumerate(pieces):
         if np.isnan(s.z(np.zeros((1, 2)))[0]):
             continue                                         # its level is not the package's, so neither is the pavement's there
         ends = [c for c in _chains(g.boundary.intersection(edge).difference(cover))]
+        if ONE_UNIT:                     # only where pavement lies beyond: not a sliver of it between two of the author's pieces (KDFW)
+            ends = [r for c in ends for r in _facing(c, g, wide, 0.3)]
         for line in ends:
             q = shapely.get_coordinates(line); edges[group(i)].append(_edge(line, q, s.z(q), g, z_at, kind))
         if s.kind == 'ribbon':

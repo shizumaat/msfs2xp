@@ -44,6 +44,7 @@ GROUND = ('pad', 'floor')
 PLANAR = False          # floors may slope and bend: each point has its own height
 SHAPES = {'pad': 'Polygon', 'floor': 'Polygon', 'deck': 'Polygon', 'wall': 'LineString', 'portal': 'LineString', 'contact': 'LineString'}
 OVERLAP_M2, STEP_M, NEAR_M, SLOPE, THIN_M, AWAY_M = 0.5, 0.05, 0.6, 0.015, 0.1, 5.0
+TOUCH_M, TOUCH_DZ = 0.05, 0.5     # a contact this near ground more than this above or below its height touches a drop
 
 
 def _points(f):
@@ -180,6 +181,17 @@ def check(doc, pack=None, airside=None, routes=None):
             off.append(min(near) if near else math.inf)
         if max(off) > STEP_M:
             bad.append(f'feature {n} (contact) is ' + ('not on the edge of its structure' if math.isinf(max(off)) else f'{max(off):.2f} m off its structure'))
+    for n, s, line, xy, z in lines['contact']:                              # no ground at another height where the pavement meets
+        p = shapely.get_coordinates(shapely.segmentize(line, 1.0)); h = _along(xy, z, p)
+        for _, _, g, x2, z2 in ground:
+            if z2 is None or g.distance(line) > TOUCH_M:
+                continue
+            for q, hq in zip(p, h):
+                if g.distance(shapely.Point(q)) <= TOUCH_M and not walls.intersects(shapely.Point(q).buffer(TOUCH_M)) and abs(_along(x2, z2, q[None])[0] - hq) > TOUCH_DZ:
+                    bad.append(f'feature {n} (contact) touches ground {abs(_along(x2, z2, q[None])[0] - hq):.2f} m from its height'); break
+            else:
+                continue
+            break
     meets = {}
     for n, s, line, xy, z in lines['contact']:
         if doc['features'][n]['properties']['meets'] == 'airside':
