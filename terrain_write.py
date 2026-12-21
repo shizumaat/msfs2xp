@@ -15,6 +15,7 @@ from shapely.geometry import LineString, Polygon
 
 import msfs_patch as P
 import terrain_contract as C
+import terrain_models as M
 
 ALONG_SHARE = 0.25        # a taxi route over this much of a ramp runs along it: a taxiway; less only crosses it: a road
 STEEP_M = 0.5             # two of the author's shapes this far apart in height meet in a wall
@@ -577,7 +578,7 @@ def _walls(a, za, b, zb, others=None):
     return out
 
 
-def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades=None, agp=None, converter='', kept=None, parts_of=None):
+def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades=None, agp=None, converter='', kept=None, parts_of=None, bare=None):
     """tiles: {DSF path in the pack: [(kind, lat, lon, heading, height, vertices, triangles)] in the order of its rows}, kind 'ground',
     'agl' or 'msl'; vertices None for an object without a mesh. Returns the document, without the DSFs' sha256, the pavement pads stay off, as
     [lon, lat], and {(DSF, row): height over the ground} of the fixed rows that touch none of the ground and the taxi routes: the caller writes those rows
@@ -947,6 +948,25 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
                 continue
             below = d.max() > C.STEP_M; side = e['side'] if below else {'left': 'right', 'right': 'left'}[e['side']]
             add('wall', g, e['q'], np.maximum(z, e['z']), foot=[round(float(x), 3) for x in np.minimum(z, e['z'])], low=side, thickness_m=WALL_M, flush=bool(below))
+    if ONE_UNIT and bare is not None:            # X-Plane's own terrain, not a tile that may be graded from this very file
+        at = collections.defaultdict(list)
+        for key, w in fixed.items():
+            if key in owner:
+                la, lo, h, msl = models[key][:4]; at[la, lo, h, msl].append((w, models[key][6], key))
+        def terrain_at(q):
+            c = back(np.asarray(q, float)); z = [bare(b, a) for a, b in c]
+            return np.array([math.nan if x is None else x for x in z], float)
+        ends = [LineString(fwd(np.array(f['geometry']['coordinates'], float)[:, :2])) for f in feats if f['properties']['kind'] == 'contact']
+        own = [Polygon(fwd(np.array(f['geometry']['coordinates'][0], float)[:, :2])).buffer(0) for f in feats if f['geometry']['type'] == 'Polygon']
+        way = [shapely.union_all(lanes).buffer(LANE_M)] if lanes else []        # not apt.dat's pavement, which at KMRY covers the hillside too
+        taken = shapely.union_all([*own, strips, *way, *[e.buffer(APART_M) for e in ends]], grid_size=0.01)
+        n = 0
+        for g, z, site in M.ground({k: [(w, t) for w, t, _ in ps] for k, ps in at.items()}, terrain_at, taken):
+            for q in P._polygons(g, P.STRIP_M2):
+                for h in P._no_holes(q):
+                    c = np.array(h.exterior.coords); add('floor', owner[at[site][0][2]], c, z(c), source='model'); n += 1
+        if n:
+            log(f'MSFS terrain 2: {n} pieces of ground taken from models the package has no ground under (terraces), marked source: model')
     doc = {'type': 'FeatureCollection', 'schema': C.SCHEMA, 'converter': converter, 'icao': icao,
            'structures': [{'id': n, 'name': f'structure {n}'} for n in sorted(ids.values())], 'objects': objects, 'features': feats}
     log(f"MSFS terrain 2: {len(ids)} structures ({tied} models tie several grounds together, {joined} pairs touch or are spans of one bridge), {dict(collections.Counter(f['properties']['kind'] for f in feats))}, "

@@ -20,6 +20,9 @@ Every feature has properties.kind and properties.structure (an id):
            it has a fixed height: XPTerrainBuilder picks the level. z_from: how a level the package does not give was found: 'joints'
            (floors shared with objects of fixed height), 'beside' (the ground next to it) or 'terrain' (X-Plane's)
   floor    Polygon with heights: a road or rail bed in a cut or tunnel, a ramp. A height at each of its points, as the author's strip has them (owner 2026-12-20: no plane)
+           source: 'model' on a floor taken from a model that is itself the ground (terraces, terrain_models.py) where the author shaped
+           none. Each may be left out, where the elevation data already shows that ground: no other feature and no object needs it, it
+           touches no other ground, and what is between two of them is a terrace's wall
   wall     LineString with the heights of its top; foot: [height at each point]; low: 'left' or 'right' of the line; thickness_m;
            flush: the top meets pavement and takes that pavement's height
   portal   LineString with the floor's heights, on the edge of what a floor goes under; roof: its underside, [height at each point]
@@ -118,7 +121,7 @@ def check(doc, pack=None, airside=None, routes=None):
     level = {}
     for f in doc['features']:
         p = f['properties']
-        if p.get('kind') in GROUND:
+        if p.get('kind') in GROUND and 'source' not in p:              # ground from a model may be left out: no structure rests on it alone
             level.setdefault(p.get('structure'), []).append(p['kind'] == 'pad' and p.get('z') is None)
     for k in sorted({int(k) for d in doc.get('objects', {}).values() for k in d['fixed']}):
         if k not in level:
@@ -140,6 +143,8 @@ def check(doc, pack=None, airside=None, routes=None):
             bad.append(f"{what}: '{extra}' needs a height at each point, on the right side of the line's own"); continue
         if kind == 'wall' and (p.get('low') not in ('left', 'right') or not p.get('thickness_m', 0) >= THIN_M):
             bad.append(f'{what}: which side is low, and how thick it is'); continue
+        if 'source' in p and (kind != 'floor' or p['source'] != 'model'):
+            bad.append(f"{what}: source {p['source']!r}"); continue
         if kind == 'contact' and p.get('meets') not in ('airside', 'road'):
             bad.append(f"{what}: what it meets"); continue
         if f['geometry']['type'] == 'Polygon':
