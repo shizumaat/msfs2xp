@@ -90,6 +90,26 @@ class Pack(unittest.TestCase):
             s['zero_msl'] = {'value': None, 'source': 'unknown'}; (d / 'msfs_structures.json').write_text(json.dumps({'structures': [s]}))
             self.assertAlmostEqual(C.of_pack(d)[0][0].ground, 337.65, places=2)            # as the DSF has it
 
+    def test_a_pack_that_only_ports_the_heights(self):
+        """No msfs_structures.json: the ground is the DSF row's height less the stated one, or the terrain under what is written over the ground"""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); (d / 'objects').mkdir()
+            for name, T in (('garage', GARAGE), ('hall', HALL)):
+                v = np.array(T, float).reshape(-1, 3); (d / f'objects/{name}.obj').write_text('\n'.join([*(f'VT {x} {z} {-y} 0 1 0 0 0' for x, y, z in v), *(f'IDX {k}' for k in range(len(v))), f'TRIS 0 {len(v)}']))
+            (d / 'msfs2xp_placements.csv').write_text('model,lat,lon,msfs_alt_is_agl,height_above_ground_m,recenter_lift_m,final_parts\n'
+                                                      f'garage,{ORIGIN[0]},{ORIGIN[1]},yes,+0.000,-0.000,garage@+0.00 paint=removed\nhall,{ORIGIN[0]},{ORIGIN[1]},yes,+2.000,-0.500,hall@+1.50\nhall,{ORIGIN[0]},{ORIGIN[1]},no (MSL),+2.0,,hall@+0.00\n')
+            fixed = ('objects/garage.obj', *ORIGIN, 0.0, 'OBJECT_MSL', 337.65); keep = C._dsf_rows
+            try:
+                C._dsf_rows = lambda pack: [fixed, ('objects/hall.obj', *ORIGIN, 0.0, 'OBJECT_AGL', 1.5)]
+                models, left, _ = C.of_rows(d, lambda la, lo: 337.6)
+                self.assertEqual([round(m.ground, 2) for m in models], [337.65, 337.6]); self.assertEqual(models[1].stated, 1.5); self.assertEqual(left['given in MSL'], 1)
+                self.assertEqual(C.changes(models), [])
+                found = C.changes(C.of_rows(d, lambda la, lo: 345.25)[0]); self.assertEqual(len(found), 1); self.assertAlmostEqual(abs(found[0]['change']), 7.6, places=2)
+                C._dsf_rows = lambda pack: [fixed, ('objects/hall.obj', *ORIGIN, 0.0, 'OBJECT_MSL', 346.75)]
+                r = C.changes(C.of_rows(d, None)[0])[0]; self.assertAlmostEqual(abs(r['change']), 7.6, places=2); self.assertEqual(r['proof'], C.AUTHOR)
+            finally:
+                C._dsf_rows = keep
+
     def test_draped_and_moving_parts_are_left_out(self):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / 'o.obj'; f.write_text('\n'.join(['VT 0 0 0 0 1 0 0 0'] * 12 + ['IDX10 0 1 2 3 4 5 6 7 8 9', 'IDX 10', 'IDX 11', 'ATTR_draped', 'TRIS 0 3', 'ATTR_no_draped', 'TRIS 3 3', 'ANIM_begin', 'TRIS 6 3', 'ANIM_end', 'TRIS 9 3']))

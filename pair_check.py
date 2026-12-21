@@ -2,10 +2,13 @@
 two models is that of their stated heights. Every pair of large models that touch or overlap in plan and no longer keep that step is listed, with what
 the converter gives as its reason (Noah 2026-12-21: "the objects have to stay connected all at the authors intended relative height").
 
-    python pair_check.py <finished scenery pack> [least change in m]
+    python pair_check.py <finished scenery pack> [least change in m] [--tile <terrain DSF>] [--xplane <X-Plane folder>]
 
-changes(models) does the work on [Model], from a finished pack (of_pack) or from structures.build()'s answer (of_built)."""
+What the pack writes over the ground is held to X-Plane's default terrain at its origin, or to the tile given (one XPTerrainBuilder built).
+changes(models) does the work on [Model], from a finished pack (of_pack), from its DSF rows alone where it has no msfs_structures.json (of_rows) or from
+structures.build()'s answer (of_built)."""
 import collections
+import csv
 import json
 import re
 import sys
@@ -230,6 +233,90 @@ def of_pack(pack):
     return out, left, back
 
 
+def _dsf_rows(pack):
+    """[(object's file, latitude, longitude, heading, command, height or None)] of all DSFs of a pack, as DSFTool reads them"""
+    import tempfile
+
+    import gateway_fences
+    out = []
+    with tempfile.TemporaryDirectory() as d:
+        for dsf in sorted((Path(pack) / 'Earth nav data').glob('*/*.dsf')):
+            text = Path(d) / (dsf.stem + '.txt'); defs = []
+            if not gateway_fences._to_text(gateway_fences.dsftool(), dsf, text):
+                raise RuntimeError(f'DSFTool cannot read {dsf}')
+            for line in text.read_text(errors='replace').splitlines():
+                w = line.split(None, 1)
+                if len(w) == 2 and w[0] == 'OBJECT_DEF':
+                    defs.append(w[1].strip())
+                elif len(w) == 2 and w[0] in ('OBJECT', 'OBJECT_AGL', 'OBJECT_MSL'):
+                    v = w[1].split(); k = int(v[0]); up = float(v[3]) if w[0] != 'OBJECT' else None
+                    out.append((defs[k], float(v[2]), float(v[1]), float(v[3 if up is None else 4]), w[0], up))
+    return out
+
+
+FAR_M = 2.0                # a row this near a placement of the table is a part of it
+
+
+def of_rows(pack, terrain_at):
+    """The same of a pack that only ports the author's heights, without msfs_structures.json: a model's ground is its DSF rows' height less the height its table
+    (msfs2xp_placements.csv) gives them over the ground. Rows written over the ground stand on terrain_at(lat, lon)"""
+    import msfs_patch as P
+    pack = Path(pack); by, meshes, out, left, fwd, back = collections.defaultdict(list), {}, [], collections.Counter(), None, None
+    for row in _dsf_rows(pack):
+        by[Path(row[0]).stem].append(row)
+    with open(pack / 'msfs2xp_placements.csv', encoding='utf-8', newline='') as f:
+        table = list(csv.DictReader(f))
+    for n, c in enumerate(table):
+        la, lo = float(c['lat']), float(c['lon']); T, grounds = [], []; k = _metres(la); stated = float(c['height_above_ground_m']) + float(c['recenter_lift_m'] or 0)
+        for part in (c.get('final_parts') or '').split():
+            stem = part.partition('@')[0]; q = by.get(stem)
+            if not q or '_FAR_' in stem:
+                continue
+            row = min(q, key=lambda r: np.hypot((r[2] - lo) * k[0], (r[1] - la) * k[1]))
+            if np.hypot((row[2] - lo) * k[0], (row[1] - la) * k[1]) > FAR_M:
+                continue
+            if row[0] not in meshes:
+                v, t = _obj(pack / row[0]) if (pack / row[0]).is_file() else (np.zeros((0, 3)), np.zeros((0, 3), int)); meshes[row[0]] = v, t
+            v, t = meshes[row[0]]; kind = row[4]
+            base = row[5] - stated if kind == 'OBJECT_MSL' else terrain_at(row[1], row[2])
+            if base is None or not len(t):
+                continue
+            base += 0.0 if kind == 'OBJECT_MSL' else (row[5] or 0.0) - stated; T.append((row, v, t)); grounds.append((base, kind))
+        if not T:
+            continue
+        lo_, hi = np.min([v[np.unique(t)][:, [0, 2]].min(0) for _, v, t in T], 0), np.max([v[np.unique(t)][:, [0, 2]].max(0) for _, v, t in T], 0)
+        if (hi - lo_).max() < S.BIG_M:
+            continue
+        if c['msfs_alt_is_agl'] != 'yes':
+            left['given in MSL'] += 1; continue
+        fwd, back = (fwd, back) if fwd else P.metres((la, lo)); first = grounds[0][0]
+        A = np.concatenate([(P._world(r[1], r[2], r[3], v, fwd) + [0, 0, stated])[t] for r, v, t in T]); A = S._seen(A, stated)
+        if not _large(A):
+            continue
+        fixed = sum(g[1] == 'OBJECT_MSL' for g in grounds); how = (AUTHOR, 'at a fixed height') if fixed else (WEAK, "over the terrain at its origin")
+        if fixed not in (0, len(grounds)):
+            left['partly fixed'] += 1
+        out.append(Model(f'p{n}', 'pack', c['model'], (la, lo), first, stated, A, (), how))
+    return out, left, back
+
+
+def _metres(lat):
+    return 111412.84 * np.cos(np.radians(lat)), 111132.954 - 559.822 * np.cos(2 * np.radians(lat))
+
+
+def terrain(xplane=None, tile=None):
+    """height(lat, lon) or None, in metres: of the terrain DSF `tile`, else of X-Plane's default terrain. Never of an installed tile by itself"""
+    import functools
+
+    import terrain_dem as D
+    if tile:
+        mesh = D._mesh_for(Path(tile))
+        if mesh is None:
+            raise ValueError(f'{tile} has no terrain mesh')
+        return functools.lru_cache(None)(mesh.elevation)
+    return functools.lru_cache(None)(lambda la, lo: D.get_elevation(xplane, la, lo, levelled=False))
+
+
 def report(found, back, log=print, most=30):
     """The list in words: together what has the same reason, first where floors went through each other"""
     n = collections.Counter(r['proof'] for r in found); log(f"{len(found)} pairs of touching large models do not keep the author's step: " + ', '.join(f'{n[k]} {PROOF[k]}' for k in (WEAK, READ, AUTHOR)))
@@ -253,8 +340,16 @@ def report(found, back, log=print, most=30):
 
 
 def main(argv):
-    models, left, back = of_pack(argv[0]); print(f'{len(models)} large models compared; left out: {dict(left)}')
-    found = changes(models, float(argv[1]) if len(argv) > 1 else LEAST_M); report(found, back); return any(r['proof'] == WEAK for r in found)
+    import argparse
+    import os
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0]); p.add_argument('pack'); p.add_argument('least', nargs='?', type=float, default=LEAST_M)
+    p.add_argument('--tile'); p.add_argument('--xplane', default=os.environ.get('MSFS2XP_XPLANE_ROOT') or str(Path.home() / 'X-Plane 12')); a = p.parse_args(argv)
+    if (Path(a.pack) / 'msfs_structures.json').is_file():
+        models, left, back = of_pack(a.pack)
+    else:
+        models, left, back = of_rows(a.pack, terrain(a.xplane, a.tile))
+    n = sum(m.zero[1] == 'at a fixed height' for m in models); print(f'{len(models)} large models compared' + (f' ({n} at a fixed height)' if n else '') + f'; left out: {dict(left)}')
+    found = changes(models, a.least); report(found, back); return any(r['proof'] == WEAK for r in found)
 
 
 if __name__ == '__main__':
