@@ -4463,7 +4463,9 @@ def _run_pipeline(opts, hooks):
                 import terrain_write
                 terrain_write.write(*_shaped["doc"], out, log=hooks.log)
             except Exception as e:
+                import traceback
                 hooks.log(f"(couldn't write msfs_terrain.geojson: {e})", "warning")
+                hooks.log("".join(traceback.format_exc().splitlines(True)[-8:]), "info")
 
         # objects/ picked up pipeline-internal scratch sidecars along the
         # way (.meshir.pkl for terrain_fit/draped_merge, .footprint.json/

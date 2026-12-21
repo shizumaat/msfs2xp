@@ -326,6 +326,21 @@ def _crossed(g, lanes):
     return out
 
 
+def _on_ground(g, top, bottom, z_at, areas, cell=2.0):
+    """[(deck, top, bottom)]: g without where the author's ground reaches up into the slab (KDFW: a bridge's end on its abutment
+    pad), which is ground, not a deck over it"""
+    x0, y0, x1, y1 = g.bounds; xs, ys = np.meshgrid(np.arange(x0 + cell / 2, x1, cell), np.arange(y0 + cell / 2, y1, cell))
+    q = np.column_stack([xs.ravel(), ys.ravel()]); q = q[shapely.contains_xy(g, *q.T)]
+    if not len(q):
+        return [(g, top, bottom)]
+    up = z_at(q) > bottom(q) + 0.05
+    if not up.any():
+        return [(g, top, bottom)]
+    near = shapely.union_all(shapely.box(*(q[up] - cell / 2).T, *(q[up] + cell / 2).T)).buffer(1.5 * cell, join_style='mitre')
+    pts = shapely.points(q[up]); solid = shapely.union_all([a for a in areas if shapely.intersects(a, pts).any()]).intersection(near)   # to the author's own edges
+    return [(p, top, bottom) for p in P._polygons(g.difference(solid)) if p.area >= DECK_M2]
+
+
 def _facing(line, g, open_, out_m=1.5, least=1.0):
     """The runs of line (on g's edge), at least 1 m long, where the ground out_m beyond g lies in open_"""
     q = shapely.get_coordinates(shapely.segmentize(line, 1.0)); d = np.diff(q, axis=0); size = np.maximum(np.hypot(*d.T), 1e-9)
@@ -515,7 +530,7 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         for i in np.nonzero(np.isnan(z))[0] if terrain is not None else ():
             c = back(q[i:i + 1])[0]; h = terrain(c[1], c[0]); z[i] = math.nan if h is None else h
         return z
-    decks = _decks(big, z_at, lanes, surface_at, shapely.union_all([s.area for s in stack]))
+    decks = [d for g, top, bottom in _decks(big, z_at, lanes, surface_at, shapely.union_all([s.area for s in stack])) for d in _on_ground(g, top, bottom, z_at, [s.area for s in stack])]
     cover = shapely.union_all([d[0] for d in decks]) if decks else Polygon()
     # buildings (the parts of one model stand on one point) on the package's ground; on none, with a height; following the terrain
     sites = collections.defaultdict(list)
@@ -965,7 +980,8 @@ def write(doc, air, routes, names, tiles, pack, log=print):
                 texts[name] = f.read_text(errors='replace').splitlines()
         number_by_dsf(doc, names, tiles, texts)
     finish(doc, pack, Path(pack) / 'msfs_terrain.geojson')
-    bad = C.check(doc, pack, shapely.transform(air, C.metres(doc)), routes and shapely.transform(routes, C.metres(doc)))
+    air = shapely.make_valid(shapely.transform(air, C.metres(doc)))          # KDFW: an airside outline touching itself
+    bad = C.check(doc, pack, air, routes and shapely.transform(routes, C.metres(doc)))
     for b in bad[:10]:
         log(f'msfs_terrain.geojson: {b}', 'warning')
     log(f"msfs_terrain.geojson: the ground of {len(doc['structures'])} complexes for XPTerrainBuilder, {len(bad)} problem(s)", 'info' if not bad else 'warning')

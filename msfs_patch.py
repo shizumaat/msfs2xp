@@ -20,8 +20,7 @@ from shapely import ops
 from shapely.geometry import LineString, Point, Polygon
 
 BANK_M, SAME_M = (2.0, 20.0), 0.10  # a bank between two shapes whose heights differ by more than this where they meet
-GRID_TOL_M, LINE_TOL_M = 0.15, 0.03      # how far the fewer points of a height grid / a ramp may be off its own heights
-GRID_CELL_M = 8.0                   # a height grid's points, no closer than this
+GRID_TOL_M, LINE_TOL_M = 0.03, 0.03      # how far the fewer points of a height grid / a ramp may be off its own heights
 SNAP_M = 0.01
 BIG_M, TOUCH_M, CELL_M = 16.0, 0.6, 2.0     # a model this long is stood on its own ground; within this of the ground it touches it
 CLOSE_M, GATE_M, LEAST_PAD_M2 = 15.0, 35.0, 60.0    # gaps between touching parts are filled; ground kept round a jetway
@@ -91,7 +90,7 @@ def _grid(corners, Z):
         return (Z[i, j] * (1 - fx) + Z[i, j + 1] * fx) * (1 - fy) + (Z[i + 1, j] * (1 - fx) + Z[i + 1, j + 1] * fx) * fy
 
     def some(n, length, v, tol):
-        k = np.unique(np.linspace(0, n - 1, max(2, min(n, int(length / GRID_CELL_M) + 1))).round().astype(int))
+        k = np.arange(n)            # every point of the author's grid is a candidate: none skipped before thinning (KDFW's ramp, 3.7 m off)
         return k[_thin(k, v[k], tol)]
     cols = some(nw, np.hypot(*right), Z.T, GRID_TOL_M)
     rows = {j: some(nh, np.hypot(*along), Z[:, j], GRID_TOL_M) for j in cols}

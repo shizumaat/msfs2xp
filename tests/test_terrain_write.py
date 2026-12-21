@@ -152,6 +152,18 @@ class TestWrite(unittest.TestCase):
         d = W._decks([slab], road, lanes, road, strip); self.assertEqual(len(d), 1); self.assertGreater(d[0][0].area, 9000)
 
 
+class TestOnGround(unittest.TestCase):
+    @unittest.skipIf(W is None, 'no shapely')
+    def test_a_deck_stops_where_the_authors_ground_carries_it(self):
+        """KDFW 2026-12-20: a bridge's end rests on the author's pad 1.3 m above its underside: that is ground, not a deck over it"""
+        deck = shapely.box(0, 0, 100, 40); pad = shapely.box(80, -10, 120, 50)
+        z_at = lambda q: np.where(shapely.contains_xy(pad, *np.asarray(q).T), 101.5, np.nan)
+        out = W._on_ground(deck, lambda q: np.full(len(q), 102.0), lambda q: np.full(len(q), 100.2), z_at, [pad])
+        self.assertEqual(len(out), 1); self.assertAlmostEqual(out[0][0].area, 80 * 40, delta=1.0)
+        self.assertEqual(W._on_ground(deck, lambda q: np.full(len(q), 102.0), lambda q: np.full(len(q), 100.2),
+                                      lambda q: np.full(len(q), 95.0), [pad])[0][0], deck)     # ground well below: all deck
+
+
 class TestSide(unittest.TestCase):
     def test_pieces_that_cross(self):
         """KDFW: two ramps side by side, one higher at one end and lower at the other: two walls, each with its own low side"""

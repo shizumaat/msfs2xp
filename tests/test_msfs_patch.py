@@ -42,6 +42,16 @@ class TestHeightGrid(unittest.TestCase):
         self.assertAlmostEqual(f['properties']['z_m'][0], 100.0, places=1)
 
 
+class TestGridKept(unittest.TestCase):
+    def test_every_point_of_a_height_grid_counts(self):
+        """Owner 2026-12-20: the author's ground exactly. KDFW's ramp heightmap lost a 3.7 m rise that fell between 8 m samples"""
+        import msfs_patch as P, shapely
+        Z = np.zeros((64, 64)); Z[:, 30:34] = 4.0                         # a 4 m ridge 2 grid cells wide, on a 63 m square
+        pieces, z, area = P._grid(np.array([(0, 0), (63, 0), (63, 63), (0, 63)], float), Z)
+        xs = sorted({round(x, 6) for g in pieces for x in shapely.get_coordinates(g)[:, 0]})
+        self.assertIn(30.0, xs); self.assertIn(33.0, xs)                    # the ridge's edges are points of the patch
+
+
 class TestScale(unittest.TestCase):
     def test_short_coordinates_count_in_bigger_steps(self):
         real, calls = M.decode, []
