@@ -432,6 +432,10 @@ def _joints(ms, big, tied):
         else:
             (c, u), (d, v) = faces(i), faces(j); step, how = None, None
             end = _same_end(a.T.reshape(-1, 3), b.T.reshape(-1, 3))
+            if end and min(a.size, b.size) < LONG_M and a.src and b.src:              # one row of cars like another, a storey higher, is no joint: grounds so near one another are alike
+                (p, q) = (np.array(m.src['ground_at']) * [111132.0, 111132.0 * math.cos(math.radians(m.src['ground_at'][0]))] for m in (a, b))
+                if abs(end[0]) > AGREE_M + min(SLOPE * np.hypot(*(p - q)), STEP_M):
+                    continue
             run = None if end else max(filter(None, (_runs_on(a.T, b.T), (lambda e: e and (-e[0], e[1]))(_runs_on(b.T, a.T)))), key=lambda e: e[1], default=None)
             if end:
                 step, how = end[0], 'same_end'
@@ -538,15 +542,16 @@ def build(entries, rows, fc, doc, log=lambda m: None, solved=None):
     for m in ms:
         if m.point in stood and m.size < BIG_M:
             m.known = None
-    bare = [i for i, m in enumerate(ms) if not len(m.T)]; lost = set()               # lights and the like, on a point nobody shares
-    if big and bare:
-        hull = shapely.STRtree([shapely.MultiPoint(ms[i].T.reshape(-1, 3)[::max(1, len(ms[i].T) // 300), :2]).convex_hull for i in big])
+    bare = [i for i, m in enumerate(ms) if not len(m.T)]; lost = {}               # lights and the like, on a point nobody shares
+    over = [i for i in big if ms[i].src and ms[i].src['kind'] == 'agl']                  # one given in MSL has no ground to count from
+    if over and bare:
+        hull = shapely.STRtree([shapely.MultiPoint(ms[i].T.reshape(-1, 3)[::max(1, len(ms[i].T) // 300), :2]).convex_hull for i in over])
         for i in bare:
             if any(tied.find(k)[0] == tied.find(i)[0] for k in range(len(ms)) if k != i) if ms[i].known is None else True:
                 continue
             la, lo = _place(rows, ms[i]); near = hull.query_nearest(shapely.Point(fwd(np.array([[lo, la]]))[0]), max_distance=30.0)
             if len(near):
-                tied.tie(i, big[int(near[0])], 0.0); lost.add(i)
+                tied.tie(i, over[int(near[0])], 0.0); lost[i] = over[int(near[0])]
     inside.clear()
     for i in range(len(ms)):
         inside[tied.find(i)[0]].append(i)
@@ -567,8 +572,10 @@ def build(entries, rows, fc, doc, log=lambda m: None, solved=None):
         src = 'unknown' if z0 is None else 'author' if main == 'known' else 'derived'; ev = ms[own[0]].stands if src == 'derived' else None
         for k, i in enumerate(own):
             m, up = ms[i], tied.find(i)[1]; how, e = 'author', None
-            if m.src is None or i in lost:
+            if m.src is None:
                 how = 'unknown'
+            elif i in lost:                                                      # a light on its own: counted from the ground of the model it is at
+                how, e = 'derived', {'rule': 'at_model', 'n': 1, 'spread_m': None, 'with': lost[i]}
             elif said(i) != main:
                 how = 'derived'; e = next(({**w, 'with': b if said(a) == said(i) else a} for a, b, w in tied.ties if said(i) in (said(a), said(b)) and said(a) != said(b)), ms[i].stands)
             here = {'id': f's{number}m{k}', 'path': m.path, 'n': i, 'evidence': e, 'source': how, 'up': None if how == 'unknown' else up + m.src['height'] + m.src['lift'],
@@ -697,8 +704,9 @@ def _place(rows, m):
 
 
 def drawn_zero(structure, ms, entries):
-    """The height the DSFs now give the structure's zero: by its largest member with a fixed height, not by what stands on it"""
-    for m in sorted((m for m in structure['members'] if m['up'] is not None), key=lambda m: -ms[m['n']].size):
+    """The height the DSFs now give the structure's zero: by its largest member with a fixed height, not by what stands on it
+    nor by a light beside it"""
+    for m in sorted((m for m in structure['members'] if m['up'] is not None and (m['evidence'] or {}).get('rule') != 'at_model'), key=lambda m: -ms[m['n']].size):
         z = [entries[name][n]['msl'] for name, n in ms[m['n']].rows if entries[name][n].get('msl') is not None]
         if z:
             return float(np.median(z)) - m['up']

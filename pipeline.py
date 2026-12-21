@@ -2904,7 +2904,7 @@ def _run_pipeline(opts, hooks):
                 hooks.log(f"Airport-record jetways skipped ({e}).", "warning")
 
         # fork: a model spreading over many buildings (CYXY's 350 x 760 m hangar rows) becomes one object per
-        # building, each anchored and fitted to the ground on its own footprint (building_split.py)
+        # building, each anchored and fitted to the ground on its own footprint (building_split.py). Off: building_split.CUT
         try:
             import building_split
             building_split.split_placements(obj_dir, converted_stems_map, offsets, all_placements,

@@ -30,6 +30,7 @@ import finish_pool
 
 from mesh_convert import mesh_ir
 
+CUT = False              # Noah, 2026-12-21: connected pieces are never cut, and separate buildings cannot be told reliably. True turns it on again
 MIN_SPAN_M = 300.0       # models smaller than this stay one object (terrain_fit._SKIRT_MAX_SPAN_M)
 CELL_M = 2.0             # footprint grid
 GAP_M = 4.0              # buildings closer than this stay together
@@ -273,9 +274,12 @@ def _try_split(*args):
 
 
 def split_placements(obj_dir, converted_stems_map, offsets, placements, resolve, log=print,
-                     skip=(), min_span=MIN_SPAN_M):
+                     skip=(), min_span=MIN_SPAN_M, cut=None):
     """Split every placed model wider than min_span; rewrites placements in place. Returns how many models split.
-    Models always placed together at the same anchors are split together (see split_model's guests)."""
+    Models always placed together at the same anchors are split together (see split_model's guests).
+    cut: CUT where not given."""
+    if not (CUT if cut is None else cut):
+        return 0
     anchors = {}
     placed = [st for st in dict.fromkeys(map(resolve, placements)) if st and st in converted_stems_map and st not in skip]
     box = dict(zip(placed, finish_pool.each(_rigid_box, [(obj_dir, converted_stems_map[st]) for st in placed])))

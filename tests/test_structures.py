@@ -159,6 +159,27 @@ class Grouping(unittest.TestCase):
         a = Airport(plate(300, 300, 320, 320, 70)); a.put('garage', 0, 0, box(-60, -30, 60, 30, 0, 9), 0.0, 100, ground=(500, 0)); a.put('row', 0, 10, box(-20, -1, 20, 1, 0, 1.5), 6.0, 108)
         st = a.build(); (s, m), (t, n) = of_model(st, 'garage'), of_model(st, 'row'); self.assertIs(s, t); self.assertAlmostEqual(n['up'] - m['up'], 9.0, 2)
 
+    def test_rows_of_cars_on_different_storeys_are_not_one_row(self):
+        # two rows of one outline, the author's heights 3 m apart: they stand 3 m apart, not on each other's storey
+        cars = both(*(box(x, -1, x + 4, 1, 0, 1.5) for x in range(-20, 20, 5))); a = Airport(plate(300, 300, 320, 320, 70))
+        a.put('garage', 0, 0, both(sheet(-60, -30, 60, 30, 3), sheet(-60, -30, 60, 30, 6)), 0.0, 100, ground=(500, 0))
+        a.put('low', 0, 10, cars, 3.2, 103); a.put('high', 0.2, 10, cars, 6.2, 106, ground=(20, 10))
+        st = a.build(); (s, m), (t, n), (u, g) = (of_model(st, k) for k in ('low', 'high', 'garage')); self.assertIs(s, t); self.assertIs(s, u)
+        self.assertAlmostEqual(m['up'] - g['up'], 3.0, 1); self.assertAlmostEqual(n['up'] - g['up'], 6.0, 1)
+
+    def test_a_light_on_its_own_counts_from_the_ground_of_the_nearest_model(self):
+        a = Airport(plate(900, 900, 950, 950, 70)); a.put('hall', 0, 0, box(-30, -30, 30, 30, 0, 9), 2.0, 340, ground=(500, 0)); a.put('sea', 50, 0, box(-15, -15, 15, 15, 0, 9), 0.0, 340)
+        a.put('light', 45, 0, None, 7.0, 345); e = a.entries[1]                                        # nearer 'sea', which is given in MSL: its zero is no ground
+        e['_src'] = X.source({'lat': e['lat'], 'lon': e['lon'], 'hdg': 0.0, 'height_offset': 0.0, 'is_agl': False}, 'sea', 0.0, 340.0)
+        self.assertEqual(e['_src']['kind'], 'msl'); st = a.build(); (s, m), (t, n) = of_model(st, 'hall'), of_model(st, 'light')
+        self.assertIs(s, t); self.assertAlmostEqual(n['up'] - m['up'], 5.0, 2); self.assertEqual((n['evidence']['rule'], n['evidence']['with']), ('at_model', m['id']))
+
+    def test_a_light_does_not_place_the_building_it_is_at(self):
+        # nobody knows the hall's ground: it stays on the terrain, whatever the light was written at
+        a = Airport(plate(900, 900, 950, 950, 70)); a.put('hall', 0, 0, box(-60, -30, 60, 30, 0, 9), 0.0, ground=(500, 0), fixed=False); a.put('light', 65, 0, None, 7.0, 345)
+        st = a.build(); self.assertIs(of_model(st, 'hall')[0], of_model(st, 'light')[0]); X.seat(st, {DSF: a.entries}, lambda *_: None)
+        self.assertNotIn('msl', a.entries[0]); self.assertEqual(a.entries[1]['msl'], 345)
+
     def test_the_gates_tell_a_containers_ground(self):
         a = Airport(plate(900, 900, 950, 950, 70)); a.put('hall', 0, 0, box(-60, -30, 60, 30, 0, 9), 6.0, 100, ground=(500, 0)); src = next(e['_src'] for e in a.entries)
         s, _ = of_model(X.build({DSF: a.entries}, {DSF: a.rows}, a.fc, a.doc, solved={src['ground_at']: 88.5}), 'hall')

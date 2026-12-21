@@ -45,7 +45,7 @@ class TestBuildingSplit(unittest.TestCase):
             offsets = {"m": (5.0, 0.0, -7.0)}
             pl = [{"guid": "g", "lat": 60.0, "lon": -135.0, "hdg": 30.0, "_scaled_stem": "m"}]
             n = building_split.split_placements(d, stems_map, offsets, pl, lambda p: p.get("_scaled_stem"),
-                                                log=lambda *a: None)
+                                                log=lambda *a: None, cut=True)
             self.assertEqual(n, 1)
             keys = [p["_scaled_stem"] for p in pl]
             self.assertEqual(sorted(keys), ["m_b01", "m_b02", "m_brest"])
@@ -75,7 +75,7 @@ class TestBuildingSplit(unittest.TestCase):
             pl = [{"lat": 60.0, "lon": -135.0, "hdg": 0.0, "_scaled_stem": "sh"},
                   {"lat": 60.0, "lon": -135.0, "hdg": 0.0, "_scaled_stem": "in"}]
             building_split.split_placements(d, stems_map, offsets, pl, lambda p: p["_scaled_stem"],
-                                            log=lambda *a: None)
+                                            log=lambda *a: None, cut=True)
             keys = sorted(p["_scaled_stem"] for p in pl)
             self.assertEqual(keys, ["sh_b01", "sh_b02", "sh_brest1"])
             self.assertEqual(sorted(stems_map["sh_b01"]), ["in_props_b01", "sh_walls_b01"])
@@ -89,8 +89,16 @@ class TestBuildingSplit(unittest.TestCase):
             _write(d, "s_walls", [_box(-50, 0), _box(50, 0)])
             pl = [{"_scaled_stem": "s"}]
             self.assertEqual(building_split.split_placements(d, {"s": ["s_walls"]}, {}, pl,
-                                                             lambda p: p["_scaled_stem"], log=lambda *a: None), 0)
+                                                             lambda p: p["_scaled_stem"], log=lambda *a: None, cut=True), 0)
             self.assertEqual(pl, [{"_scaled_stem": "s"}])
+
+    def test_nothing_is_cut_unless_asked(self):
+        with tempfile.TemporaryDirectory() as d:
+            _write(d, "m_walls", [_box(-200, 0), _box(200, 0)])
+            pl, stems = [{"lat": 60.0, "lon": -135.0, "hdg": 0.0, "_scaled_stem": "m"}], {"m": ["m_walls"]}
+            self.assertEqual(building_split.split_placements(d, stems, {}, pl, lambda p: p["_scaled_stem"], log=lambda *a: None), 0)
+            self.assertEqual([p["_scaled_stem"] for p in pl], ["m"])
+            self.assertEqual(stems, {"m": ["m_walls"]})
 
 
 if __name__ == "__main__":
