@@ -27,7 +27,10 @@ AGREE_M, AGREE_N, AGREE_SHARE = 0.3, 3, 0.5      # feet over the author's shapes
 REST_M, REST_N = 0.6, 0.5   # a smaller object rests on a level face this near under its lowest points, that share of them
 REST_REACH_M = 6.0          # a deck this far from where two different grounds would put the object is another storey
 BIG_M = 16.0
+LONG_M = 80.0
+HOST = 1.5                  # a row of cars stands on what is so much longer
 SHEET_M, SHEET_M2 = 400.0, 100.0        # helper geometry: one face longer than this (KPHX's trains: 1288 m), or a level sheet so large by itself, deep under its model
+END_M, END_N, END_SHARE = 1.5, 12, 0.9   # two models that end in one outline: their corners so near, so many, that share of them by one step
 HOUSE_M, HOUSE_NEAR_M = 150.0, 10.0      # a model this small, its origin so near its own outline: the author's word on the ground there beats its feet
 POINT_M, HAND_M = 0.5, 11.0  # origins this near are one point; models put by hand on a raised one miss it by so much (KDFW's ramps: 4 m)
 DEEP_M = 3.0                # walls go no deeper under a floor that lies on the ground
@@ -129,6 +132,12 @@ def _surfaces(T):
     p = np.round(T.reshape(-1, 3) / WELD_M).astype(np.int64); _, v = np.unique(p, axis=0, return_inverse=True); v = v.reshape(-1, 3); n = v.max() + 1
     i = np.concatenate([v[:, 0], v[:, 1]]); j = np.concatenate([v[:, 1], v[:, 2]])
     return connected_components(coo_matrix((np.ones(len(i), bool), (i, j)), shape=(n, n)), directed=False)[1][v[:, 0]]
+
+
+def seen_index(v, t):
+    """The triangles t of the points v without a model's helper sheets, whose faces are longer than anything built"""
+    q = np.asarray(v)[t]
+    return t[np.ptp(q[..., [0, 2]], axis=1).max(1) < SHEET_M] if len(t) else t
 
 
 def _seen(T, floor):
@@ -261,7 +270,91 @@ def _rest(ms, big, tied, decks):
             if not both:
                 stood.add(m.point)
             tied.tie(i, h, up, None if both else {'rule': 'rests_on', 'n': int(round(on * len(q))), 'spread_m': round(abs(at), 3)})
+    # rows of cars and trains, as large as a building: the ground at their origin is unknown, the deck under them is not (KPHX's garage and its Sky Train)
+    there = collections.defaultdict(list)
+    for i in big:
+        m = ms[i]
+        if m.known is not None or m.src['height'] < 1.0 and collections.Counter(ms[k].point for k in big)[m.point] < 2:
+            continue
+        q = m.T.reshape(-1, 3); q = np.unique(q[q[:, 2] < q[:, 2].min() + FOOT_M].round(2), axis=0); q = q[::max(1, len(q) // 60)]
+        a, b = tree.query(_points(q[:, :2]), predicate='intersects'); k = (n[b, 2] < 0) & np.array([ms[h].size > HOST * m.size and ms[h].point != m.point for h in of[b].tolist()], bool); a, b = a[k], b[k]
+        d = F[b, 0, 2] - ((q[a, :2] - F[b, 0, :2]) * n[b, :2]).sum(1) / n[b, 2] - q[a, 2]; best = None
+        for h in np.unique(of[b]):
+            x, w = d[of[b] == h], a[of[b] == h]; near = np.abs(x) < REST_REACH_M
+            for at in np.unique(x[near].round(1)):
+                on = len(np.unique(w[np.abs(x - at) < AGREE_M])) / len(q)
+                if on >= CLEAR_ANSWER and (best is None or (on > best[2] + 0.05) or on > best[2] - 0.05 and abs(at) < abs(best[1])):
+                    best = (int(h), float(np.median(x[np.abs(x - at) < AGREE_M])), on)
+        if best:
+            there[m.point].append((i, *best))
+    for point, found in there.items():
+        all_ = [i for i in big if ms[i].point == point]; i, h, at, on = min(found, key=lambda f: abs(f[2]))
+        if len(all_) > len(found) and len([f for f in found if f[1] == h and abs(f[2] - at) < AGREE_M]) < AGREE_N:
+            continue                                                                                 # one of many things there is no word for the others
+        tied.tie(i, h, at, {'rule': 'rests_on', 'n': int(round(on * 60)), 'spread_m': round(abs(at), 3)})
     return stood
+
+
+def _same_end(p, q):
+    """How far the zero of a model lies over that of the next, where both end in one outline: every corner of the one's end has the other's beside it, all
+    by one step (KPHX's Sky Train: 46 of 46 corners at each joint). p, q: their points. (step, corners) or None"""
+    from scipy.spatial import cKDTree
+    lo = np.maximum(p[:, :2].min(0), q[:, :2].min(0)) - END_M; hi = np.minimum(p[:, :2].max(0), q[:, :2].max(0)) + END_M
+    p, q = (np.unique(w[((w[:, :2] >= lo) & (w[:, :2] <= hi)).all(1)].round(3), axis=0) for w in (p, q))
+    if min(len(p), len(q)) < END_N:
+        return None
+    a, b = cKDTree(p[:, :2]), cKDTree(q[:, :2])
+    for reach in (0.05, 0.3, END_M):
+        pairs = a.query_ball_tree(b, reach); i = np.repeat(np.arange(len(p)), [len(x) for x in pairs]); j = np.array([y for x in pairs for y in x], int); n = len(np.unique(i))
+        if n < END_N:
+            continue
+        d = q[j, 2] - p[i, 2]; o = np.argsort(d); d, i = d[o], i[o]; e = np.searchsorted(d, d + SAME_M, 'right'); score = np.zeros(len(d), int)
+        for k in range(len(d)):
+            if e[k] - k > score.max():                                       # no more corners than pairs
+                score[k] = len(np.unique(i[k:e[k]]))
+        k = int(score.argmax()); step = float(np.median(d[k:e[k]])); rest = np.abs(d - step) > 2 * SAME_M
+        if score[k] < END_SHARE * n:
+            return None
+        v = d[rest]; w = i[rest]; other = max((len(np.unique(w[x:y])) for x, y in enumerate(np.searchsorted(v, v + SAME_M, 'right'))), default=0)
+        return (step, int(score[k])) if other <= score[k] / 2 else None
+    return None
+
+
+def _run_on(ms):
+    """Long pieces left to follow the terrain, each by its own origin, though they run on into another by one outline (KPHX's Sky Train, sections 1, 2 and 8):
+    they are fixed as that is"""
+    long_ = [m for m in ms if m.size >= LONG_M and len(m.T)]; loose = [m for m in long_ if not m.fixed]; box_ = {id(m): (m.T[..., :2].min((0, 1)), m.T[..., :2].max((0, 1))) for m in long_}
+    for m in loose:
+        for o in long_:
+            (a, b), (c, d) = box_[id(m)], box_[id(o)]
+            if o is not m and not (m.fixed and o.fixed) and m.point != o.point and (a < d + END_M).all() and (c < b + END_M).all() and _same_end(m.T.reshape(-1, 3), o.T.reshape(-1, 3)):
+                m.fixed = o.fixed = True
+
+
+def _one_ground(ms, big, tied, entries):
+    """Where the joints of long pieces show that the ground at many origins, far apart, is one height, what touches them and is counted from ground nobody
+    knows either has the same (KPHX: six origins of the Sky Train over 5 km; Terminal 3's connector). Not what now stands on another level: a taxiway
+    bridge touches the track too, its origin down in the road's cutting"""
+    import shapely
+
+    def drawn(i):
+        z = [entries[name][n]['msl'] - ms[i].src['height'] - ms[i].src['lift'] for name, n in ms[i].rows if entries[name][n].get('msl') is not None]
+        return float(np.median(z)) if z else math.nan
+    group = collections.defaultdict(list)
+    for a, b, w in tied.ties:
+        if w['rule'] == 'same_end':
+            group[tied.find(a)[0]] += [a, b]
+    for root, its in group.items():
+        its = sorted(set(its)); z = [tied.find(i)[1] for i in its]; at = [ms[i].point for i in its]
+        if len(set(at)) < 4 or np.ptp(z) > 2 * AGREE_M or tied.zero[root] is not None:
+            continue
+        now = np.nanmedian([drawn(i) for i in its]) if any(drawn(i) == drawn(i) for i in its) else math.nan
+        there = shapely.STRtree([shapely.Polygon(t) for i in its for t in ms[i].T[..., :2]]); alike = {'rule': 'one_ground', 'n': len(set(at)), 'spread_m': round(float(np.ptp(z)), 3)}
+        for i in big:
+            if ms[i].known is None and tied.zero[tied.find(i)[0]] is None and tied.find(i)[0] != tied.find(root)[0] and abs(drawn(i) - now) < JOINT_FAR_M:
+                p = ms[i].T.reshape(-1, 3); p = np.unique(p[:, :2].round(1), axis=0)
+                if len(there.query(_points(p), predicate='dwithin', distance=0.3)[0]) >= AGREE_N:
+                    tied.tie(i, its[0], float(np.median(z)) - z[0], alike)
 
 
 def _joints(ms, big, tied):
@@ -270,7 +363,7 @@ def _joints(ms, big, tied):
     import shapely
     from scipy.spatial import cKDTree
     import msfs_patch as P
-    boxes = [shapely.MultiPoint(ms[i].T.reshape(-1, 3)[::max(1, len(ms[i].T) // 300), :2]).minimum_rotated_rectangle for i in big]
+    boxes = [shapely.multipoints(ms[i].T.reshape(-1, 3)[:, :2]).minimum_rotated_rectangle for i in big]          # all points: a long track's very end counts
     tree = shapely.STRtree(boxes); level = {}; edge = []
 
     def faces(i):
@@ -283,7 +376,10 @@ def _joints(ms, big, tied):
             step, how = a.known - b.known, 'author' if not (a.stands or b.stands) else 'stands_on'
         else:
             (c, u), (d, v) = faces(i), faces(j); step, how = None, None
-            if len(u) and len(v):
+            end = _same_end(a.T.reshape(-1, 3), b.T.reshape(-1, 3))
+            if end:
+                step, how = end[0], 'same_end'
+            elif len(u) and len(v):
                 step, how = P.same_section((c, u), (d, v)), 'same_section'
                 if step is None:
                     step, how = P.joint_step((c, u), (d, v)), 'joint'
@@ -298,7 +394,7 @@ def _joints(ms, big, tied):
             continue
         near = cKDTree(q).query(p + [0, 0, step], distance_upper_bound=0.6 if how in ('author', 'stands_on') else P.JOINT_REACH_M)[0]; n = int(np.isfinite(near).sum())
         if n >= 3:
-            edge.append((0 if how == 'author' else 1, -n, i, j, step, how, n))
+            edge.append((0 if how == 'author' else 1 if how == 'same_end' else 2, -n, i, j, step, how, n))
     size, sure = collections.defaultdict(float), collections.defaultdict(bool)
     for i, m in enumerate(ms):
         root = tied.find(i)[0]; size[root] = max(size[root], m.size); sure[root] |= m.known is not None and not m.stands
@@ -334,7 +430,7 @@ def build(entries, rows, fc, doc, log=lambda m: None):
     import shapely
     import msfs_patch as P
     stack, origin = P.shapes(fc); fwd, back = P.metres(origin); z_at = P._on_shapes(stack)
-    ms = [m for m in _members(entries, rows, fwd, z_at)]; follow = [m for m in ms if not m.fixed]; ms = [m for m in ms if m.fixed]
+    ms = [m for m in _members(entries, rows, fwd, z_at)]; _run_on(ms); follow = [m for m in ms if not m.fixed]; ms = [m for m in ms if m.fixed]
     big = [i for i, m in enumerate(ms) if m.size >= BIG_M]; tied = _Tied(len(ms)); first = {}
     seats = P.Seats(fc)
     for point, js in _by_point(ms, big).items():
@@ -361,7 +457,7 @@ def build(entries, rows, fc, doc, log=lambda m: None):
             j = first.setdefault(ms[i].point, i)
             if i != j:
                 tied.tie(i, j, 0.0)
-    _joints(ms, big, tied); stood = _rest(ms, big, tied, decks)
+    _joints(ms, big, tied); _one_ground(ms, big, tied, entries); stood = _rest(ms, big, tied, decks)
     for m in ms:
         if m.point in stood and m.size < BIG_M:
             m.known = None
@@ -521,6 +617,8 @@ def seat(built, entries, log=print):
         for m in s['members']:
             for name, n in ms[m['n']].rows if m['up'] is not None else ():
                 e = entries[name][n]
+                if e.get('msl') is None and ms[m['n']].size >= LONG_M:              # runs on into what is fixed
+                    e.pop('agl', None); e['msl'] = -math.inf
                 if e.get('msl') is not None and abs(e['msl'] - zero - m['up']) > 0.005:
                     e['msl'] = zero + m['up']; count += 1
     for d, s in sorted(far, key=lambda f: -abs(f[0]))[:15]:

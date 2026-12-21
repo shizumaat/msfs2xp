@@ -1437,7 +1437,7 @@ def _seat_on_shapes(placements, authored, stem_of, stems_map, offsets, obj_dir, 
             la, lo = geo_transform.local_offset_to_latlon(p["lat"], p["lon"], hdg, mx, mz)
             for ir in (terrain_fit._load_ir(Path(obj_dir), s) for s in stems_map[stem]):
                 if ir is not None and not ir.draped and len(ir.indices):
-                    parts.append((la, lo, hdg, (p.get("height_offset") or 0.0) + my, np.asarray(ir.positions), np.asarray(ir.indices).reshape(-1, 3)))
+                    parts.append((la, lo, hdg, (p.get("height_offset") or 0.0) + my, np.asarray(ir.positions), structures.seen_index(ir.positions, np.asarray(ir.indices).reshape(-1, 3))))
         return parts
     for rows in whole.values():
         if not any(p.get("_split") or large(stem) for stem, p in rows):

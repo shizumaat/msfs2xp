@@ -1014,6 +1014,7 @@ def parts_of(dsf_tiles, names):
 
 def rows(dsf_tiles, obj_dir):
     """The objects of a conversion's DSF tiles {(lat, lon): [object]} as build takes them, {DSF path in the pack: [row]}"""
+    import structures
     import terrain_fit
     meshes = {}
 
@@ -1021,7 +1022,7 @@ def rows(dsf_tiles, obj_dir):
         if name not in meshes:
             ir = terrain_fit._load_ir(Path(obj_dir), name) if name else None
             meshes[name] = (None, None) if ir is None or ir.draped or not len(ir.indices) else \
-                (np.asarray(ir.positions, float), np.asarray(ir.indices).reshape(-1, 3))
+                (np.asarray(ir.positions, float), structures.seen_index(ir.positions, np.asarray(ir.indices).reshape(-1, 3)))
         return meshes[name]
     out = {}
     for (la, lo), objects in dsf_tiles.items():

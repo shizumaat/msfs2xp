@@ -123,6 +123,18 @@ class Grouping(unittest.TestCase):
         a.put('hall', 325, 325, box(-10, -10, 10, 10, 0, 5), 0.0, 77); X.seat(a.build(), {DSF: a.entries}, lambda *_: None)
         self.assertEqual([round(e['msl'], 2) for e in a.entries], [100, 109, 109, 109, 70])
 
+    def test_two_pieces_that_end_in_one_outline_are_one(self):
+        # sloping tracks: no level face to go by. The one's end, 2 m up, is the other's
+        def track(z0, z1, x0, x1):
+            v = np.array([(x, z + dz, -y) for x, z in ((x0, z0), (x1, z1)) for y, dz in ((-4, 0), (-4, 1), (-3, 1), (-3, .4), (-1, .4), (-1, 0.7), (1, 0.7), (1, .4), (3, .4), (3, 1), (4, 1), (4, 0), (2, -2.1), (-2, -1.8))], float); n = len(v) // 2
+            return v, np.array([f for i in range(n) for j in ((i + 1) % n,) for f in ((i, j, j + n), (i, j + n, i + n))])
+        a = Airport(plate(300, 300, 320, 320, 70)); a.put('one', 0, 0, track(0, 12, -100, 0), 0.0, 100, ground=(-400, 0)); a.put('two', 0, 0, track(10, 0, 0, 100), 0.0, 103, ground=(400, 0))
+        st = a.build(); (s, m), (t, n) = of_model(st, 'one'), of_model(st, 'two'); self.assertIs(s, t); self.assertAlmostEqual(n['up'] - m['up'], 2.0, 1)
+
+    def test_a_row_of_cars_as_long_as_a_house_stands_on_the_deck(self):
+        a = Airport(plate(300, 300, 320, 320, 70)); a.put('garage', 0, 0, box(-60, -30, 60, 30, 0, 9), 0.0, 100, ground=(500, 0)); a.put('row', 0, 10, box(-20, -1, 20, 1, 0, 1.5), 6.0, 108)
+        st = a.build(); (s, m), (t, n) = of_model(st, 'garage'), of_model(st, 'row'); self.assertIs(s, t); self.assertAlmostEqual(n['up'] - m['up'], 9.0, 2)
+
     def test_storeys_that_repeat_give_no_answer_unless_one_fits_all(self):
         deck = lambda *zs: both(*[sheet(-30, -30, 30, 30, z) for z in zs]); spots = [(-20, -20), (0, 0), (20, 20), (20, -20)]
         def zero(heights):
