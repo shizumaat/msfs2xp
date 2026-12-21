@@ -55,6 +55,37 @@ class TestPatch(unittest.TestCase):
         for _, _, ring in got:
             x = m(ring)[:, 0]; np.testing.assert_allclose([q[2] for q in ring], np.interp(x, [0, 100, 200], [95, 99, 97]), atol=0.01)
 
+    def test_no_polygon_has_a_hole(self):
+        """a small plate on top of a large one, and a ribbon across: the reader takes outer rings only"""
+        ribbon = {'type': 'Feature', 'geometry': {'type': 'LineString', 'coordinates': [at(-50, 50, 45), at(250, 50, 46)]}, 'properties': {'kind': 'ribbon', 'width_m': 8.0, 'layer': 3}}
+        doc, got = self.make({'features': [plate(0, 0, 200, 100, 50.0, 0), plate(20, 10, 40, 30, 47.0, 2), plate(120, 60, 140, 80, 48.0, 2), ribbon]})
+        self.assertTrue(all(len(f['geometry']['coordinates']) == 1 for f in doc['features'])); self.assertEqual(C.check(doc), [])
+        self.assertAlmostEqual(sum(g.area for g, p, _ in got if p['author_shape'] == 0), 20000 - 800 - 1600, delta=3)
+
+    def test_only_large_models_and_what_stands_in_them_stay_fixed(self):
+        from tests.test_terrain_write import box
+        mesh = {'garage': box(0, 0, 60, 40, 0, 12), 'car': box(-2, -1, 2, 1, 0, 1.5)}; ground = lambda la, lo: ('flatten', 0, 100.0)
+        def row(name, x, y, up, base=100.0, kind='agl', **src):
+            lo, la = at(x, y); return {'name': name, 'lat': la, 'lon': lo, 'hdg': 0.0, 'agl': 0.0, 'msl': base + up, '_from': 'flatten', '_base': base,
+                                       '_src': {'model': name, 'at': (la, lo), 'ground_at': (la, lo), 'kind': kind, 'height': up, 'lift': 0.0, 'hdg': 0.0, **src}}
+        far = at(500, 500)[::-1]
+        o = [row('garage', 0, 0, 0.0), row('car', 30, 20, 9.0), row('car', 200, 0, 0.0), row('car', 210, 0, 1.2), row('car', 220, 0, 7.0, 95.0, ground_at=tuple(far)), row('car', 230, 0, 3.0, kind='msl')]
+        o[5].update(_from=None, _base=100.0)
+        large, count = T.over_ground({(10, 20): o}, lambda n: mesh[n], ground, log=lambda m: None)
+        self.assertEqual([(e.get('msl'), round(e['agl'], 3)) for e in o], [(100.0, 0.0), (109.0, 0.0), (None, 0.0), (None, 1.2), (102.0, 0.0), (103.0, 0.0)])
+        self.assertEqual(len(large), 1); ring = np.array(large[0]['rings'][0]); np.testing.assert_allclose([ring.min(0), ring.max(0)], [at(0, 0), at(60, 40)], atol=1e-6)
+        self.assertEqual(count['over ground'], 2); self.assertEqual(count['fixed: within the outline of a large model'], 1)
+
+    def test_outlines_stand_beside_the_features_and_follow_the_rows(self):
+        import terrain_write as W
+        fc, objects, apt = airport(); out = [{'tile': 'a.dsf', 'rows': [2], 'rings': [np.array([at(0, 0), at(9, 0), at(9, 9), at(0, 0)])], 'model': 'bridge'}]
+        doc, _ = self.make(fc, objects, apt, outlines=out); self.assertEqual({f['properties']['kind'] for f in doc['features']}, {'pad', 'floor'})
+        self.assertEqual(C.check(doc), []); order = W.follow_terrain(doc, {'a.dsf': objects}, {})['a.dsf']
+        self.assertEqual(order[doc['model_outlines'][0]['row']], 2)
+        text = ['OBJECT_DEF x', 'OBJECT_DEF y'] + ['OBJECT_MSL %d %.9f %.9f %.3f %.1f' % (n == 2, o[2], o[1], o[4], o[3]) for n, o in reversed(list(enumerate(objects))) if o[0] == 'msl'] + ['OBJECT 0 20 10 0']
+        W.number_by_dsf(doc, {'a.dsf': ['y' if n == 2 else 'x' for n in order]}, {'a.dsf': [objects[n] for n in order]}, {'a.dsf': text})
+        self.assertEqual(doc['model_outlines'][0]['rows'], [3])
+
     def test_the_conversion_writes_no_structures(self):
         self.assertFalse(pipeline.WORK_OUT_STRUCTURES); text = Path(pipeline.__file__).read_text(encoding='utf-8')
         at_ = text.index('if not WORK_OUT_STRUCTURES:\n                    import terrain_patch'); other = text.index('                else:\n', at_)

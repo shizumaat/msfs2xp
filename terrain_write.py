@@ -1039,7 +1039,15 @@ def follow_terrain(doc, tiles, follow):
                 else:
                     new.append([n, n])
             doc['objects'][name]['fixed'][key] = new
+        _renumber(doc, name, at)
     return order
+
+
+def _renumber(doc, name, at):
+    """The rows of the outlines in one DSF, by {old row: new one}"""
+    for o in doc.get('model_outlines', ()):
+        if o['tile'] == name:
+            o['rows'] = sorted(at[n] for n in o['rows']); o['row'] = o['rows'][0]
 
 
 def parts_of(dsf_tiles, names):
@@ -1053,18 +1061,24 @@ def parts_of(dsf_tiles, names):
     return out
 
 
-def rows(dsf_tiles, obj_dir):
-    """The objects of a conversion's DSF tiles {(lat, lon): [object]} as build takes them, {DSF path in the pack: [row]}"""
+def meshes(obj_dir):
+    """f(name) -> (vertices, the triangles that show) of a converted object, (None, None) without solid ones"""
     import structures
     import terrain_fit
-    meshes = {}
+    known = {}
 
     def mesh(name):
-        if name not in meshes:
+        if name not in known:
             ir = terrain_fit._load_ir(Path(obj_dir), name) if name else None
-            meshes[name] = (None, None) if ir is None or ir.draped or not len(ir.indices) else \
+            known[name] = (None, None) if ir is None or ir.draped or not len(ir.indices) else \
                 (np.asarray(ir.positions, float), structures.seen_index(ir.positions, np.asarray(ir.indices).reshape(-1, 3)))
-        return meshes[name]
+        return known[name]
+    return mesh
+
+
+def rows(dsf_tiles, obj_dir):
+    """The objects of a conversion's DSF tiles {(lat, lon): [object]} as build takes them, {DSF path in the pack: [row]}"""
+    mesh = meshes(obj_dir)
     out = {}
     for (la, lo), objects in dsf_tiles.items():
         rs = out[f'Earth nav data/{math.floor(la / 10) * 10:+03d}{math.floor(lo / 10) * 10:+04d}/{la:+03d}{lo:+04d}.dsf'] = []
@@ -1082,7 +1096,7 @@ def number_by_dsf(doc, names, tiles, texts):
         for n in of:
             src[names[name][n]].append(n)
         src = {k: (np.array([[tiles[name][n][2], tiles[name][n][1], tiles[name][n][4]] for n in v]), v) for k, v in src.items()}
-        defs, pols, runs, count, msl, agp, fac = [], [], collections.defaultdict(list), 0, 0, 0, 0
+        defs, pols, runs, count, msl, agp, fac, place = [], [], collections.defaultdict(list), 0, 0, 0, 0, {}
         for line in text:
             w = line.split(None, 1)
             if not w:
@@ -1100,7 +1114,8 @@ def number_by_dsf(doc, names, tiles, texts):
                     k = int(np.argmin(off.sum(axis=1)))
                     if off[k].max() > 0.5:
                         raise ValueError(f'{name}: row {count} ({d}) is none of the fixed objects')
-                    r = runs[str(of[ns[k]])]; msl += 1
+                    k = next((j for j in np.nonzero(off.sum(axis=1) <= off[k].sum() + 1e-6)[0] if ns[j] not in place), k)          # two of one object at one place
+                    r = runs[str(of[ns[k]])]; msl += 1; place[ns[k]] = count
                     if r and r[-1][1] == count - 1:
                         r[-1][1] = count
                     else:
@@ -1108,6 +1123,7 @@ def number_by_dsf(doc, names, tiles, texts):
                 count += 1
         if msl != len(of) or count != len(names[name]):
             raise ValueError(f'{name}: {count} rows, {msl} fixed, expected {len(names[name])} and {len(of)}')
+        _renumber(doc, name, place)
         doc['objects'][name].update(rows=count, msl_rows=msl, fixed=dict(runs), agp=agp, facades=fac)
 
 

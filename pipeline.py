@@ -1119,7 +1119,7 @@ def _fixed_from(entry):
     """What the height of a row at a fixed height counts from, in words"""
     src = entry.get("_src") or {}
     return {"flatten": "author's ground", "ribbon": "author's ground", "heightmap": "author's ground", "seated": "solved from the model on the author's ground",
-            "terrain": "X-Plane's terrain, or a container's ground solved from its gates"}.get(entry.get("_from")) or ("MSL as the package states it" if src.get("kind") == "msl" else "not recorded")
+            "terrain": "a container's ground solved from its gates, or X-Plane's default terrain"}.get(entry.get("_from")) or ("MSL as the package states it" if src.get("kind") == "msl" else "not recorded")
 
 
 def _write_placement_report(path, cands, obj_dir, dsf_tiles, airport_alt):
@@ -2312,6 +2312,10 @@ def file_missing(shaped, name, error, log):
 # owner 2026-12-21: a straight port. Objects keep the heights the package gives them, and XPTerrainBuilder gets the author's ground (terrain_patch.py), nothing
 # worked out from it. True: structures.py and terrain_write.build as before, which seat what touches at one height and write msfs_structures.json
 WORK_OUT_STRUCTURES = False
+# True: a row off the author's ground is written over the ground as he states it, nothing solved and no terrain read. The one exception is what hangs from a
+# container's point, whose stated height counts from the ground there and not where it stands (KDFW's terminals). False: large models off his ground are seated
+# where their decks and feet meet it (msfs_patch.Seats), and raised ones count from X-Plane's default terrain
+STATED_HEIGHTS_ONLY = False
 LOG_FILE_NAME = "msfs2xp_conversion.log"
 NO_AUTODGS_NAME = "no_autodgs.txt"
 
@@ -3011,7 +3015,20 @@ def _run_pipeline(opts, hooks):
             # (models placed by hand on a container's point miss it by a few metres: KDFW's ramps and walkways by 4)
             z = min(((abs(a - lat) + abs(o - lon), v) for (a, o), v in _container_ground.items()
                      if abs(a - lat) < 1e-4 and abs(o - lon) < 1e-4), default=(0, None))[1]
-            return z if z is not None else terrain_dem.installed_elevation(xplane_root, lat, lon)
+            return z if z is not None else _bare_ground(lat, lon)
+
+        def _bare_ground(lat, lon):
+            """X-Plane's own default terrain: a tile graded from an earlier conversion's file must not decide this one's heights"""
+            return (terrain_dem.installed_elevation(xplane_root, lat, lon) if WORK_OUT_STRUCTURES else
+                    terrain_dem.get_elevation(xplane_root, lat, lon, levelled=False) if xplane_root is not None else None)
+
+        def _solved_ground(lat, lon):
+            return min(((abs(a - lat) + abs(o - lon), v) for (a, o), v in _container_ground.items()
+                        if abs(a - lat) < 1e-4 and abs(o - lon) < 1e-4), default=(0, None))[1]
+
+        def _ground_under(p):
+            """What a placement's stated height counts from off the author's ground, as AuthoredGround.under asks"""
+            return _solved_ground if STATED_HEIGHTS_ONLY and "ground_lat" not in p else _drawn_ground
         if _authored is not None and _authored.shaped:
             try:
                 import jetway_mounts
@@ -3021,11 +3038,11 @@ def _run_pipeline(opts, hooks):
                 _container_ground.update(jetway_mounts.container_grounds(
                     _gates, _corridor_models(_gates, all_placements, _authored, _resolve_original_stem, converted_stems_map,
                                              offsets, obj_dir), _authored,
-                    lambda _la, _lo: terrain_dem.installed_elevation(xplane_root, _la, _lo), hooks.log))
+                    _bare_ground, hooks.log))
             except Exception as e:
                 hooks.log(f"Container ground from the jetways skipped ({e}).", "warning")
             try:
-                _n = _seat_on_shapes(all_placements, _authored, _resolve_original_stem, converted_stems_map, offsets, obj_dir,
+                _n = 0 if STATED_HEIGHTS_ONLY else _seat_on_shapes(all_placements, _authored, _resolve_original_stem, converted_stems_map, offsets, obj_dir,
                                      _container_ground, _drawn_ground, hooks.log)
                 if _n:
                     hooks.log(f"{_n} bridge(s) and other large model(s) whose origin is off the ground the package shapes are seated "
@@ -3281,13 +3298,13 @@ def _run_pipeline(opts, hooks):
                     if _authored is not None and not part_is_draped:
                         _core = _authored.core_at(abs_lat, abs_lon)
                         _abs = p.get("is_agl") is False and _apt_alt is not None
-                        _base = _core if _abs else _authored.under(p, abs_lat, abs_lon, p.get("height_offset", 0.0) or 0.0, _drawn_ground)
+                        _base = _core if _abs else _authored.under(p, abs_lat, abs_lon, p.get("height_offset", 0.0) or 0.0, _ground_under(p))
                         if _base is None and _abs and not _offcore_ground:
                             entry["msl"] = _apt_alt + agl          # elevated MSFS MSL placement off every core
                         elif _base is not None:
                             # on the author's ground: MSFS MSL as placed, MSFS AGL over the core's height
                             entry["msl"] = (_apt_alt + agl) if _abs else (_base[2] + agl)
-                            entry["_from"] = None if _abs else _base[1]
+                            entry["_from"] = None if _abs else _base[1]; entry["_base"] = _base[2]
                             if _base[1] in ("seated", "terrain") or p.get("_split"):
                                 entry["_rigid"] = True         # its height is the whole model's, not this piece's
                             if _core is not None and _core[1] == 'flatten':
@@ -3367,10 +3384,10 @@ def _run_pipeline(opts, hooks):
                     if _authored is not None:
                         _core = _authored.core_at(p["lat"], p["lon"])
                         _abs = p.get("is_agl") is False and _apt_alt is not None
-                        _base = _core if _abs else _authored.under(p, p["lat"], p["lon"], _h, _drawn_ground)
+                        _base = _core if _abs else _authored.under(p, p["lat"], p["lon"], _h, _ground_under(p))
                         if _base is not None:
                             _lib_entry["msl"] = (_apt_alt + _h) if _abs else (_base[2] + _h)
-                            _lib_entry["_from"] = None if _abs else _base[1]
+                            _lib_entry["_from"] = None if _abs else _base[1]; _lib_entry["_base"] = _base[2]
                             if _core is not None and _core[1] == 'flatten':
                                 _need.setdefault(_core[0], {})[(p["lat"], p["lon"], p["hdg"], lib_path)] = \
                                     terrain_fit.footprint_corners(p["lat"], p["lon"], p["hdg"],
@@ -3452,7 +3469,12 @@ def _run_pipeline(opts, hooks):
                 need={k: list(v.values()) for k, v in _need.items()} if _authored is not None else None,
                 objects=(_StandingModels(dsf_tiles, obj_dir),
                          [jetway_rig.placed(_jw, _la, _lo, _h)[:2] for _jw, _la, _lo, _h in jetway_instances]), keep=_shaped)
-            if _on_kept is not None and _authored is not None:
+            if _authored is not None and not WORK_OUT_STRUCTURES:
+                import terrain_patch
+                import terrain_write
+                _shaped["outlines"], _height_rows = terrain_patch.over_ground(dsf_tiles, terrain_write.meshes(obj_dir), _authored.core_at, lambda m: hooks.log(m, "info"))
+                _authored_msl = sum(n for k, n in _height_rows.items() if k.startswith("fixed"))
+            elif _on_kept is not None and _authored is not None:
                 _n = _small_ones_on_terrain(dsf_tiles, obj_dir, _authored, _on_kept)
                 _authored_msl -= _n
                 hooks.log(f"{_n} small object part(s) outside the ground kept for the buildings follow X-Plane's terrain.", "info")
@@ -4169,9 +4191,16 @@ def _run_pipeline(opts, hooks):
                 _bare = (lambda la, lo: terrain_dem.get_elevation(xplane_root, la, lo, levelled=False)) if xplane_root is not None else None
                 if not WORK_OUT_STRUCTURES:
                     import terrain_patch
+                    _row_of = {id(_o): (_name, _n) for _name, _objs in zip(_rows, dsf_tiles.values()) for _n, _o in enumerate(_objs)}
+                    _outlines = []
+                    for _l in _shaped.get("outlines") or ():
+                        _at = sorted(_row_of[id(_o)] for _o in _l["objects"] if id(_o) in _row_of and _o.get("msl") is not None)
+                        if _at and _l["rings"]:
+                            _outlines.append({"tile": _at[0][0], "rows": [_n for _name, _n in _at if _name == _at[0][0]], "rings": _l["rings"],
+                                              "model": (_l["objects"][0].get("_src") or {}).get("model") or _l["objects"][0].get("name")})
                     _doc = terrain_patch.build(_shaped["fc"], native_airport_layout.ident if native_airport_layout is not None else "", _rows, _lines,
-                                               log=lambda m: hooks.log(m, "info"), bare=_bare, converter=_converter_version(), header={
-                                                   "terrain": {"tiles": {_name: terrain_dem.terrain_source(xplane_root, _la + 0.5, _lo + 0.5) for _name, (_la, _lo) in zip(_rows, dsf_tiles)}
+                                               log=lambda m: hooks.log(m, "info"), bare=_bare, converter=_converter_version(), outlines=_outlines, header={
+                                                   "terrain": {"tiles": {_name: terrain_dem.terrain_source(xplane_root, _la + 0.5, _lo + 0.5)[-1:] for _name, (_la, _lo) in zip(_rows, dsf_tiles)}
                                                                if xplane_root is not None else {}},
                                                    "heights_from": dict(collections.Counter(_fixed_from(_o) for _objs in dsf_tiles.values() for _o in _objs if _o.get("msl") is not None)),
                                                    "solved_ground": [[_lo, _la, round(_z, 3)] for (_la, _lo), _z in _container_ground.items()]})
