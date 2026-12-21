@@ -28,6 +28,17 @@ def _iter_atoms(data):
         i += length
 
 
+class TestInsideTheTile(unittest.TestCase):
+    def test_a_row_at_the_edge_stays_inside(self):
+        """KDFW: a fence 5 cm west of -97 was rounded past it"""
+        for off, span in ((-98, 1.0), (-97.0625, 0.0625)):
+            for lon in (-97.0000005, -97.0, -97.00001):
+                r = dsf_compiler._raw_inside([lon], off, span, -98)[0]; at = off + r / 65535 * span
+                self.assertLess(at, -97 - 3e-6); self.assertLess(abs(at - lon), span / 65535 + 5e-6)
+        self.assertGreater(dsf_compiler._raw_inside([-98.0], -98, 1.0, -98)[0], 0)
+        self.assertEqual(dsf_compiler._raw_inside([-97.5], -98, 1.0, -98), [round(0.5 * 65535)])
+
+
 class TestDsfCompilerGolden(unittest.TestCase):
     def test_simple_tile_matches_golden_hash(self):
         """A small, fixed tile (2 draped objects, 1 AGL object, 1 exclusion

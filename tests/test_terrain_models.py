@@ -68,6 +68,11 @@ class TestModels(unittest.TestCase):
         self.assertTrue(got)
         self.assertGreater(min(g.bounds[0] for g, _, _ in got), 60)
 
+    def test_a_row_outside_its_tile(self):
+        text = ['OBJECT_DEF objects/a.obj', 'OBJECT 0 -111.5 33.4 0', 'OBJECT 0 -112.0058 33.4 0', 'OBJECT_MSL 0 -111.9 33.2 300 0']
+        bad = C.outside('Earth nav data/+30-120/+33-112.dsf', text)
+        self.assertEqual(len(bad), 1); self.assertIn('row 1 (objects/a.obj)', bad[0])
+
     def test_the_file_may_carry_it(self):
         ring = [[-97.0, 32.0, 50.0], [-96.999, 32.0, 50.0], [-96.999, 32.001, 50.0], [-97.0, 32.001, 50.0], [-97.0, 32.0, 50.0]]
         f = lambda kind, **p: {'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [ring]}, 'properties': {'kind': kind, 'structure': 1, **p}}

@@ -93,6 +93,24 @@ def _height(xy, z, q):
     return float(z[int(np.argmin(np.hypot(*(xy - q).T)))])
 
 
+def outside(name, text):
+    """What stands outside its tile, as sentences: other tools drop such a row when they write the DSF again (KPHX, 2026-12-21).
+    name: the DSF's path; text: the lines of DSFTool's text of it"""
+    tile = Path(name).stem; la, lo = int(tile[:3]), int(tile[3:]); defs, bad, row = [], [], 0
+    for line in text:
+        w = line.split(None, 1)
+        if not w:
+            continue
+        if w[0] == 'OBJECT_DEF':
+            defs.append(w[1].strip())
+        elif w[0] in ('OBJECT', 'OBJECT_AGL', 'OBJECT_MSL'):
+            k, x, y = w[1].split()[:3]
+            if not (lo <= float(x) <= lo + 1 and la <= float(y) <= la + 1):
+                bad.append(f'{name}: row {row} ({defs[int(k)]}) stands at {y}, {x}, outside the tile')
+            row += 1
+    return bad
+
+
 def check(doc, pack=None, airside=None, routes=None):
     """What is wrong with a file, as sentences; [] when nothing is. pack: the folder, to compare the DSFs; airside: the pavement
     pads and floors must stay off, as a shapely geometry in metres(doc);

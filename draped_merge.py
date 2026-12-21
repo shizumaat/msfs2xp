@@ -538,6 +538,9 @@ def _member_point_to_tile_frame(local_x, local_z, member_lat, member_lon, headin
     return (real_lon - tile_lon) * m_lon, -(real_lat - tile_lat) * m_lat
 
 
+_ANCHOR_INSIDE_M = 10.0
+
+
 def _tile_frame_to_latlon(tile_lat, tile_lon, px, pz, m_lat, m_lon):
     """Inverse of _member_point_to_tile_frame's framing, with the SAME
     (m_lat, m_lon) so the round trip is exact."""
@@ -1792,6 +1795,10 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
         _mz = np.concatenate([m["positions"][:, 2] for m in pending_merges if len(m["positions"])] or [np.zeros(1)])
         common_cx = float(_mx.min() + _mx.max()) / 2.0
         common_cz = float(_mz.min() + _mz.max()) / 2.0
+        # a large piece that reaches over the tile's edge pulls the centre past it (KPHX, 500 m), and tools drop a row outside its
+        # tile: the anchor stays inside, the geometry is counted from it either way
+        common_cx = min(max(common_cx, _ANCHOR_INSIDE_M), tile_m_lon - _ANCHOR_INSIDE_M)
+        common_cz = min(max(common_cz, _ANCHOR_INSIDE_M - tile_m_lat), -_ANCHOR_INSIDE_M)
     else:
         common_cx = common_cz = 0.0
     common_anchor_lat, common_anchor_lon = _tile_frame_to_latlon(

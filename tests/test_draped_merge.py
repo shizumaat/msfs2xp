@@ -209,7 +209,8 @@ class TestDrapedMerge(unittest.TestCase):
             # the shared edge, the weld's eps would miss and it would stay 8.
             self.assertEqual(len(vt_lines), 6, "shared edge coincident -> boundary verts weld (8 -> 6)")
             pts = sorted(tuple(round(float(v), 4) for v in l.split()[1:4]) for l in vt_lines)
-            boundary = [p for p in pts if abs(p[2]) < 1e-3]  # z ~ 0, the shared edge
+            mid = (min(p[2] for p in pts) + max(p[2] for p in pts)) / 2      # the shared edge (the anchor stays off the tile's corner)
+            boundary = [p for p in pts if abs(p[2] - mid) < 1e-3]
             self.assertEqual(len(boundary), 2, "the 2+2 shared-edge verts merged to 2")
 
     def test_merge_carries_blend_and_double_sided_through_from_members(self):
@@ -413,6 +414,26 @@ class TestDrapedMerge(unittest.TestCase):
             zs = [float(l.split()[3]) for l in vt_lines]
             self.assertLess(max(abs(v) for v in xs + zs), 100.0,
                              "merged local geometry must stay near its own footprint, not span tile-relative kilometers")
+
+    def test_anchor_stays_in_the_tile_and_the_geometry_where_it_was(self):
+        """KPHX: ground pieces placed just east of -112 reach far west of it. Their shared anchor stood in the next tile, and other
+        tools drop such a row when they write the DSF again."""
+        data_uri = _shared_texture_data_uri()
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td); obj_dir = td / "objects"; tex_dir = td / "textures"; obj_dir.mkdir(); tex_dir.mkdir(); entries = []
+            for k, (z0, z1) in enumerate(((-10, 0), (0, 10))):
+                glb = td / f"wide{k}.glb"; _make_quad_glb(glb, f"Wide{k}", data_uri, "SharedAsphalt", -1000, 20, z0, z1)
+                r = mesh_convert.convert(glb, obj_dir, tex_dir, tex_dir, "0.0", "0.0", "0.0")
+                entries.append({"name": r[0].stem, "lat": 33.4, "lon": -112 + 1e-6, "hdg": 0.0, "agl": 0.0})
+                side = json.loads((obj_dir / f"wide{k}.originoffset.json").read_text()) if (obj_dir / f"wide{k}.originoffset.json").exists() else {"x": 0.0}
+            shift = side["x"]
+            result, _ = draped_merge.merge_draped_layers_in_tile(obj_dir, 33, -112, entries)
+            self.assertEqual(len(result), 1); e = result[0]
+            self.assertGreater(e["lon"], -112); self.assertLess(e["lon"], -111.999)
+            xs = [float(l.split()[1]) for l in (obj_dir / f"{e['name']}.obj").read_text().splitlines() if l.startswith("VT ")]
+            m = geo_transform.local_offset_to_latlon(33.4, -112.0, 0.0, 1000.0, 0.0)[1] + 112.0                # degrees in 1000 m
+            west, east = (e["lon"] + 112) / m * 1000 + min(xs), (e["lon"] + 112) / m * 1000 + max(xs)
+            self.assertAlmostEqual(west, -1000 - shift, delta=2.0); self.assertAlmostEqual(east, 20 - shift, delta=2.0)
 
     def test_merged_layer_is_not_east_west_stretched_across_km(self):
         """Two same-texture pieces ~3 km apart east/west, merged. Rebuilding

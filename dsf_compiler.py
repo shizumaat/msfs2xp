@@ -131,6 +131,21 @@ def _snapped_scal(values, tile_lo, fallback_off, fallback_span):
     return off, span
 
 
+_INSIDE_DEG = 4e-6     # 0.4 m: DSFTool rounds once more when it adds polygons, and a row past the tile's edge is lost to other tools
+
+
+def _raw_inside(values, off, scale, tile_lo):
+    """The values as steps of the plane; one that belongs in the tile stays that far inside its edges once it is rounded"""
+    lo = math.ceil((tile_lo + _INSIDE_DEG - off) / scale * 65535); hi = math.floor((tile_lo + 1 - _INSIDE_DEG - off) / scale * 65535)
+    out = []
+    for v in values:
+        r = int(round((v - off) / scale * 65535))
+        if tile_lo <= v <= tile_lo + 1:
+            r = min(max(r, lo), hi)
+        out.append(max(0, min(65535, r)))
+    return out
+
+
 def _build_pool_and_scal(tile_lat, tile_lon, objects, include_elevation):
     n = len(objects)
     num_planes = 4 if include_elevation else 3
@@ -138,8 +153,8 @@ def _build_pool_and_scal(tile_lat, tile_lon, objects, include_elevation):
     lon_off, lon_scale = _snapped_scal([o['lon'] for o in objects], tile_lon, tile_lon, 1.0)
     lat_off, lat_scale = _snapped_scal([o['lat'] for o in objects], tile_lat, tile_lat, 1.0)
 
-    lon_raw = [max(0, min(65535, int(round((o['lon'] - lon_off) / lon_scale * 65535)))) for o in objects]
-    lat_raw = [max(0, min(65535, int(round((o['lat'] - lat_off) / lat_scale * 65535)))) for o in objects]
+    lon_raw = _raw_inside([o['lon'] for o in objects], lon_off, lon_scale, tile_lon)
+    lat_raw = _raw_inside([o['lat'] for o in objects], lat_off, lat_scale, tile_lat)
     hdg_raw = [max(0, min(65535, int(round((o['hdg'] % 360.0) * 65535 / 360.0)))) for o in objects]
 
     pool_payload = bytearray(struct.pack('<IB', n, num_planes))
