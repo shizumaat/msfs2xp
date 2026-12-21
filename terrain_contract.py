@@ -26,8 +26,13 @@ Every feature has properties.kind and properties.structure (an id):
            (KMRY's outline takes in the hillside): there it counts, not the pavement. What is between two of them is a terrace's wall
   wall     LineString with the heights of its top; foot: [height at each point]; low: 'left' or 'right' of the line; thickness_m;
            flush: the top meets pavement and takes that pavement's height
+           source: 'model' on a retaining wall a terrace model draws (terrain_models.walls): foot is how deep it is drawn, under
+           the ground (KMRY: lower than the next wall's top), low_surface the ground the model draws on its low side beside each stretch of the line, or null. Nothing else in this file refers to it
   portal   LineString with the floor's heights, on the edge of what a floor goes under; roof: its underside, [height at each point]
   deck     Polygon with the heights of the surface a bridge carries, at each corner; under: [height at each point]. Never ground
+           source: 'derived' on the surface of a road or ramp the objects draw off the author's ground, as it is seen from above: ground filled in
+           there stays under `under`, the lowest height near each point. of: its structure in msfs_structures.json (structures.py), zero: that
+           structure's zero as the DSFs draw it; they move with it. No bridge over pavement, and nothing else in this file refers to them
   contact  LineString with heights, where pavement outside meets the structure; meets: 'airside' or 'road'.
            No two airside contacts of a structure differ by more than SLOPE of their distance: what lies beside pavement at another
            level has a wall there
@@ -162,7 +167,7 @@ def check(doc, pack=None, airside=None, routes=None):
             bad.append(f"{what}: '{extra}' needs a height at each point, on the right side of the line's own"); continue
         if kind == 'wall' and (p.get('low') not in ('left', 'right') or not p.get('thickness_m', 0) >= THIN_M):
             bad.append(f'{what}: which side is low, and how thick it is'); continue
-        if 'source' in p and (kind != 'floor' or p['source'] != 'model'):
+        if 'source' in p and (kind, p['source']) not in (('floor', 'model'), ('wall', 'model'), ('deck', 'derived')):
             bad.append(f"{what}: source {p['source']!r}"); continue
         if kind == 'contact' and p.get('meets') not in ('airside', 'road'):
             bad.append(f"{what}: what it meets"); continue
@@ -170,12 +175,14 @@ def check(doc, pack=None, airside=None, routes=None):
             g = Polygon(xy)
             if not g.is_valid or f['geometry']['coordinates'][1:]:
                 bad.append(f'{what}: the outline crosses itself or has holes'); continue
+            if kind == 'deck' and 'source' in p:                   # a road's surface, no bridge of the author's ground: nothing rests on it here
+                continue
             if kind == 'floor' and PLANAR:
                 a = np.column_stack([xy - xy.mean(0), np.ones(len(xy))]); out = np.abs(a @ np.linalg.lstsq(a, np.array(z), rcond=None)[0] - z).max()
                 if out > STEP_M:
                     bad.append(f'{what}: its corners are {out:.2f} m off one plane')
             (ground if kind in GROUND else decks).append((n, p['structure'], g, xy, z))
-        else:
+        elif 'source' not in p:                                    # a terrace model's own wall may stand where no ground of the file ends
             lines[kind].append((n, p['structure'], LineString(xy), xy, z))
     cover = shapely.union_all([d[2] for d in decks]) if decks else Polygon()
     walls = shapely.union_all([w[2].buffer(NEAR_M + doc['features'][w[0]]['properties']['thickness_m']) for w in lines['wall']]) if lines['wall'] else Polygon()

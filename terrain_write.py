@@ -960,11 +960,15 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
         own = [Polygon(fwd(np.array(f['geometry']['coordinates'][0], float)[:, :2])).buffer(0) for f in feats if f['geometry']['type'] == 'Polygon']
         way = shapely.union_all([strips, *[l.buffer(LANE_M) for l in lanes]])     # not apt.dat's pavement, which at KMRY covers the hillside too
         taken = shapely.union_all([*own, way, author, *[e.buffer(APART_M) for e in ends]], grid_size=0.01)
-        n = 0
+        n, sites = 0, {}
         for g, z, site in M.ground({k: [(w, t) for w, t, _ in ps] for k, ps in at.items()}, terrain_at, taken, way):
             for q in P._polygons(g, P.STRIP_M2):
                 for h in P._no_holes(q):
-                    c = np.array(h.exterior.coords); add('floor', owner[at[site][0][2]], c, z(c), source='model'); n += 1
+                    c = np.array(h.exterior.coords); add('floor', owner[at[site][0][2]], c, z(c), source='model'); n += 1; sites[site] = owner[at[site][0][2]]
+        for site, own_ in sites.items():                                     # the walls between them, and beside ground nobody shapes
+            for q, top, foot, low, below in M.walls([(w, t) for w, t, _ in at[site]]):
+                add('wall', own_, q, top, foot=[round(float(x), 3) for x in foot], low=low, thickness_m=WALL_M, flush=False, source='model',
+                    low_surface=[None if x is None else round(float(x), 3) for x in below])
         if n:
             log(f'MSFS terrain 2: {n} pieces of ground taken from models the package has no ground under (terraces), marked source: model')
     doc = {'type': 'FeatureCollection', 'schema': C.SCHEMA, 'converter': converter, 'icao': icao,

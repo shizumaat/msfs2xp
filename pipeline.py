@@ -40,6 +40,7 @@ import mesh_convert
 import app_paths
 import cache_utils
 import gpu_accel
+import structures
 import terrain_dem
 import terrain_fit
 import ground_grid
@@ -1316,6 +1317,7 @@ def _paths_on_terrain(dsf_tiles, obj_dir, ground_at):
             new = f"{name}_rt_{hashlib.md5(key.encode()).hexdigest()[:10]}"
             (obj_dir / f"{new}.obj").write_text("".join(lines), encoding="utf-8")
             e["name"] = new
+            e["_path"] = True
             adjusted += 1
     return adjusted
 
@@ -3200,6 +3202,7 @@ def _run_pipeline(opts, hooks):
                 group_any_applied = False
                 group_reasons = set()
                 _stem_entries = {}
+                _src = structures.source(p, original_stem, mid_y, _apt_alt)
                 for obj_stem in generated_stems:
                     placed_stem, fit_applied, fit_reason = fit_results[obj_stem]
                     terrain_fit_reason_counts[fit_reason] = terrain_fit_reason_counts.get(fit_reason, 0) + 1
@@ -3240,6 +3243,7 @@ def _run_pipeline(opts, hooks):
                     }
                     if footprint_area is not None:
                         entry["footprint_area"] = footprint_area
+                    entry["_src"] = _src
                     if _authored is not None:
                         entry["name"] = obj_stem                   # unwarped: the ground is the author's own
                     if _authored is not None and not part_is_draped:
@@ -3318,7 +3322,8 @@ def _run_pipeline(opts, hooks):
                     library_substitution_count += 1
                     tile_lat, tile_lon = math.floor(p["lat"]), math.floor(p["lon"])
                     _lib_entry = {"name": None, "library_path": lib_path,
-                                  "lat": p["lat"], "lon": p["lon"], "hdg": p["hdg"], "agl": 0.0}
+                                  "lat": p["lat"], "lon": p["lon"], "hdg": p["hdg"], "agl": 0.0,
+                                  "_src": structures.source(p, lib_path, 0.0, _apt_alt)}
                     if str(p.get("guid") or "").strip("{}").lower() in REPLACEMENT_AIM_AT_STAND:
                         _lib_entry["_aim_stand"] = True
                     _up = REPLACEMENT_UNLESS_POLE.get(str(p.get("guid") or "").strip("{}").lower())
@@ -4127,6 +4132,12 @@ def _run_pipeline(opts, hooks):
                 else:
                     _lines = matched_apt_block or []
                 _rows = terrain_write.rows(dsf_tiles, obj_dir)
+                try:                                   # what belongs together at one height, before the ground is worked out from the objects
+                    _objs_of = dict(zip(_rows, dsf_tiles.values()))
+                    if structures.seat(structures.build(_objs_of, _rows, _shaped["fc"], {"features": []}), _objs_of, hooks.log):
+                        _rows = terrain_write.rows(dsf_tiles, obj_dir)
+                except Exception as e:
+                    hooks.log(f"(couldn't seat what stands together: {e})", "warning")
                 _doc, _air, _follow, _routes = terrain_write.build(
                     _shaped["fc"], native_airport_layout.ident if native_airport_layout is not None else "", _rows, _lines,
                     gates=[jetway_rig.placed(_jw, _la, _lo, _h)[:2] for _jw, _la, _lo, _h in jetway_instances],
@@ -4141,6 +4152,13 @@ def _run_pipeline(opts, hooks):
                 _order = terrain_write.follow_terrain(_doc, _rows, _follow)
                 _names = {_name: [dsf_compiler.obj_ref(_objs[_n]) for _n in _order[_name]] for _name, _objs in zip(_rows, dsf_tiles.values())}
                 _shaped["doc"] = (_doc, _air, _routes, _names, {_name: [_rows[_name][_n] for _n in _order[_name]] for _name in _rows})
+                try:                                   # what moves together, for XPTerrainBuilder to seat (msfs_structures.json)
+                    _objs_of = dict(zip(_rows, dsf_tiles.values()))
+                    _built = structures.build(_objs_of, _rows, _shaped["fc"], _doc)
+                    structures.add_ceilings(_doc, _built, _objs_of, _shaped["fc"], hooks.log)
+                    _shaped["structures"] = (_built, _objs_of, {_name: [dsf_compiler.obj_ref(_o) for _o in _objs] for _name, _objs in _objs_of.items()})
+                except Exception as e:
+                    hooks.log(f"(couldn't work out which objects stand together: no msfs_structures.json: {e})", "warning")
             except Exception as e:
                 hooks.log(f"(couldn't work out the ground the objects need, so XPTerrainBuilder grades this airport as any other: {e})", "warning")
         all_tile_keys = set(dsf_tiles.keys()) | set(tile_exclusions.keys()) | set(tile_forests)
@@ -4463,6 +4481,8 @@ def _run_pipeline(opts, hooks):
             try:
                 import terrain_write
                 terrain_write.write(*_shaped["doc"], out, log=hooks.log)
+                if _shaped.get("structures"):
+                    structures.write(*_shaped["structures"], _shaped["fc"], out, converter=_converter_version(), log=hooks.log)
             except Exception as e:
                 import traceback
                 hooks.log(f"(couldn't write msfs_terrain.geojson: {e})", "warning")

@@ -164,3 +164,54 @@ def ground(sites, terrain_at, taken, ways=None):
         if mine:
             done[run] = shapely.union_all(mine)
     return free
+
+
+WALL_M, PANEL_M, TWIN_M = 1.0, 0.3, 1.2    # a wall is so high; a panel so long; its other face, or a coping, is so near
+
+
+def walls(parts):
+    """[(line N x 2, tops, feet, 'left' or 'right': its low side, the surface the model draws there beside each stretch, or None)] of the retaining walls a terrace model draws, from their own faces:
+    [(points MSL, triangles)] of one place. What has the same ground on both sides (a fence, a parapet) is none"""
+    T = np.concatenate([w[t] for w, t in parts if len(t)]); n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); size = np.linalg.norm(n, axis=1)
+    steep, flat = T[(size > 1e-6) & (np.abs(n[:, 2]) < 0.3 * size)], T[(size > 1e-6) & (np.abs(n[:, 2]) > LEVEL * size)]
+    if not len(steep) or not len(flat):
+        return []
+    span = {}                                                                # a place on the map -> the lowest and highest point of the faces there
+    ends = set(); key = lambda q: (round(float(q[0]) * 20), round(float(q[1]) * 20))
+    for t in steep:
+        d = np.hypot(*(t[:, None, :2] - t[None, :, :2]).transpose(2, 0, 1)); i, j = np.unravel_index(int(d.argmax()), (3, 3))
+        for q in t:
+            a = span.get(key(q)); span[key(q)] = (min(q[2], a[0]), max(q[2], a[1])) if a else (q[2], q[2])
+        if d[i, j] >= PANEL_M and key(t[i]) != key(t[j]):
+            ends.add(tuple(sorted((key(t[i]), key(t[j])))))
+    tree = shapely.STRtree(shapely.polygons(flat[:, :, :2])); m = np.cross(flat[:, 1] - flat[:, 0], flat[:, 2] - flat[:, 0])
+
+    def surface(q, top):
+        """the highest level face at q that is not a roof over the wall"""
+        k = tree.query(shapely.Point(q), predicate='intersects'); z = flat[k, 0, 2] - ((q - flat[k, 0, :2]) * m[k, :2]).sum(1) / m[k, 2]; z = z[z < top + OVER_M]
+        return float(z.max()) if len(z) else -np.inf
+    found = []
+    for a, b in ends:
+        (f0, t0), (f1, t1) = span[a], span[b]; p, q = np.array(a) / 20, np.array(b) / 20; d = q - p; size = float(np.hypot(*d))
+        if min(t0 - f0, t1 - f1) < WALL_M:
+            continue
+        side = np.array([-d[1], d[0]]) / size; mid, top = (p + q) / 2, (t0 + t1) / 2; left, right = (max(surface(mid + s * r * side, top) for r in (1.0, 2.0, 3.0)) for s in (1, -1))
+        if max(left, right) < min(f0, f1) + WALL_M or abs(left - right) < WALL_M:
+            continue
+        found.append((size * (top - (f0 + f1) / 2), p, q, (t0, t1), (f0, f1), left < right, min(left, right)))
+    out, kept = [], []                                                       # each wall once: not its back, nor its coping
+    for _, p, q, top, foot, low_left, below in sorted(found, key=lambda f: -f[0]):
+        if not low_left:                                                     # all with the low side on their left
+            p, q, top, foot = q, p, top[::-1], foot[::-1]
+        line = shapely.LineString([p, q]); inner = line.interpolate([0.2, 0.5, 0.8], normalized=True)
+        if any(o.distance(shapely.MultiPoint(inner)) < TWIN_M and all(o.distance(c) < TWIN_M for c in inner) for o in kept):
+            continue
+        kept.append(line); out.append((p, q, top, foot, below if np.isfinite(below) else None))
+    after = {key(p): k for k, (p, *_) in enumerate(out)}; firsts = {key(p) for p, *_ in out} - {key(q) for _, q, *_ in out}; done, lines = set(), []
+    for k in sorted(range(len(out)), key=lambda k: key(out[k][0]) not in firsts):    # panels that follow one another are one wall
+        run = []
+        while k is not None and k not in done:
+            done.add(k); run.append(out[k]); k = after.get(key(out[k][1]))
+        if run:
+            lines.append((np.array([r[0] for r in run] + [run[-1][1]]), [r[2][0] for r in run] + [run[-1][2][1]], [r[3][0] for r in run] + [run[-1][3][1]], 'left', [r[4] for r in run]))
+    return lines

@@ -33,6 +33,15 @@ class TestModels(unittest.TestCase):
             self.assertLess(np.abs(h - (want - M.CLEAR_M)).max(), 0.15)
             self.assertTrue(all(abs(g.distance(shapely.LineString([(w, 0), (w, 60)]))) > M.GAP_M - 0.01 for w in (20, 40)))      # the walls are gaps
 
+    def test_a_wall_and_its_low_side(self):
+        # two terraces, 70 and 63, and the wall between them, drawn down to 58 under the lower one: its foot is not the ground beside it
+        wall = (np.array([(10, 0, 58), (10, 30, 58), (10, 30, 70.3), (10, 0, 70.3)], float), np.array([(0, 1, 2), (0, 2, 3)]))
+        parts = [sheet(-20, 0, 10, 30, 70), sheet(10, 0, 40, 30, 63), wall]
+        (line, tops, feet, side, low), = M.walls(parts)
+        self.assertEqual((sorted({round(float(x), 2) for x, _ in line}), set(tops), set(feet), side), ([10.0], {70.3}, {58.0}, 'left')); self.assertEqual(low, [63.0])
+        d = line[-1] - line[0]; self.assertLess(d[1], 0)                      # the low side, east, on its left
+        self.assertEqual(M.walls([sheet(-20, 0, 40, 30, 63), wall]), [])      # a fence
+
     def test_what_is_no_ground(self):
         steps = [sheet(0, 0, 60, 60, 50.0)]
         self.assertEqual(M.ground({'roof': [sheet(0, 0, 60, 60, 80.0)]}, self.hill, self.none), [])                          # over the terrain

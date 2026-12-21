@@ -321,8 +321,8 @@ class Seats:
                 known[:] = True                                              # the plainest answer stands
             score = np.where(known, score, 0.0); best = at[score.argmax()]; rest = score[np.abs(at - best) > 1.0].max()
             if score.max() >= self.LEAST_M2 and (score.max() >= self.CLEAR * rest and score.max() >= self.SHARE * a.sum() or abs(ends - best) < self.ENDS_M):
-                self.sure = True
-                return float(best)
+                self.sure = True; k = np.abs(d - best) <= self.SAME_M; run = np.cumsum(a[order][k])          # best is only where the search first held them all
+                return float(d[k][np.searchsorted(run, run[-1] / 2)])
         z = self._feet(tris, guess)
         if z is None and over >= self.LEAST_M2:                              # one height all round the origin, far from X-Plane's terrain
             beside = self._round(parts, self.BESIDE_M)
