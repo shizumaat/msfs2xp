@@ -883,21 +883,30 @@ def build(fc, icao, tiles, apt_lines, gates=(), log=print, terrain=None, facades
                 run = []
         return runs
     held = shapely.union_all([polys[i] for i in range(len(pieces)) if not isinstance(group(i), tuple)]).buffer(2 * JOIN_M) if ONE_UNIT else None
+    # ground under a building where the author shaped none would be the converter's own idea, by the building's height: none is written
+    # (KMRY's terminal had 2.5 m of it in its ground floor). msfs_structures.json says how high the building stands
+    made_up = {i for i, (g, s, kind) in enumerate(pieces) if ONE_UNIT and s.kind == 'building' and not hasattr(s, 'how') and not np.isnan(s.z(np.zeros((1, 2)))[0])}
+    if made_up:
+        log(f'MSFS terrain 2: no ground written under {len(made_up)} buildings the package has none for')
     for i, (g, s, kind) in enumerate(pieces):
         if isinstance(group(i), tuple):          # free ground beside the unit: a gap between them, which the terrain fills
             for h in [h for p in P._polygons(g.difference(held)) for h in P._no_holes(p)]:
                 add(kind, group(i), np.array(h.exterior.coords), None, z=None)
             continue
         q = np.array(g.exterior.coords); z = s.z(q)
+        if i in made_up:
+            continue
         add(kind, group(i), q, None, z=None if np.isnan(z[0]) else round(float(z[0]), 3), **({'z_from': s.how} if hasattr(s, 'how') else {})) if kind == 'pad' else add(kind, group(i), q, z)
     for i, j in pairs:
+        if i in made_up or j in made_up:
+            continue
         others = shapely.union_all([polys[k] for k in tree.query(polys[i].buffer(1.0)) if k not in (i, j)] or [Polygon()]) if ONE_UNIT else None
         for r, top, low, side in _walls(polys[i], pieces[i][1].z, polys[j], pieces[j][1].z, others):
             add('wall', group(i), r, top, foot=[round(float(x), 3) for x in low], low=side, thickness_m=WALL_M, flush=False)
     edge = off.boundary.buffer(0.05); wide = off.buffer(-1.0).buffer(0.9) if ONE_UNIT else off
     edges = collections.defaultdict(list)
     for i, (g, s, kind) in enumerate(pieces):
-        if np.isnan(s.z(np.zeros((1, 2)))[0]):
+        if i in made_up or np.isnan(s.z(np.zeros((1, 2)))[0]):
             continue                                         # its level is not the package's, so neither is the pavement's there
         ends = [c for c in _chains(g.boundary.intersection(edge).difference(cover))]
         if ONE_UNIT:                     # only where pavement lies beyond: not a sliver of it between two of the author's pieces (KDFW)

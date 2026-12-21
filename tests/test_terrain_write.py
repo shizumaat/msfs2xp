@@ -176,6 +176,14 @@ class TestAirsideOnly(unittest.TestCase):
         reach = shapely.union_all(list(lanes)) if lanes else E
         return W._airside_only(stack, paved, strips or E, list(lanes), reach, cover or E, solid or E)
 
+    def test_no_ground_is_made_up_under_a_building_the_author_shaped_none_for(self):
+        # KMRY: 2.5 m of it stood in the terminal's ground floor
+        fc, objects, apt = airport(); objects = objects + [('msl', 10, 20, 0, 101.0, *box(700, 700, 760, 740, 0, 12))]
+        doc, *_ = W.build(fc, 'TEST', {'a.dsf': objects}, apt, log=lambda m: None, terrain=lambda la, lo: 99.0); to_m = lambda q: np.array([[(x - 20) * K[0], (y - 10) * K[1]] for x, y, *_ in q])
+        for f in doc['features']:
+            c = f['geometry']['coordinates']; q = to_m(c[0] if f['geometry']['type'] == 'Polygon' else c)
+            self.assertFalse(((q > 690) & (q < 770)).all(1).any() and f['properties'].get('z') is not None, f['properties'])
+
     def test_what_goes_and_what_stays(self):
         import shapely
         apron, house = shapely.box(0, 0, 300, 200), shapely.box(100, 50, 160, 100); lane = shapely.LineString([(0, 150), (300, 150)])

@@ -89,7 +89,7 @@ class TestModels(unittest.TestCase):
                                        'objects': {'x.dsf': {'rows': 1, 'msl_rows': 1, 'fixed': {'1': [[0, 0]]}}} if fixed else {}}
         self.assertEqual(C.check(doc(f('floor', source='model'))), [])
         self.assertTrue(C.check(doc(f('floor', source='guess'))))
-        self.assertTrue(C.check(doc(f('floor', source='model'), fixed=True)))        # it may be left out, so no object may rest on it alone
+        self.assertEqual(C.check(doc(f('floor', source='model'), fixed=True)), [])      # msfs_structures.json gives the height of what has no ground of the author's
 
 
 if __name__ == '__main__':

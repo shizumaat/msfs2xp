@@ -38,6 +38,7 @@ DEEP_M = 3.0                # walls go no deeper under a floor that lies on the 
 FEET_MANY = 7               # feet on one height that need no other word
 WHOLE_N, WHOLE_SHARE = 20, 0.55  # feet of a whole complex that tell its height: so many, any other answer no more than that share of them
 CLEAR_ANSWER = 0.8          # an answer is clear when no other has this share of its votes (car parks repeat every storey)
+RUN_M, RUN_WIDE_M, RUN_OFF_M, RUN_SHARE = 1.5, 15.0, 0.75, 0.7     # a track or road runs on into another: its last metres, no wider there (a hall is), so near the other sideways, that share of them on one step
 JOINT_FAR_M = 3.0           # two models' own grounds may differ by so much
 ROOF_REACH_M, ROOF_M = 80.0, 0.5       # a road is a ceiling for filled ground where the author's ground so near is as high as this under it
 ROAD_M2 = 20.0              # the smallest piece of one
@@ -354,6 +355,63 @@ def _one_ground(ms, big, tied, entries):
                     tied.tie(i, its[0], float(np.median(z)) - z[0], alike)
 
 
+def _plan(T):
+    """The top of a model over the plan: (x, y of the first cell, heights by rows, cell size)"""
+    import terrain_models as M
+    T = T[np.abs(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])[:, 2]) > 1e-3]
+    if not len(T):
+        return 0.0, 0.0, np.zeros((0, 0)), M.CELL_M
+    lo, hi = T[:, :, :2].min((0, 1)), T[:, :, :2].max((0, 1)); u, v = np.floor(lo); nx, ny = (np.ceil((hi - [u, v]) / M.CELL_M) + 1).astype(int)
+    return u, v, M._raster(T, u, v, nx, ny) if nx * ny < 6e7 else np.zeros((0, 0)), M.CELL_M
+
+
+def _through(a, b, origin):
+    """How far the track a has to rise to run through the building b on its floor: its top inside b against the one height nearly all of
+    b's feet are on (KDFW's Skylink depot). None where it does not run through, or the feet do not say"""
+    import shapely
+    f = feet(b, origin)
+    if not len(f):
+        return None
+    low = f[:, 2].min(); u, v, Z, cell = _plan(a)
+    if (f[:, 2] <= low + SAME_M).sum() < max(FEET_MANY, 0.5 * len(f)) or not Z.size:
+        return None
+    y, x = np.nonzero(np.isfinite(Z)); q = np.column_stack([u + (x + 0.5) * cell, v + (y + 0.5) * cell]); hull = shapely.MultiPoint(b.reshape(-1, 3)[:, :2]).convex_hull; shapely.prepare(hull); k = shapely.contains_xy(hull, q)
+    return float(low - np.median(Z[y[k], x[k]])) if k.sum() * cell ** 2 > RUN_WIDE_M * LONG_M / 2 else None
+
+
+def _runs_on(a, b, z_max=15.0):
+    """How far the long model a has to rise to run on into b where a ENDS: the surfaces of its last metres are b's, right there, by one
+    step. What a only passes over or under is no joint (KDFW's Skylink branch ends at the lower of two rails and passes under the upper
+    one, 5.5 m higher and of the same section). a, b: triangles. (step, share) or None"""
+    from scipy.spatial import cKDTree
+    p = a.reshape(-1, 3); mid = p[:, :2].mean(0); axis = np.linalg.svd(p[:, :2][::max(1, len(p) // 20000)] - mid, full_matrices=False)[2]; along, across = ((p[:, :2] - mid) @ axis.T).T
+    if np.ptp(along) < LONG_M or _plan(a)[2].size == 0 or np.isfinite(_plan(a)[2]).sum() * _plan(a)[3] ** 2 > 2 * RUN_WIDE_M * np.hypot(np.ptp(along), np.ptp(across)):
+        return None                                                              # a hall, not a track
+    best = None
+    for s in (1.0, -1.0):
+        k = along * s > (along * s).max() - RUN_M; tip = p[k]
+        if np.ptp(across[k]) > RUN_WIDE_M:
+            continue
+        lo, hi = tip[:, :2].min(0) - 0.01, tip[:, :2].max(0) + 0.01
+        A = _dense(a, lo, hi, 0.25, 2); A = A[((A[:, :2] - mid) @ axis[0]) * s > (along * s).max() - RUN_M] if len(A) else A
+        B = _dense(b, lo - RUN_OFF_M, hi + RUN_OFF_M, 0.25, 2)
+        if len(A) < 20 or len(B) < 20:
+            continue
+        steps, ks = [], []
+        for k, near in enumerate(cKDTree(B[:, :2]).query_ball_point(A[:, :2], RUN_OFF_M)):
+            d = np.unique((B[near, 2] - A[k, 2]).round(2)) if near else np.zeros(0); d = d[np.abs(d) < z_max]; steps += d.tolist(); ks += [k] * len(d)
+        if not steps:
+            continue
+        steps, ks = np.array(steps), np.array(ks); at = np.unique(steps.round(1)); share = np.array([len(np.unique(ks[np.abs(steps - x) < 0.15])) for x in at]) / len(A)
+        n = share.argmax(); other = share[np.abs(at - at[n]) > 1.0].max(initial=0.0)
+        if share[n] >= RUN_SHARE and other < CLEAR_ANSWER * share[n] and (best is None or share[n] > best[1]):
+            step = at[n]
+            for _ in range(4):
+                step = np.median(steps[np.abs(steps - step) < 0.15])
+            best = (float(step), float(share[n]))
+    return best
+
+
 def _joints(ms, big, tied):
     """Ties big models that touch or run on into one another: by the author's grounds where he gives both, else by the level faces they
     share (msfs_patch.joint_step, same_section), each counted from its own ground"""
@@ -374,8 +432,12 @@ def _joints(ms, big, tied):
         else:
             (c, u), (d, v) = faces(i), faces(j); step, how = None, None
             end = _same_end(a.T.reshape(-1, 3), b.T.reshape(-1, 3))
+            run = None if end else max(filter(None, (_runs_on(a.T, b.T), (lambda e: e and (-e[0], e[1]))(_runs_on(b.T, a.T)))), key=lambda e: e[1], default=None)
             if end:
                 step, how = end[0], 'same_end'
+            elif run:
+                fine = P.joint_step((c, u), (d, v)) if len(u) and len(v) else None
+                step, how = (fine, 'joint') if fine is not None and abs(fine - run[0]) < 2 * SAME_M else (run[0], 'runs_on')
             elif len(u) and len(v):
                 step, how = P.same_section((c, u), (d, v)), 'same_section'
                 if step is None:
@@ -392,6 +454,18 @@ def _joints(ms, big, tied):
         near = cKDTree(q).query(p + [0, 0, step], distance_upper_bound=0.6 if how in ('author', 'stands_on') else P.JOINT_REACH_M)[0]; n = int(np.isfinite(near).sum())
         if n >= 3:
             edge.append((0 if how == 'author' else 1 if how == 'same_end' else 2, -n, i, j, step, how, n))
+    ends = {i for *_, i, j, _, how, _ in edge if how == 'runs_on'}; ends |= {j for *_, i, j, _, how, _ in edge if how == 'runs_on' and ms[j].size < ms[i].size}
+    ends -= {i for *_, i, j, _, how, _ in edge if how == 'runs_on' and ms[j].size < ms[i].size}
+    kept = []
+    for e in edge:                                                               # where a track goes is told by its end, not by what it passes
+        i, j = e[2], e[3]
+        if e[5] == 'joint' and {i, j} & ends:
+            t, b = (i, j) if i in ends else (j, i); step = None if ms[b].known is not None or b in ends else _through(ms[t].T, ms[b].T, None)
+            if step is not None:
+                kept.append((*e[:4], step if t == i else -step, 'runs_through', e[6]))
+        else:
+            kept.append(e)
+    edge = kept
     size, sure = collections.defaultdict(float), collections.defaultdict(bool)
     for i, m in enumerate(ms):
         root = tied.find(i)[0]; size[root] = max(size[root], m.size); sure[root] |= m.known is not None and not m.stands
@@ -410,7 +484,7 @@ def _joints(ms, big, tied):
         to = tied.find(i)[0]; size[to] = max(size[g], size[h]); sure[to] = sure[g] or sure[h]
 
 
-def _dense(T, lo, hi, step=1.0):
+def _dense(T, lo, hi, step=1.0, digits=1):
     """Points along the triangles' edges in a box, `step` apart"""
     k = (T[..., :2].max(1) >= lo).all(1) & (T[..., :2].min(1) <= hi).all(1); T = T[k]
     if not len(T):
@@ -418,7 +492,7 @@ def _dense(T, lo, hi, step=1.0):
     a, b = T.reshape(-1, 3), T[:, [1, 2, 0]].reshape(-1, 3)
     n = np.minimum(np.ceil(np.linalg.norm(b - a, axis=1) / step).astype(int), 400) + 1; i = np.repeat(np.arange(len(a)), n)
     f = (np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)) / np.maximum(n[i] - 1, 1); q = a[i] + (b[i] - a[i]) * f[:, None]
-    return np.unique(q[(q[:, :2] >= lo).all(1) & (q[:, :2] <= hi).all(1)].round(1), axis=0)
+    return np.unique(q[(q[:, :2] >= lo).all(1) & (q[:, :2] <= hi).all(1)].round(digits), axis=0)
 
 
 def build(entries, rows, fc, doc, log=lambda m: None, solved=None):
@@ -766,7 +840,7 @@ def number_rows(entries, refs, texts):
         for obj, x, y, h, kind, z in dump_rows(text):
             tree, ns = trees.get((obj, kind), (None, None)); d, i = tree.query(point(float(x), float(y), float(h), float(z or 0.0)), k=min(8, len(ns))) if tree else (math.inf, 0)
             d, i = np.atleast_1d(d), np.atleast_1d(i)
-            if d[0] > 0.5:
+            if d[0] > 1.5:                                                         # in a pool as wide as its tile two places are 1.5 m apart (KDFW's fence)
                 raise ValueError(f'{name}: row {len(mine)} ({obj} at {y}, {x}) is none of the converter\'s objects')
             i = min((int(b) for a, b in zip(d, i) if a <= d[0] + 1e-3), key=lambda b: used[ns[b]]); used[ns[i]] += 1; mine.append(ns[i])
         out[name] = mine

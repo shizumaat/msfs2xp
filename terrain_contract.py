@@ -145,12 +145,10 @@ def check(doc, pack=None, airside=None, routes=None):
     level = {}
     for f in doc['features']:
         p = f['properties']
-        if p.get('kind') in GROUND and 'source' not in p:              # ground from a model may be left out: no structure rests on it alone
+        if p.get('kind') in GROUND and 'source' not in p:
             level.setdefault(p.get('structure'), []).append(p['kind'] == 'pad' and p.get('z') is None)
     for k in sorted({int(k) for d in doc.get('objects', {}).values() for k in d['fixed']}):
-        if k not in level:
-            bad.append(f'structure {k} has objects but no ground')
-        elif any(level[k]):
+        if any(level.get(k, ())):                                     # one without ground of the author's stands as msfs_structures.json says
             bad.append(f'structure {k} has objects of fixed height and a pad without one')
     to_m = metres(doc); ground, lines, decks = [], {'wall': [], 'contact': [], 'portal': []}, []
     for n, f in enumerate(doc['features']):

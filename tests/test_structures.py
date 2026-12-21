@@ -139,6 +139,22 @@ class Grouping(unittest.TestCase):
         a = Airport(plate(300, 300, 320, 320, 70)); a.put('one', 0, 0, track(0, 12, -100, 0), 0.0, 100, ground=(-400, 0)); a.put('two', 0, 0, track(10, 0, 0, 100), 0.0, 103, ground=(400, 0))
         st = a.build(); (s, m), (t, n) = of_model(st, 'one'), of_model(st, 'two'); self.assertIs(s, t); self.assertAlmostEqual(n['up'] - m['up'], 2.0, 1)
 
+    def test_a_track_joins_what_it_ends_at_not_what_it_passes_under(self):
+        # the lower rail ends at x = 0, where the branch begins; the upper one, of the same section, crosses 7 m higher
+        rails = both(box(-200, -4, 0, 4, 2, 3), box(6, -100, 14, 100, 9, 10)); a = Airport(plate(-220, -20, -190, 20, 100))
+        a.put('rails', 0, 0, rails, 0.0, 100, ground=(-200, 0)); a.put('branch', 0, 0, box(0, -4, 200, 4, 5.5, 6.5), 0.0, 101, ground=(900, 0))
+        st = a.build(); (s, m), (t, n) = of_model(st, 'rails'), of_model(st, 'branch'); self.assertIs(s, t); self.assertAlmostEqual(n['up'] - m['up'], -3.5, 1)
+
+    def test_a_hall_does_not_run_on(self):
+        tri = lambda b: b[0][b[1]][:, :, [0, 2, 1]] * [1, -1, 1]
+        end = tri(box(-200, -4, 0, 4, 2, 3)); self.assertAlmostEqual(X._runs_on(tri(box(0, -4, 200, 4, 5, 6)), end)[0], -3.0, 1)
+        self.assertIsNone(X._runs_on(tri(box(0, -40, 200, 40, 5, 6)), end)); self.assertIsNone(X._runs_on(tri(both(box(0, -4, 9, 4, 5, 6), box(9, -40, 200, 40, 5, 6))), end))
+
+    def test_a_track_through_a_building_tells_its_floor(self):
+        tri = lambda b: b[0][b[1]][:, :, [0, 2, 1]] * [1, -1, 1]
+        depot = tri(both(*(box(x, y, x + 9, y + 1, 3, 12) for x in range(50, 150, 10) for y in (-20, 19)))); self.assertAlmostEqual(X._through(tri(box(0, -4, 200, 4, 8, 9)), depot, None), -6.0, 2)
+        self.assertIsNone(X._through(tri(box(0, 40, 200, 48, 8, 9)), depot, None))
+
     def test_a_row_of_cars_as_long_as_a_house_stands_on_the_deck(self):
         a = Airport(plate(300, 300, 320, 320, 70)); a.put('garage', 0, 0, box(-60, -30, 60, 30, 0, 9), 0.0, 100, ground=(500, 0)); a.put('row', 0, 10, box(-20, -1, 20, 1, 0, 1.5), 6.0, 108)
         st = a.build(); (s, m), (t, n) = of_model(st, 'garage'), of_model(st, 'row'); self.assertIs(s, t); self.assertAlmostEqual(n['up'] - m['up'], 9.0, 2)
@@ -220,6 +236,12 @@ class File(unittest.TestCase):
         self.assertEqual(sorted(r['object'] for f in doc['follow'] for r in f['rows']), ['objects/bin.obj', 'objects/bush.obj'])
         self.assertEqual([(m['path'], m['has_row']) for s in doc['structures'] for m in s['members'] if m['model'] == 'train'], [(True, True)])
         self.assertEqual(doc['objects'][DSF]['rows'], 5)
+
+    def test_a_row_half_a_metre_off_in_a_pool_as_wide_as_its_tile(self):
+        a = Airport(plate(-50, -50, 50, 50, 102)); a.put('fence', 0, 0, None); a.put('fence', 3, 0, None); text = a.text()
+        for e in a.entries:
+            e['lat'] += 0.64 / K[1]
+        self.assertEqual(sorted(X.number_rows({DSF: a.entries}, a.refs(), {DSF: text})[DSF]), [0, 1])
 
     def test_the_check_names_a_lost_a_doubled_and_a_strange_row(self):
         doc, texts = self.made(); lost = copy.deepcopy(doc); gone = lost['follow'].pop()['rows'][0]['object']
