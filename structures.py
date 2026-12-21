@@ -440,6 +440,11 @@ def build(entries, rows, fc, doc, log=lambda m: None, solved=None):
         for m in ms:
             if m.point in at and m.known is None:
                 m.known, m.stands = float(z), {'rule': 'gates'}
+    decks = _decks(ms, big)
+    for point, (z, why) in _carried(ms, decks).items():                            # many cars, each on the author's ground, before one deck that looks level with it (KMRY's terminal)
+        for m in ms:
+            if m.point == point and m.known is None:
+                m.known, m.stands = z, why
     seats = P.Seats(fc)
     for point, js in _by_point(ms, big).items():
         if all(ms[i].known is None for i in js):
@@ -447,11 +452,6 @@ def build(entries, rows, fc, doc, log=lambda m: None, solved=None):
             for m in ms if z is not None else ():
                 if m.point == point:
                     m.known, m.stands = z, why
-
-    decks = _decks(ms, big); carried = _carried(ms, decks)
-    for m in ms:                                                                    # many cars beat a deck that looks level with ground somewhere
-        if m.point in carried and (m.known is None or m.stands):
-            m.known, m.stands = carried[m.point]
 
     def zero(root):
         """a group's zero, by its members on the author's ground"""
