@@ -55,7 +55,7 @@ class TestLines(unittest.TestCase):
         return apt_native._line_code(al.PaintedLine([], style=style, **kw))
 
     def test_styles(self):
-        self.assertEqual(self.code(10)[0], 1, 'the wide yellow line of lead-ins, not a runway hold')
+        self.assertEqual(self.code(10)[0], 51, 'the wide yellow line of lead-ins, in the code that shows in the sim')
         self.assertEqual([self.code(s)[0] for s in (5, 6, 19, 9)], [4, 4, 4, 6])
         self.assertIn(5, apt_native._PAINTED_REVERSED)
         self.assertNotIn(6, apt_native._PAINTED_REVERSED)

@@ -371,13 +371,14 @@ def colored_area(r, g, b):
     return 'blue'
 
 
-def decal_polygons(aprons, mats, tex_dir, polygons_dir, log=print):
-    """{(tile_lat, tile_lon): [DSF polygon dicts]} for the decal aprons, one dict per triangle, drawn by priority."""
+def decal_polygons(aprons, mats, tex_dir, polygons_dir, log=print, skip=()):
+    """{(tile_lat, tile_lon): [DSF polygon dicts]} for the decal aprons, one dict per triangle, drawn by priority; `skip`: ids
+    of those X-Plane paints itself."""
     maj = majority_surface(aprons, mats)
     out, done, n = {}, set(), 0
     for poly in sorted(aprons, key=lambda p: getattr(p, 'priority', 0)):
         kind, _ = classify(poly, mats, maj)
-        if kind != 'decal' or not poly.triangles or getattr(poly, 'opacity', 255) == 0:
+        if kind != 'decal' or id(poly) in skip or not poly.triangles or getattr(poly, 'opacity', 255) == 0:
             continue
         m = mats.get(poly.material)
         tex = None

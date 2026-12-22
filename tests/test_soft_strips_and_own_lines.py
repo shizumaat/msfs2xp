@@ -40,6 +40,24 @@ class SoftStrips(unittest.TestCase):
         self.assertEqual(a(100, 15), 0)                       # 14 m away, but not on pavement
 
 
+class RunwayPaint(unittest.TestCase):
+    """KSLC 14/32: the record asks for edges, dashes and aiming points, the package paints numbers and threshold stripes."""
+    def _layout(self, flags):
+        rw = SimpleNamespace(lat=LAT, lon=LON, heading_true=90.0, length_m=1000.0, width_m=46.0, marking_flags=flags)
+        self.piano, self.number = rect(-496, -22, 44, 44), rect(-440, -12, 25, 24)
+        others = [rect(-496, -60, 44, 44), rect(-22, -22, 44, 44), rect(-500, -23, 1000, 46), rect(-440, -2, 5, 4)]
+        return SimpleNamespace(runways=[rw], aprons=[self.piano, self.number] + others)
+
+    def test_the_packages_own_threshold_and_number_go(self):
+        lay = self._layout(0b10010101)
+        self.assertEqual(apt_native.runway_paint_twice(lay, lambda p: True), {id(self.piano), id(self.number)})
+        self.assertEqual(apt_native.runway_paint_twice(lay, lambda p: False), set())
+
+    def test_kept_where_the_record_does_not_leave_them_out(self):
+        for flags in (0, 0b10000000, 0b00110111):
+            self.assertEqual(apt_native.runway_paint_twice(self._layout(flags), lambda p: True), set())
+
+
 class OwnLines(unittest.TestCase):
     def _layout(self, painted_to):
         line = SimpleNamespace(style=10, look='', outline=0, lit=False, vertices=[_node(0, 0), _node(painted_to, 0)])

@@ -91,6 +91,12 @@ _LOOKS = {"yellow": (1, 2), "white": (20, 22), "red": (30, 32)}
 _PLAIN_STYLES = (0, 1, 2, 3, 4, 7, 8, 10, 12, 13, 15, 16, 17, 18)     # not the holds and boundaries
 
 
+# X-Plane's plain single yellow line. Never written: at KMFR and KSLC Noah's X-Plane drew every other code and none of
+# these (every long taxiway centre and stand lead-in of code 1 absent beside bordered ones that showed; cause unknown).
+_PLAIN_YELLOW = 1
+_CENTRE_LINE = _PLAIN_YELLOW + 50
+
+
 def _line_code(pl):
     """(apt.dat line code, light code when lit) of a painted line, or None"""
     code = _PAINTED.get(pl.style)
@@ -100,7 +106,7 @@ def _line_code(pl):
     if pl.look in _LOOKS and pl.style in _PLAIN_STYLES and not (pl.look == "yellow" and line in _YELLOW_LINES):
         line = _LOOKS[pl.look][pl.style in _DASHED]
         light = light if pl.look == "yellow" else 0
-    if pl.outline and line < 15:
+    if line < 15 and (pl.outline or line == _PLAIN_YELLOW):
         line += 50                                   # the same line with a black border
     return line, light
 
@@ -285,6 +291,35 @@ def _marking_code(flags):
     return 0
 
 
+_SHOULDER_BIT = 1 << 7                               # edge pavement: says nothing about paint
+_THRESHOLD_AND_NUMBER = (1 << 1) | (1 << 5)
+
+
+def runway_paint_twice(layout, is_decal):
+    """ids of the aprons that are the package's own threshold stripes and runway numbers, on runways whose record asks the
+    sim for other markings but not for those two (KSLC 14/32). X-Plane's marking codes always include both, so the
+    package's would lie beside X-Plane's."""
+    out = set()
+    for rw in layout.runways:
+        paint = rw.marking_flags & ~_SHOULDER_BIT
+        if not paint or paint & _THRESHOLD_AND_NUMBER or not (rw.length_m > 1.0 and rw.width_m > 0.0):
+            continue
+        plane, h = _Plane(rw.lat, rw.lon), math.radians(rw.heading_true)
+        s, c = math.sin(h), math.cos(h)
+        for poly in layout.aprons:
+            at = [(x * s + y * c, x * c - y * s) for x, y in (plane.xy(*v) for v in poly.vertices)]
+            if not at:
+                continue
+            along, across = [a for a, _ in at], [b for _, b in at]
+            wide = max(across) - min(across)
+            if (abs(max(across) + min(across)) < 6.0 and 0.35 * rw.width_m < wide <= 1.05 * rw.width_m
+                    and max(along) - min(along) < 70.0
+                    and min(abs(a) for a in along) > rw.length_m / 2.0 - 130.0
+                    and max(abs(a) for a in along) < rw.length_m / 2.0 + 5.0 and is_decal(poly)):
+                out.add(id(poly))
+    return out
+
+
 def _runway_rows(layout, transparent, report, markings=True):
     rows, lights = [], []
     for rw in layout.runways:
@@ -307,7 +342,8 @@ def _runway_rows(layout, transparent, report, markings=True):
         # fork: MSFS 2024 records (KMFR, Jetbeam KPHX) leave every marking flag clear, and the sim still paints
         # the runway's standard markings, which no package draws itself: precision where the end has a precision
         # approach light system, non-precision otherwise
-        default_marks = not (transparent or not markings) and not rw.marking_flags
+        # (the edge pavement bit alone is no marking: KSLC 16L/34R had none at all)
+        default_marks = not (transparent or not markings) and not rw.marking_flags & ~_SHOULDER_BIT
         shoulder = 0 if transparent or not (rw.marking_flags & (1 << 7)) else (2 if surface == 2 else 1)
         row = (f"100 {rw.width_m:.2f} {surface} {shoulder} 0.25 {1 if rw.centre_lights else 0} "
                f"{min(rw.edge_lights, 3)} 0")
@@ -432,7 +468,7 @@ def _path_centre_lines(layout, plane, report, also=(), tol=3.0):
         if covered >= 2:
             report["centre lines already painted"] = report.get("centre lines already painted", 0) + 1
             continue
-        rows += _linear_feature(p.name or "Taxiway centre line", [nodes[a], nodes[b]], 1, 101 if p.centre_lit else 0)
+        rows += _linear_feature(p.name or "Taxiway centre line", [nodes[a], nodes[b]], _CENTRE_LINE, 101 if p.centre_lit else 0)
         report["taxi path centre lines"] = report.get("taxi path centre lines", 0) + 1
     return rows
 

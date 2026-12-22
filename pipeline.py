@@ -3697,10 +3697,20 @@ def _run_pipeline(opts, hooks):
                 def apron_surface(poly, _a=_by_bake, _b=_by_material, _off=_blended):
                     s = _a(poly.vertices) if _a and id(poly) not in _off else None
                     return s if s is not None else _b(poly)
+                _quads = [apt_native._runway_quad(r) for r in native_airport_layout.runways]
+                _covers = getattr(traced_pavement, "covers", None)
+                _twice = ()
+                if not (_covers and _quads and _covers(_quads)):          # X-Plane draws the runway markings
+                    _maj = ground_materials.majority_surface(_aprons, _mats)
+                    _twice = apt_native.runway_paint_twice(
+                        native_airport_layout, lambda p: ground_materials.classify(p, _mats, _maj)[0] == "decal")
+                    if _twice:
+                        hooks.log(f"Runway markings: {len(_twice)} painted number(s)/threshold(s) left to X-Plane's own.", "info")
                 for _made in (ground_wash.polygons(_aprons, _mats, _blended, tex_dir, polygons_dir, log=hooks.log),
                               ground_materials.line_polygons(native_airport_layout.painted_lines, _mats, tex_dir, polygons_dir,
                                                              log=hooks.log),
-                              ground_materials.decal_polygons(_aprons, _mats, tex_dir, polygons_dir, log=hooks.log)):
+                              ground_materials.decal_polygons(_aprons, _mats, tex_dir, polygons_dir, log=hooks.log,
+                                                              skip=_twice)):
                     for _k, _polys in _made.items():
                         baked_polygons[_k] = baked_polygons.get(_k, []) + _polys
             except Exception as e:
