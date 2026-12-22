@@ -1368,12 +1368,25 @@ def _seg_dist(p, a, b):
     return math.dist(p, (a[0] + t * vx, a[1] + t * vy)), t
 
 
-def _widen_for_stands(edges, layout, nodes, plane):
+def _runway_users(layout, stock_block):
+    """{normal runway end name: traffic types} the written ATC flows land or depart on it; {} without flows."""
+    users = {}
+    for row in _flow_rows(layout, stock_block):
+        f = row.split()
+        if f[0] in ("1100", "1110") and len(f) >= 5:
+            users.setdefault(_norm_rwy(f[1]), set()).update(f[4].split("|"))
+    return users
+
+
+def _widen_for_stands(edges, layout, nodes, plane, runways=(), users=None):
     """MSFS path widths don't limit aircraft size, but X-Plane's do: a stand
     whose only way to a runway includes a narrower path would shut its
-    aircraft in (KDFW: a 9 m path past four D stands). For each stand that
-    can't reach a runway on paths of its size, widen the narrow paths on its
-    shortest way out (fewest narrow metres first) to the stand's size."""
+    aircraft in (KDFW: a 9 m path past four D stands; KSLC: two short 'M'
+    paths cut every D stand off from runway 17/35). For each stand and each
+    runway its traffic uses (`users`, from _runway_users; every runway without
+    flows), widen the narrow paths on the shortest way between them (fewest
+    narrow metres first) to the stand's size. `runways`: the runways that the
+    edges' runway numbers count."""
     import heapq
     n_points = len(layout.taxi_points)
     xy = [plane.xy(*n) for n in nodes]
@@ -1381,39 +1394,55 @@ def _widen_for_stands(edges, layout, nodes, plane):
     for e, (a, b, *_r) in enumerate(edges):
         adj.setdefault(a, []).append(e)
         adj.setdefault(b, []).append(e)
-    runway_nodes = {n for a, b, kind, *_r in edges if kind == "runway" for n in (a, b)}
+    runway_nodes = {}
+    for a, b, kind, _name, ri in edges:
+        if kind == "runway":
+            runway_nodes.setdefault(ri, set()).update((a, b))
+    traffic = {}   # runway number -> traffic types, None for any
+    for ri in runway_nodes:
+        if users and ri is not None and ri < len(runways):
+            rw = runways[ri]
+            types = users.get(_norm_rwy(rw.primary.name), set()) | users.get(_norm_rwy(rw.secondary.name), set())
+            if types:
+                traffic[ri] = types
+    if not traffic:
+        traffic = {ri: None for ri in runway_nodes}
     edges = list(edges)
 
     def size_ok(kind, cls):
         return kind == "runway" or not kind.startswith("taxiway_") or kind[-1] >= cls
+    stands = {}
     for k, stand in enumerate(layout.parkings):
-        start = n_points + k
-        if start not in adj or not is_aircraft_stand(stand.kind):
-            continue
-        cls = _width_class_from_span(stand.radius_m * 2.0)
-        dist, prev, pq, hit = {start: 0.0}, {}, [(0.0, start)], None
-        while pq:
-            d, x = heapq.heappop(pq)
-            if d > dist[x]:
+        if n_points + k in adj and is_aircraft_stand(stand.kind):
+            stands.setdefault(_width_class_from_span(stand.radius_m * 2.0), []).append(
+                (n_points + k, set(_stand_traffic(stand).split("|"))))
+    # biggest first: what they open serves the smaller ones too
+    for cls in sorted(stands, reverse=True):
+        for ri, types in sorted(traffic.items(), key=lambda t: (t[0] is None, t[0] or 0)):
+            starts = [n for n, own in stands[cls] if types is None or own & types]
+            if not starts:
                 continue
-            if x in runway_nodes:
-                hit = x
-                break
-            for e in adj.get(x, ()):
-                a, b, kind, *_r = edges[e]
-                y = b if a == x else a
-                L = math.dist(xy[x], xy[y])
-                c = d + L + (0.0 if size_ok(kind, cls) else 1000.0 * L)
-                if c < dist.get(y, float("inf")):
-                    dist[y], prev[y] = c, e
-                    heapq.heappush(pq, (c, y))
-        y = hit
-        while y is not None and y in prev:
-            e = prev[y]
-            a, b, kind, name, ri = edges[e]
-            if not size_ok(kind, cls):
-                edges[e] = (a, b, f"taxiway_{cls}", name, ri)
-            y = a if b == y else b
+            dist, prev = {n: 0.0 for n in runway_nodes[ri]}, {}
+            pq = [(0.0, n) for n in sorted(dist)]
+            while pq:
+                d, x = heapq.heappop(pq)
+                if d > dist[x]:
+                    continue
+                for e in adj.get(x, ()):
+                    a, b, kind, *_r = edges[e]
+                    y = b if a == x else a
+                    L = math.dist(xy[x], xy[y])
+                    c = d + L + (0.0 if size_ok(kind, cls) else 1000.0 * L)
+                    if c < dist.get(y, float("inf")):
+                        dist[y], prev[y] = c, e
+                        heapq.heappush(pq, (c, y))
+            for y in starts:
+                while y in prev:
+                    e = prev[y]
+                    a, b, kind, name, r = edges[e]
+                    if not size_ok(kind, cls):
+                        edges[e] = (a, b, f"taxiway_{cls}", name, r)
+                    y = a if b == y else b
     return edges
 
 
@@ -1695,7 +1724,7 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
     edges = _join_near_misses(edges, nodes, plane)
     edges = _split_crossings(edges, nodes, plane)
     edges = _bridge_islands(edges, nodes, plane, layout)
-    edges = _widen_for_stands(edges, layout, nodes, plane)
+    edges = _widen_for_stands(edges, layout, nodes, plane, [g[0] for g in runway_geo], _runway_users(layout, stock_block))
     n_nodes = len(nodes)
 
     # Hot zones: from each runway's own edges, walk the network until a
@@ -1820,6 +1849,18 @@ def _gate_airlines(ident):
     return [(re.compile(k), v) for k, v in _json.loads(f.read_text()).items() if not k.startswith("_")]
 
 
+def _stand_traffic(p):
+    """X-Plane's traffic types for an MSFS stand (row 1300)."""
+    if p.kind == 0x07:
+        return "fighters"
+    if p.kind == 0x0B:
+        return "props"
+    for least, types in ((26.0, "heavy|jets"), (16.0, "jets|turboprops"), (9.0, "turboprops|props")):
+        if p.radius_m >= least:
+            return types
+    return "props|helos"
+
+
 def _ramp_rows(layout, report):
     rows = []
     by_name = _gate_airlines(getattr(layout, "ident", ""))
@@ -1840,18 +1881,7 @@ def _ramp_rows(layout, report):
         else:
             location, ops = "tie_down", "general_aviation"
         r = p.radius_m
-        if p.kind == 0x07:
-            types = "fighters"
-        elif p.kind == 0x0B:
-            types = "props"
-        elif r >= 26.0:
-            types = "heavy|jets"
-        elif r >= 16.0:
-            types = "jets|turboprops"
-        elif r >= 9.0:
-            types = "turboprops|props"
-        else:
-            types = "props|helos"
+        types = _stand_traffic(p)
         rows.append(f"1300 {p.lat:.8f} {p.lon:.8f} {p.heading % 360.0:.2f} {location} {types} {_text(name)}")
         # XXX: MSFS authors' "any airline" (mkstudios EFHK)
         airlines = " ".join(a.lower() for a in p.airlines if len(a) == 3 and a.isalpha() and a.isascii() and a.upper() != "XXX")
