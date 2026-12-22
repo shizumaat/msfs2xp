@@ -1043,8 +1043,19 @@ def follow_terrain(doc, tiles, follow):
     return order
 
 
+def put_stated(d, heights):
+    """heights: {row: metres over the ground, or None where the package says nothing} into one DSF's entry"""
+    d['stated_over_ground'] = {str(n): heights[n] for n in sorted(heights) if heights[n] is not None}; d.pop('height_unstated', None)
+    unknown = sorted(n for n in heights if heights[n] is None)
+    if unknown:
+        d['height_unstated'] = unknown
+
+
 def _renumber(doc, name, at):
-    """The rows of the outlines in one DSF, by {old row: new one}"""
+    """The rows of the outlines and of the stated heights in one DSF, by {old row: new one}"""
+    d = doc['objects'][name]
+    if 'stated_over_ground' in d:
+        put_stated(d, {at[int(n)]: v for n, v in d['stated_over_ground'].items()} | {at[n]: None for n in d.get('height_unstated', ())})
     for o in doc.get('model_outlines', ()):
         if o['tile'] == name:
             o['rows'] = sorted(at[n] for n in o['rows']); o['row'] = o['rows'][0]

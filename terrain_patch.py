@@ -11,6 +11,7 @@ The format stays terrain_contract's schema 2, with 'content': CONTENT and
           'model' on ground taken from a visible terrace model where the author shaped none (terrain_models.py), as before
   terrain what the fixed heights that count from X-Plane's ground were read from: {tiles: {DSF: [the files, in the order they are asked]}}
   heights_from {what the height of a fixed row counts from: how many rows}, solved_ground [[lon, lat, metres MSL]] of containers, from their gates
+  objects        beside terrain_contract's: stated_over_ground, height_unstated: see stated()
   model_outlines [{tile: DSF, row, rows: all its rows (one for each material), model, outline: [ring of [lon, lat]]}] of every large standing model at a fixed height
           (16 m or more): the outer rings of what it covers in plan, gaps under 0.5 m closed, inner courts filled. They are no ground and not among the features
   pavement, paths   what the package says of its paved ground and routes, without heights: see pavement()
@@ -145,9 +146,23 @@ def pavement(layout, mats=None):
 RECORD = {'flatten': 'terraforming polygon', 'ribbon': 'terraforming line', 'heightmap': 'terraforming line with a heightmap'}      # msfs_terraform.classify
 
 
-def build(fc, icao, tiles, apt_lines=(), log=print, bare=None, converter='', header=None, outlines=()):
+def stated(objects):
+    """{row: metres} of the rows at a fixed height (their place in objects) whose height the package gives over the ground, None for one it says nothing of; a row
+    that is missing is given in MSL (owner's XPTerrainBuilder, 2026-12-22: small ones count too). The metres are the placement's own altitude, before the lift of
+    the converted object and the ground it counts from. For a model attached to a container: the container's altitude and the model's offset in it, together,
+    over the ground under the container"""
+    out = {}
+    for n, o in enumerate(objects):
+        if o.get('msl') is not None:
+            s = o.get('_src') or {}
+            if s.get('stated') != 'msl':
+                out[n] = round(float(s['height']), 3) + 0.0 if s.get('stated') == 'agl' else None
+    return out
+
+
+def build(fc, icao, tiles, apt_lines=(), log=print, bare=None, converter='', header=None, outlines=(), heights=None):
     """The document, without the DSFs' sha256. fc: msfs_terraform.authored_ground's; tiles: {DSF: [row]} as terrain_write.rows gives them, whose heights stay as they
-    are; outlines: over_ground's, with 'tile' and 'rows' in tiles' order; header: more to say at the top of the file; apt_lines: only for where runways and taxi routes run, which no terrace is; bare(lat, lon) -> X-Plane's own ground, for the terraces"""
+    are; outlines: over_ground's, with 'tile' and 'rows' in tiles' order; heights: {DSF: stated()}; header: more to say at the top of the file; apt_lines: only for where runways and taxi routes run, which no terrace is; bare(lat, lon) -> X-Plane's own ground, for the terraces"""
     stack, origin = P.shapes(fc); fwd, back = P.metres(origin); feats = []
 
     def add(kind, xy, z, **more):
@@ -191,6 +206,8 @@ def build(fc, icao, tiles, apt_lines=(), log=print, bare=None, converter='', hea
                 else:
                     runs.append([n, n])
         fixed[name] = {'fixed': {'0': runs} if runs else {}}
+        if heights is not None:
+            W.put_stated(fixed[name], heights.get(name) or {})
     return {'type': 'FeatureCollection', 'schema': C.SCHEMA, 'content': C.AUTHOR, 'converter': converter, 'icao': icao, **(header or {}),
             'structures': [{'id': 0, 'name': 'the airport as its author made it'}], 'objects': fixed,
             'model_outlines': [{'tile': o['tile'], 'row': o['rows'][0], 'rows': o['rows'], 'model': o['model'],

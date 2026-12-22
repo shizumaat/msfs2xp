@@ -13,7 +13,8 @@ Placed from X-Plane's own library (lib/airport/...), seeded by the airport ident
            maintenance stairs, pickup or van, fuel trailer).
   sides    every converted building: now and then a dumpster or trash bin against a wall that does not face an apron.
 Every item stays on an apron polygon (sides: off the aprons), clear of taxiways (12 m of their centre lines), of the
-runway strips, of other objects and of each other. Nothing is placed where the package already has objects close by.
+runway strips, of other objects and of each other. Nothing is placed where the package already has objects close by; painted
+ground (a flat model) is no obstacle. A stand the author has equipped (EQUIPPED_N pieces on its apron) gets nothing more.
 """
 import hashlib
 import math
@@ -56,6 +57,8 @@ STAND = {
 HANGAR = [("tug", .5), ("towbar", .4), ("GPU", .3), ("stairs", .35), ("pickup", .35), ("van", .2), ("fuel truck", .15),
           ("cones", .3)]
 TAXI_CLEAR_M = 12.0
+FLAT_M = 0.15          # a model no higher than this is painted ground: things stand on it
+EQUIPPED_N, EQUIPPED_M = 3, 15.0     # this many pieces of the author's equipment this far outside a stand's radius: it is equipped
 STRIP_M = 75.0
 CAR_CLEAR_M = 25.0     # nothing within this of a parked car (car parks are landside)
 RAMP_REACH_M = 45.0    # apron items stand at most this far from a stand or a taxi path
@@ -155,6 +158,12 @@ def _plan(path, box, cache):
     return cache[path]
 
 
+def _is_equipment(box):
+    """the size of a cart, tug, loader or truck; not a person, a fence, a post or an aircraft"""
+    w, d = sorted((box[1] - box[0], box[3] - box[2]))
+    return w >= 0.8 and 1.2 <= d <= 14.0 and 0.8 <= box[4] <= 5.0
+
+
 def _rot(x, z, hdg):
     """object frame (x east at hdg 0, z south) -> local east/north"""
     h = math.radians(hdg)
@@ -225,6 +234,7 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
 
     occ = _Grid()
     cars = _Grid(40.0)
+    equipment = {}                                   # where the package has something the size of ramp equipment on the ground
     buildings = []
     cache, plans = {}, {}
     obj_numbers.boxes([Path(obj_dir) / f"{o['name']}.obj" for objs in dsf_tiles.values() for o in objs if o.get("name") and not o.get("library_path")])
@@ -241,6 +251,10 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
                 occ.add(x, y, 2.0)
                 continue
             x0, x1, z0, z1, ymax = box
+            if ymax <= FLAT_M:                       # KDFW's merged ground layers covered all 246 stands (2026-12-22)
+                continue
+            if _is_equipment(box) and abs(o.get("agl") or 0.0) < 1.0:
+                equipment[round(x), round(y)] = (x, y)
             if max(x1 - x0, z1 - z0) > WIDE_M:
                 cells, blocks = _plan(Path(obj_dir) / f"{o.get('name')}.obj", box, plans)
                 for px, pz in cells:
@@ -281,12 +295,17 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
         return False
 
     # stands
+    own = 0
     for i, s in enumerate(layout.parkings):
         fam = _family(s.kind)
         if fam is None:
             continue
         rng = random.Random(rng_root ^ (i * 7919))
         sx, sy = plane.xy(s.lat, s.lon)
+        reach_m = max(s.radius_m or 10.0, 5.0) + EQUIPPED_M
+        if sum(1 for x, y in equipment.values() if math.hypot(x - sx, y - sy) < reach_m and on_apron(x, y)) >= EQUIPPED_N:
+            own += 1
+            continue
         h = math.radians(s.heading)
         fx, fy = math.sin(h), math.cos(h)          # aircraft nose direction
         rx, ry = fy, -fx
@@ -383,6 +402,8 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
                 hdg = math.degrees(math.atan2(b[0] - a[0], b[1] - a[1]))
                 if try_place(item, cands, lambda x, y, hh=hdg: hh, apron=False):
                     break
+    if own:
+        log(f"{own} of {len(layout.parkings)} stand(s) have the package's own ramp equipment: none added there.", "info")
     if counts:
         log("Generic airport clutter from X-Plane's library (for MSFS objects that have no names): "
             + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())) + ".", "info")

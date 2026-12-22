@@ -46,10 +46,11 @@ ROAD_M2 = 20.0              # the smallest piece of one
 
 def source(p, model, lift, airport_alt):
     """What the package says of one placement: its own origin, the point its height counts from (a container's, for what is attached to
-    one), and that height: over MSFS's ground there ('agl'), or MSL. lift: how far its converted object's zero is over the model's own."""
+    one), and that height: over MSFS's ground there ('agl'), or MSL. lift: how far its converted object's zero is over the model's own.
+    stated: 'agl' or 'msl' as the record's own flag has it, None where nothing said so (kind is then taken for 'agl')"""
     height = float(p.get('height_offset') or 0.0); msl = p.get('is_agl') is False and airport_alt is not None
     return {'model': model, 'at': (p['lat'], p['lon']), 'ground_at': (p.get('ground_lat', p['lat']), p.get('ground_lon', p['lon'])), 'hdg': p.get('hdg', 0.0),
-            'kind': 'msl' if msl else 'agl', 'height': height + (airport_alt if msl else 0.0), 'lift': lift}
+            'kind': 'msl' if msl else 'agl', 'height': height + (airport_alt if msl else 0.0), 'lift': lift, 'stated': 'msl' if msl else 'agl' if p.get('is_agl') else None}
 
 
 class _Member:
