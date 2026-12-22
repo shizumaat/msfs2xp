@@ -46,5 +46,19 @@ class RampLights(unittest.TestCase):
         self.assertEqual(self.run_pack(8000, '')[0][4], 0)
 
 
+class LightShafts(unittest.TestCase):
+    def left(self, alpha, tall):
+        from PIL import Image
+        d = Path(tempfile.mkdtemp()); (d / 'o').mkdir(); (d / 't').mkdir()
+        Image.new('RGBA', (8, 8), (150, 150, 150, alpha)).save(d / 't' / 'a.png')
+        (d / 'o' / 'm.obj').write_text('\n'.join(['I', '800', 'OBJ', '', 'TEXTURE ../textures/a.png', 'TEXTURE_LIT ../textures/b.png',
+            'POINT_COUNTS 3 0 0 3', 'VT 0 0 0 0 1 0 0 0', f'VT {tall} 0 0 0 1 0 0 0', f'VT 0 {tall} 0 0 1 0 0 0', 'IDX 0', 'IDX 1', 'IDX 2',
+            'ATTR_blend', 'TRIS 0 3']))
+        x._drop_light_shafts(d / 'o', d / 't'); return 'TRIS' in (d / 'o' / 'm.obj').read_text()
+
+    def test_only_big_faint_glowing_meshes_go(self):
+        self.assertFalse(self.left(12, 20)); self.assertTrue(self.left(12, 1)); self.assertTrue(self.left(200, 20))
+
+
 if __name__ == '__main__':
     unittest.main()

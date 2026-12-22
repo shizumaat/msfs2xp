@@ -2595,9 +2595,54 @@ def apply(pack, log=lambda m, lvl='info': print(m)):
         return _apply(pack, log)
 
 
+# Light shafts modelled as a mesh (owner 2026-12-22, LPPT: "looks like a light cast texture in the air, which we don't want"): MK-STUDIOS hangs
+# seven cones from each apron mast down to the ground, a picture at most 5 % opaque that glows at night. MSFS adds that glow to the
+# scene; X-Plane draws the cones as surfaces. The mast's own lamps give the light. Small discs of the kind are lamp halos and stay.
+SHAFT_ALPHA, SHAFT_MIN_H, SHAFT_MIN_W = 32, 6.0, 6.0
+
+
+def _alpha_top(f):
+    try:
+        with Image.open(f) as im: return im.convert('RGBA').getchannel('A').getextrema()[1]
+    except Exception: return 255                                # a picture this reader has not: taken for a solid one
+
+
+def _is_shaft(p):
+    """the texture of an object that is see-through, glows at night and is as big as a light shaft, else None"""
+    tex = lit = None; blend = False; xyz = []
+    for l in p.read_text(errors='replace').splitlines():
+        if l.startswith('VT '):
+            if not (tex and lit): return None
+            xyz.append(l.split()[1:4])
+        elif l.startswith('TEXTURE '): tex = l[8:].strip()
+        elif l.startswith('TEXTURE_LIT '): lit = True
+        elif l.startswith('ATTR_blend'): blend = True
+        elif l.startswith('ATTR_draped'): return None
+    if not blend or not xyz: return None
+    w, h, d = np.ptp(np.array(xyz, float), axis=0)
+    return tex.split('/')[-1] if h >= SHAFT_MIN_H and max(w, d) >= SHAFT_MIN_W else None
+
+
+def _drop_light_shafts(obj_dir, tex_dir):
+    """Objects that are nothing but light shafts draw nothing any more. Returns the count."""
+    files = sorted(obj_dir.glob('*.obj')); of = {}
+    for p, t in zip(files, finish_pool.each(_is_shaft, [(p,) for p in files])):
+        if t: of.setdefault(t, []).append(p)
+    n = 0
+    for t, ps in of.items():
+        if _alpha_top(tex_dir / t) > SHAFT_ALPHA: continue
+        for p in ps:
+            L = p.read_text(errors='replace').splitlines()
+            p.write_text('\n'.join('POINT_COUNTS 0 0 0 0' if l.startswith('POINT_COUNTS') else l for l in L
+                                   if not l.startswith(('VT ', 'IDX', 'TRIS', 'TEXTURE'))) + '\n'); n += 1
+    return n
+
+
 def _apply(pack, log):
     pack = Path(pack); obj_dir, tex_dir = pack / 'objects', pack / 'textures'
     _write_glass_textures(tex_dir); _covers.clear(); _furnished.clear(); _centres.clear(); _looks.clear()
+    shafts = _drop_light_shafts(obj_dir, tex_dir)
+    if shafts: log(f'XP rules: {shafts} object(s) that paint light shafts in the air dropped.', 'info')
     glass = inner = solid = 0; lit_used = {}; looks = {}; pieces = {}
     files = sorted(obj_dir.glob('*.obj'))
     for p, (is_solid, lits, look) in zip(files, finish_pool.each(_first_look, [(p,) for p in files])):
