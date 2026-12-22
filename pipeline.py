@@ -4230,7 +4230,8 @@ def _run_pipeline(opts, hooks):
                             _outlines.append({"tile": _at[0][0], "rows": [_n for _name, _n in _at if _name == _at[0][0]], "rings": _l["rings"],
                                               "model": (_l["objects"][0].get("_src") or {}).get("model") or _l["objects"][0].get("name")})
                     _doc = terrain_patch.build(_shaped["fc"], native_airport_layout.ident if native_airport_layout is not None else "", _rows, _lines,
-                                               log=lambda m: hooks.log(m, "info"), bare=_bare, converter=_converter_version(), outlines=_outlines, header={
+                                               log=lambda m: hooks.log(m, "info"), bare=_bare, converter=_converter_version(), outlines=_outlines,
+                                               heights={_name: terrain_patch.stated(_objs) for _name, _objs in zip(_rows, dsf_tiles.values())}, header={
                                                    "terrain": {"tiles": {_name: terrain_dem.terrain_source(xplane_root, _la + 0.5, _lo + 0.5)[-1:] for _name, (_la, _lo) in zip(_rows, dsf_tiles)}
                                                                if xplane_root is not None else {}},
                                                    "heights_from": dict(collections.Counter(_fixed_from(_o) for _objs in dsf_tiles.values() for _o in _objs if _o.get("msl") is not None)),

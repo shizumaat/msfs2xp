@@ -86,6 +86,27 @@ class TestPatch(unittest.TestCase):
         W.number_by_dsf(doc, {'a.dsf': ['y' if n == 2 else 'x' for n in order]}, {'a.dsf': [objects[n] for n in order]}, {'a.dsf': text})
         self.assertEqual(doc['model_outlines'][0]['rows'], [3])
 
+    def test_the_stated_height_of_every_fixed_row(self):
+        """over the ground: the package's own number, not the lifted one nor the ground's; MSL: not listed; nothing said: listed as such; and they follow the rows"""
+        import structures
+        import terrain_write as W
+        p = dict(lat=10.0, lon=20.0, hdg=0.0)
+        src = lambda **q: structures.source({**p, **q}, 'm', 0.7, 50.0)
+        objects = [{'msl': 107.7, '_src': src(height_offset=7.0, is_agl=True)}, {'agl': 1.0, '_src': src(height_offset=1.0, is_agl=True)}, {'msl': 58.7, '_src': src(height_offset=8.0, is_agl=False)},
+                   {'msl': 100.7, '_src': src(height_offset=-0.0, is_agl=True)}, {'msl': 100.7, '_src': src(height_offset=0.0)}, {'msl': 9.0}]
+        self.assertEqual(T.stated(objects), {0: 7.0, 3: 0.0, 4: None, 5: None})
+        self.assertIsNone(structures.source({**p, 'height_offset': 8.0, 'is_agl': False}, 'm', 0.0, None)['stated'])      # MSL, and no airport height to count it from
+        fc, _, apt = airport(); v = np.zeros((0, 3)); t = np.zeros((0, 3), int)
+        rows = [('msl' if 'msl' in o else 'agl', 10.0, 20.0 + n * 1e-3, 0.0, o.get('msl', 1.0), v, t) for n, o in enumerate(objects)]
+        doc, _ = self.make(fc, rows, apt, heights={'a.dsf': T.stated(objects)}); d = doc['objects']['a.dsf']
+        self.assertEqual((d['stated_over_ground'], d['height_unstated']), ({'0': 7.0, '3': 0.0}, [4, 5])); self.assertEqual(C.check(doc), [])
+        order = W.follow_terrain(doc, {'a.dsf': rows}, {})['a.dsf']; self.assertEqual(order, [0, 2, 3, 4, 5, 1])
+        self.assertEqual((d['stated_over_ground'], d['height_unstated']), ({'0': 7.0, '2': 0.0}, [3, 4]))
+        text = ['OBJECT_DEF x', 'OBJECT 0 20 10 0'] + ['OBJECT_MSL 0 %.9f %.9f %.3f 0' % (rows[n][2], rows[n][1], rows[n][4]) for n in reversed(order[:5])]
+        W.number_by_dsf(doc, {'a.dsf': ['x'] * 6}, {'a.dsf': [rows[n] for n in order]}, {'a.dsf': text})
+        self.assertEqual((d['fixed'], d['stated_over_ground'], d['height_unstated']), ({'0': [[1, 5]]}, {'3': 0.0, '5': 7.0}, [1, 2])); self.assertEqual(C.check(doc), [])
+        d['stated_over_ground']['0'] = 1.0; self.assertEqual(len(C.check(doc)), 1)
+
     def test_pavement_says_what_the_package_says_and_marks_our_class(self):
         import airport_layout as A
         ll = lambda x, y: at(x, y)[::-1]; box = lambda a, b, c, d: [ll(a, b), ll(c, b), ll(c, d), ll(a, d)]

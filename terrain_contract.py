@@ -15,6 +15,8 @@ A GeoJSON FeatureCollection; coordinates are [lon, lat] or [lon, lat, metres MSL
               agp, facades: how many of its rows are .agp and how many facades it has, all of them on the drawn terrain.
               fixed: every OBJECT_MSL row, once; they move with their structure, which always has ground. All others follow the drawn terrain. No row is left to
               XPTerrainBuilder to place.
+              stated_over_ground: {row: metres}, for each fixed row whose height the package gives over the ground: its own number, often 0 (for a model attached to
+              a container the container's and its offset in it, together). height_unstated: [row], where the package says nothing. Any other fixed row is given in MSL
 Every feature has properties.kind and properties.structure (an id):
   pad      Polygon, z: the ground under buildings; null where the package has none and nothing on
            it has a fixed height: XPTerrainBuilder picks the level. z_from: how a level the package does not give was found: 'joints'
@@ -140,6 +142,15 @@ def check(doc, pack=None, airside=None, routes=None):
             last = max(last, b)
         if len(rows) and sum(b - a + 1 for a, b, _ in rows) != d.get('msl_rows') or not rows and d.get('msl_rows'):
             bad.append(f"{name}: {d.get('msl_rows')} OBJECT_MSL rows, but {sum(b - a + 1 for a, b, _ in rows)} in structures")
+        if 'stated_over_ground' in d:
+            over = {int(n): v for n, v in d['stated_over_ground'].items()}; no = list(d.get('height_unstated', ())); runs = [(a, b) for a, b, _ in rows]
+            for n in [*over, *no]:
+                if not any(a <= n <= b for a, b in runs):
+                    bad.append(f'{name}: row {n} has a stated height but is not fixed')
+            if set(over) & set(no) or len(set(no)) != len(no):
+                bad.append(f'{name}: a row of height_unstated is listed twice')
+            if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in over.values()):
+                bad.append(f'{name}: a stated height is no number')
         if pack is not None:
             p = Path(pack) / name
             if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != d['sha256']:

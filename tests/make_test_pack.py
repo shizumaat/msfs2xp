@@ -61,7 +61,7 @@ def placed(core_at):
     objects, told = [], []
     for model, parts, (x, y), height, kind in MODELS:
         lon, lat = at(x, y); core = core_at(lat, lon) if kind == 'agl' else None
-        src = {'model': model, 'at': (lat, lon), 'ground_at': (lat, lon), 'hdg': 0.0, 'kind': kind, 'height': height, 'lift': 0.0}; entries = {}
+        src = {'model': model, 'at': (lat, lon), 'ground_at': (lat, lon), 'hdg': 0.0, 'kind': kind, 'height': height, 'lift': 0.0, 'stated': kind}; entries = {}
         for name, (v, _) in parts.items():
             o = {'name': name, 'lat': lat, 'lon': lon, 'hdg': 0.0, 'agl': 0.0 if kind == 'msl' or core else height, '_src': src, 'footprint_area': float(np.ptp(v[:, 0]) * np.ptp(v[:, 2]))}
             if kind == 'msl' or core:
@@ -84,7 +84,7 @@ def make(pack, log=print):
         rows = W.rows(tiles, None)
     (name, rs), = rows.items(); number = {id(o): n for n, o in enumerate(objects)}
     outlines = [{'tile': name, 'rows': sorted(number[id(o)] for o in g['objects']), 'rings': g['rings'], 'model': g['objects'][0]['_src']['model']} for g in large]
-    doc = terrain_patch.build(fc, 'TEST', rows, apt, log, bare=lambda la, lo: BARE, converter=pipeline._converter_version(), outlines=outlines, header={
+    doc = terrain_patch.build(fc, 'TEST', rows, apt, log, bare=lambda la, lo: BARE, converter=pipeline._converter_version(), outlines=outlines, heights={name: terrain_patch.stated(objects)}, header={
         'terrain': {'tiles': {}}, 'heights_from': dict(collections.Counter(pipeline._fixed_from(o) for o in objects if o.get('msl') is not None)), 'solved_ground': []})
     order = W.follow_terrain(doc, rows, {})[name]
     (pack / name).parent.mkdir(parents=True, exist_ok=True); dsf_compiler.build_dsf(*TILE, objects, pack / name)
