@@ -1140,6 +1140,10 @@ def _obj_lens_floods(q, tex_dir, sparse):
 # horizon toward the lower side (the apron; straight down when the ground around is level). Heads already carrying a flood
 # (macro lights, lamp-map lenses) within MAST_LIT_M are left alone.
 MAST_POLE_EXT_M, MAST_MIN_H_M, MAST_HEAD_EXT_M, MAST_ABOVE_M, MAST_LIT_M = 1.2, 6.0, 3.0, 5.0, 4.0
+# Heads on a bar (owner 2026-12-21: "a single light on a post with 4 lights"): MAST_BAR_HEADS or more unlit housings at one height
+# (MAST_BAR_DY_M), within MAST_BAR_M of the pole's axis at its top, each get their own flood unless a light is within
+# MAST_HEAD_LIT_M of that head. Lit heads are _light_lenses' work.
+MAST_BAR_M, MAST_BAR_HEADS, MAST_BAR_DY_M, MAST_HEAD_LIT_M = 3.0, 2, 0.5, 1.0
 # navaid masts, antennas, flags and interiors carry boxes on poles too
 MAST_NOT_RE = re.compile(r'(^|_)(ils|vor|dme)|glide|locali[sz]er|antenna|radar|windsock|flag|interior', re.I)
 
@@ -1176,9 +1180,10 @@ def _mast_piece(files):
     """_mast_heads for one model piece's files (pieces are independent: each writes only its own files). Returns the count."""
     files = [Path(q) for q in files]
     total = 0
-    geo, lit = {}, []
+    geo, lit, glowing = {}, [], set()
     for q in files:
         L = q.read_text(errors='replace').splitlines()
+        if any(l.startswith('TEXTURE_LIT') for l in L): glowing.add(q)
         rows = [l for l in L if l.startswith('VT ')]
         for l in L:
             if l.startswith('LIGHT_PARAM') and ('spot_params_sp' in l or 'full_custom_halo' in l):
@@ -1197,17 +1202,36 @@ def _mast_piece(files):
     cells = {(int(a), int(b)): float(y) for (a, b), y in zip(uk, top_y)}
     ground = float(allV[:, 1].min())
     comps = {q: _components(V, I) for q, (V, I) in geo.items()}
-    heads = [P for cs in comps.values() for P in cs
+    heads = [(P, q in glowing) for q, cs in comps.items() for P in cs
              if np.ptp(P[:, 1]) < 3.0 and 0.0 < max(np.ptp(P[:, 0]), np.ptp(P[:, 2])) <= MAST_HEAD_EXT_M]
     if not heads: return 0
-    hc = np.array([[P[:, 0].mean(), P[:, 1].min(), P[:, 2].mean(), max(np.ptp(P[:, 0]), np.ptp(P[:, 2]))] for P in heads])
+    hc = np.array([[P[:, 0].mean(), P[:, 1].min(), P[:, 2].mean(), max(np.ptp(P[:, 0]), np.ptp(P[:, 2])), g] for P, g in heads])
     add = {}
     for q, cs in comps.items():
         for P in cs:
             ext = max(np.ptp(P[:, 0]), np.ptp(P[:, 2])); h = np.ptp(P[:, 1])
             if h < MAST_MIN_H_M or ext > MAST_POLE_EXT_M or h < 6 * max(ext, 0.05): continue
             cx, cz, top = P[:, 0].mean(), P[:, 2].mean(), P[:, 1].max()
-            near = (np.hypot(hc[:, 0] - cx, hc[:, 2] - cz) < 0.5) & (np.abs(hc[:, 1] - top) < 1.5) & (hc[:, 3] > ext * 1.1)
+            off = np.hypot(hc[:, 0] - cx, hc[:, 2] - cz); level = np.abs(hc[:, 1] - top) < 1.5
+            near = (off < 0.5) & level & (hc[:, 3] > ext * 1.1)
+            bar = (off >= 0.5) & (off <= MAST_BAR_M) & level & (hc[:, 3] <= MAST_POLE_EXT_M) & (hc[:, 4] == 0)
+            if bar.sum() >= MAST_BAR_HEADS:                # heads on a bar: one height, each its own flood
+                y0 = np.median(hc[bar][:, 1]); bar &= np.abs(hc[:, 1] - y0) <= MAST_BAR_DY_M
+            if bar.sum() >= MAST_BAR_HEADS:
+                hs = [cells[k] for dx in range(-5, 6) for dz in range(-5, 6) if max(abs(dx), abs(dz)) >= 2
+                      and (k := (int(np.floor(cx / 2)) + dx, int(np.floor(cz / 2)) + dz)) in cells]
+                if hs and top - np.median(hs) >= MAST_ABOVE_M:
+                    for hx, hy, hz, _, _ in hc[bar]:
+                        if any(math.dist((a, b, c), (hx, hy, hz)) < MAST_HEAD_LIT_M for a, b, c in lit): continue
+                        d = (0.5 * (hx - cx) / max(np.hypot(hx - cx, hz - cz), 1e-6), -0.86603, 0.5 * (hz - cz) / max(np.hypot(hx - cx, hz - cz), 1e-6))
+                        cd = int(round(min(LENS_MAX_CD, max(LENS_MIN_CD, LENS_CD_PER_M2 * (hy - ground) ** 2)), -2))
+                        add.setdefault(q, []).append(
+                            f'LIGHT_PARAM spot_params_sp_pm {hx:.4f} {hy - 0.1:.4f} {hz:.4f} 1.0000 0.9300 0.8200 1 {cd}cd '
+                            f'{d[0]:.5f} {d[1]:.5f} {d[2]:.5f} {LENS_WIDTH:.4f}')
+                        add[q].append(f'LIGHT_PARAM spot_params_bb_pm {hx:.4f} {hy - 0.1:.4f} {hz:.4f} 1.0000 0.9300 0.8200 '
+                                      f'{LENS_BB_CD}cd {d[0]:.5f} {d[1]:.5f} {d[2]:.5f} {LENS_BB_WIDTH:.4f}')
+                        lit.append((hx, hy, hz))
+                    continue
             if not near.any(): continue
             ring = [(dx, dz, cells[k]) for dx in range(-5, 6) for dz in range(-5, 6) if max(abs(dx), abs(dz)) >= 2
                     and (k := (int(np.floor(cx / 2)) + dx, int(np.floor(cz / 2)) + dz)) in cells]
@@ -1597,6 +1621,11 @@ def _lens_centre(q, d, T, lit, taken=()):
 
 MAST_LENS_NITS = 1000          # GLOBAL_luminance of every stock flood_*.obj
 MAST_LENS_MIN_Y, MAST_LENS_NY, MAST_LENS_M = 6.0, (-0.97, -0.15), (0.3, 2.0)
+# a lens's least lit area: 0.08 m2 on a building, 0.03 on a mast. KPDX's concourse masts stand on the roof with four 0.3 x 0.15 m
+# heads (0.044 m2), so three of each four stayed dark (owner 2026-12-21). A small lens on a building counts where it stands free
+# like a mast head: open sky over it and SMALL_LENS_ABOVE_M over the surfaces around (garage ceilings, jetways, billboards
+# and tower cabs don't).
+MAST_LENS_LEAST_M2, BUILDING_LENS_M2, SMALL_LENS_ABOVE_M = 0.03, 0.08, 3.0
 MAST_MODEL_M, MAST_DOWN_WIDTH = 9.0, 0.17     # a model this slim is a mast; a straight-down lamp's glow shows out to 80 deg
 MAST_LENS_AT, STRAY_M = 0.2, 1.5        # a glow this near a lens is its own; one off every lens but this near one is a stray
 LIGHTS_ON = 'sim/graphics/scenery/percent_lights_on'
@@ -1720,7 +1749,8 @@ def _tilted_lenses(path, whole=None):
     N = -np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); A = np.linalg.norm(N, axis=1) / 2; N /= np.maximum(2 * A, 1e-12)[:, None]
     ext = whole if whole is not None else np.ptp(T.reshape(-1, 3), axis=0) if len(T) else np.zeros(3)
     mast = ext[1] >= MAST_LENS_MIN_Y and max(ext[0], ext[2]) <= min(MAST_MODEL_M, ext[1])
-    low, least, size_min = (-1.01, 0.03, 0.15) if mast else (MAST_LENS_NY[0], 0.08, MAST_LENS_M[0])
+    low, least, size_min = (-1.01, MAST_LENS_LEAST_M2, 0.15) if mast else (MAST_LENS_NY[0], MAST_LENS_LEAST_M2, MAST_LENS_M[0])
+    small = []
     k = np.where((lit >= LENS_LIT) & (N[:, 1] < MAST_LENS_NY[1]) & (N[:, 1] > low) & (A > 1e-5))[0]
     out = []
     if len(k):
@@ -1730,6 +1760,12 @@ def _tilted_lenses(path, whole=None):
             if size_min <= size <= MAST_LENS_M[1] and A[m].sum() >= least:
                 n = N[m[A[m].argmax()]]; f = m[N[m] @ n > 0.97]
                 out.append((m, (T[f].mean(1) * A[f][:, None]).sum(0) / A[f].sum(), n))
+                if not mast and A[m].sum() < BUILDING_LENS_M2: small.append(len(out) - 1)
+    if small:
+        piece = _piece(Path(path)); W = _piece_tris(Path(path).parent, piece) if piece else T
+        free = under_roof.standing([out[i][1] for i in small], W if len(W) else T)
+        drop = {i for i, (sky, up) in zip(small, free) if not sky or up is None or up < SMALL_LENS_ABOVE_M}
+        out = [x for i, x in enumerate(out) if i not in drop]
     return out, T, lit, A
 
 
@@ -2082,7 +2118,9 @@ def _aim_at_stands(pack, obj_dir):
 # only look inside one piece's geometry files, put a second flood and glow 0.15-1.4 m from each of the pack's own (ESSA: 390
 # of 461 added). An added light is dropped where, in at least half of its OBJ's placements, a light the pack itself placed
 # lies within OWN_LIGHT_M of it in the world.
-OWN_LIGHT_M = 3.0
+# 1.5 m since owner 2026-12-21 (KPDX concourse C): at 3 m the one light a package hangs on a mast's bar took the lights of the
+# heads beside it; ESSA's doubles were all within 1.4 m.
+OWN_LIGHT_M = 1.5
 
 
 def _light_lines(obj_dir):
