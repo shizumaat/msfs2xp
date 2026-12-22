@@ -3707,7 +3707,11 @@ def _run_pipeline(opts, hooks):
                         native_airport_layout, lambda p: ground_materials.classify(p, _mats, _maj)[0] == "decal")
                     if _twice:
                         hooks.log(f"Runway markings: {len(_twice)} painted number(s)/threshold(s) left to X-Plane's own.", "info")
-                for _made in (ground_wash.polygons(_aprons, _mats, _blended, tex_dir, polygons_dir, log=hooks.log),
+                import draped_ground
+                draped_ground.mark_painted_runways(dsf_tiles, obj_dir, native_airport_layout.runways, log=hooks.log)
+                # not where X-Plane paints the runway: its paint is part of the surface, and a layer would cover it
+                _bare = [apt_native._runway_quad(r) for r in native_airport_layout.runways if r.painted]
+                for _made in (ground_wash.polygons(_aprons, _mats, _blended, tex_dir, polygons_dir, log=hooks.log, runways=_bare),
                               ground_materials.line_polygons(native_airport_layout.painted_lines, _mats, tex_dir, polygons_dir,
                                                              log=hooks.log),
                               ground_materials.decal_polygons(_aprons, _mats, tex_dir, polygons_dir, log=hooks.log,
@@ -3723,7 +3727,8 @@ def _run_pipeline(opts, hooks):
         if dsf_tiles and apt_native.is_usable(native_airport_layout):
             try:
                 import draped_ground
-                draped_ground.mark_painted_runways(dsf_tiles, obj_dir, native_airport_layout.runways, log=hooks.log)
+                if not any(r.painted for r in native_airport_layout.runways):          # not marked with the material ground above
+                    draped_ground.mark_painted_runways(dsf_tiles, obj_dir, native_airport_layout.runways, log=hooks.log)
                 if opts.exclude_outside_photos:
                     draped_ground.clip_outside_photos(
                         dsf_tiles, obj_dir, apt_native.written_boundary(native_airport_layout, airport_boundary_points), log=hooks.log)

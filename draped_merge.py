@@ -187,6 +187,8 @@ def _draped_group_for_texture(texture, names=None, alpha_mode=None, area=None, d
         return _DRAPED_GROUP_SIGNS
     if role == "wear":          # ground_bake.pavement_sheets: over X-Plane's pavement, under every line
         return _DRAPED_GROUP_WEAR
+    if role == "paint":         # draped_ground.mark_painted_runways: over the runway, whatever share of its sheet is opaque
+        return _DRAPED_GROUP_LINES
     name = Path(texture).name.lower()
     if any(k in name for k in _GROUND_FILL_KEYWORDS):
         if _is_marking_model(names):

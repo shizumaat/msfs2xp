@@ -94,6 +94,17 @@ class DrapedGround(unittest.TestCase):
     def test_a_runway_the_package_paints(self):
         self.assertTrue(self._runway('white'))
         self.assertFalse(self._runway('dark'), 'tyre marks are no paint')
+
+    def test_that_paint_lies_over_the_runway(self):
+        import draped_merge
+        self._runway('white')
+        roles = [ir.ground_role for f in (self.dir / 'objects').glob('*.meshir.pkl') for ir in (mesh_ir.load(f),)]
+        self.assertEqual(roles, ['paint'])
+        for role, group in (('paint', 'markings'), (None, 'shoulders')):          # an opaque half made it a base layer
+            self.assertEqual(draped_merge._draped_group_for_texture('kslcrwynumak.dds', ['kslcrwynumakL'], 'MASK', 78000., True, .51,
+                                                                    role=role), group)
+
+    def test_edge_lines_alone(self):
         self.assertFalse(self._runway('white', ends=False), 'edge lines alone')
 
 

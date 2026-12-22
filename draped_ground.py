@@ -192,6 +192,9 @@ def mark_painted_runways(dsf_tiles, obj_dir, runways, log=print):
             t = _drawn(tex, ir.uvs[T[on]], a); t = t[t[:, 3] > 127]
             if len(t) and (t[:, :3].min(1) > 170).mean() >= PAINT_WHITE:
                 rw.painted = True; found.append(f'{rw.primary.name}/{rw.secondary.name}')
+                # half of KSLC's paint sheet is opaque, so it passed for a base layer and lay under the runway (owner 2026-12-22)
+                ir.ground_role = 'paint'
+                mesh_ir.save(ir, mesh_ir.sidecar_path_for(Path(obj_dir) / f"{e['name']}.obj"))
                 break
     if found:
         log(f"Runway markings: the package paints {', '.join(found)} itself; X-Plane's own are left off there.", 'info')

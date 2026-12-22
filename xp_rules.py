@@ -2543,6 +2543,9 @@ def _ids(q):
     return np.unique(q.reshape(-1, 3), axis=0, return_inverse=True)[1].reshape(-1, 3)
 
 
+DAY_GLASS = GLASS_TEX[:-4]
+
+
 def _one_side_each(p):
     """A pane modelled twice, back to back, in an object drawn from both sides: both copies lie at the same depth, so the first in the file
     covers the other, and in half of KSLC's panes that is a different copy for each of the two triangles. One half was then lit
@@ -2580,6 +2583,10 @@ def _one_side_each(p):
                 pair = np.stack([at_t[1:], at_t[:-1]], 1)[same]
                 turned = (np.einsum('ij,ij->i', unit[pair[:, 0]], unit[pair[:, 1]]) < -.999) & (size[pair].min(1) > 1e-3)
                 if turned.any(): twin[key[pair[turned, 0]]] = True
+            if DAY_GLASS in s:
+                # a pane modelled once shows its one normal from both sides: the middle of KSLC's concourse front faces inward and
+                # was lit as if seen from behind, beside two halves that were right (owner 2026-12-22). MSFS turns the normal.
+                twin[:] = True
             if twin.any():
                 n += int(twin.sum())
                 b1 = np.full(len(first), -1); b1[key[back][::-1]] = np.flatnonzero(back)[::-1]

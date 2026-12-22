@@ -110,6 +110,21 @@ class TestGround(unittest.TestCase):
         a = np.concatenate([np.asarray(Image.open(f))[..., 3].ravel() for f in self.tex.glob('ground_layer*.png')])
         self.assertGreater(a.max(), 100, 'a strip narrower than its fade still shows')
 
+    def test_layers_lie_over_a_runway_the_package_paints(self):
+        base, strip = rect(0, 0, 200, 200, priority=0), rect(50, 20, 1.5, 100, priority=1, fade_m=20.0)
+        kinds = ground_wash.split([base, strip], {})
+        at = lambda e, n: (LAT + n / M_LAT, LON + e / M_LON)
+        quad = [at(40, 0), at(40, 150), at(70, 150), at(70, 0)]
+        out = sum(ground_wash.polygons([base, strip], {}, kinds, self.tex, self.pol, lambda *a: None, runways=[quad]).values(), [])
+        group = lambda q: next(l.split()[1] for l in (self.pol / Path(q['pol_path']).name).read_text().splitlines() if 'LAYER_GROUP' in l)
+        over = [q for q in out if group(q) == 'runways']
+        self.assertEqual({group(q) for q in out}, {'taxiways', 'runways'})
+        P = np.array([[((x - LON) * M_LON, (y - LAT) * M_LAT) for x, y, *_ in q['points']] for q in over])
+        self.assertTrue((P[..., 0] > 39.5).all() and (P[..., 0] < 70.5).all() and (P[..., 1] < 150.5).all())
+        a, b = P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]; turn = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+        self.assertTrue((turn > 0).all(), 'wound as the squares'); self.assertAlmostEqual(turn.sum() / 2, 30 * 150, delta=60)
+        self.assertTrue(all(0 <= v <= 1.0001 for q in over for *_, s, t in q['points'] for v in (s, t)))
+
     def test_undrawn_apron(self):
         p = rect(0, 0, 50, 50, opacity=0)
         self.assertEqual(gm.apron_surface_fn([p], {})(p), gm.TRANSPARENT)

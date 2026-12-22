@@ -83,6 +83,14 @@ class WindowHalves(unittest.TestCase):
             out = p.read_text(); self.assertIn('ATTR_cull\nTRIS 0 12\nATTR_no_cull', out)
             p.write_text(text((0, 1, 2, 0, 2, 3)))            # both halves face the same way: left alone
             self.assertEqual(xp_rules._one_side_each(p), 0)
+            day = text((0, 1, 2, 0, 2, 3)).replace('POINT_COUNTS', 'TEXTURE ../textures/xpab_day_glass_384040e8.png\nPOINT_COUNTS')
+            p.write_text(day)                                 # a window: each pane gets its other side, with the normal turned
+            self.assertEqual(xp_rules._one_side_each(p), 2)
+            out = p.read_text(); self.assertIn('ATTR_cull\nTRIS 0 12\nATTR_no_cull', out)
+            n = [float(l.split()[6]) for l in out.splitlines() if l.startswith('VT ')]
+            idx = [int(w) for l in out.splitlines() if l.startswith('IDX') for w in l.split()[1:]]
+            self.assertEqual(sorted(n[i] for i in idx), [-1.0] * 6 + [1.0] * 6)
+            self.assertEqual(xp_rules._one_side_each(p), 0, 'nothing left to do')
 
 
 if __name__ == '__main__':

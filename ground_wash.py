@@ -162,8 +162,20 @@ def _square(tile_items, x0, y1, out, paved=()):
     return True
 
 
-def polygons(aprons, mats, kinds, tex_dir, polygons_dir, log=print):
-    """Blend the split() layers; {(tile_lat, tile_lon): [DSF polygon dicts]}"""
+def _on_runway(quad, box, m_lat, m_lon, tla, tlo):
+    """the part of a square (e0, n0, e1, n1; metres in its tile) on a runway [(lat, lon)], as triangles of (e, n)"""
+    import shapely
+    part = shapely.intersection(shapely.Polygon([((lo - tlo) * m_lon, (la - tla) * m_lat) for la, lo in quad]), shapely.box(*box))
+    if part.geom_type != 'Polygon' or part.area < 0.5:
+        return []
+    q = list(shapely.geometry.polygon.orient(part).exterior.coords)[:-1]          # counter-clockwise, as the squares
+    return [(q[0], q[i], q[i + 1]) for i in range(1, len(q) - 1)]            # a rectangle cut by a rectangle is convex
+
+
+def polygons(aprons, mats, kinds, tex_dir, polygons_dir, log=print, runways=()):
+    """Blend the split() layers; {(tile_lat, tile_lon): [DSF polygon dicts]}. X-Plane draws a runway over all pavement, so on the
+    `runways` (rings of (lat, lon)) the pavement layers are draped a second time, over the runway and under its paint: the author's
+    rubber and dirt lay hidden under KSLC's (owner 2026-12-22)."""
     from PIL import Image
     tex_dir, S, out, count, textures = Path(tex_dir), RES * PX, {}, 0, {}
     maj = gm.majority_surface(aprons, mats)
@@ -223,6 +235,12 @@ def polygons(aprons, mats, kinds, tex_dir, polygons_dir, log=print):
             a, b, c, d = [(tlo + e / m_lon, tla + n / m_lat, (e - x0) / S, (n - y0) / S)
                           for e, n in ((x0, y0), (ce, y0), (ce, cn), (x0, cn))]
             out.setdefault((tla, tlo), []).extend({'pol_path': pol, 'points': t} for t in ([a, b, c], [a, c, d]))
+            for quad in runways if want == 'layer' else ():
+                tris = _on_runway(quad, (x0, y0, ce, cn), m_lat, m_lon, tla, tlo)
+                if tris:
+                    over = pol_writer.write_pol_for_texture(polygons_dir, name, layer_group='runways', layer_offset=3)
+                    out[tla, tlo].extend({'pol_path': over, 'points': [
+                        (tlo + e / m_lon, tla + n / m_lat, (e - x0) / S, (n - y0) / S) for e, n in t]} for t in tris)
             count += 1
     if count:
         n = {k: sum(v == k for v in kinds.values()) for k in ('layer', 'stain')}
