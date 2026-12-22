@@ -40,6 +40,8 @@ class Stands(unittest.TestCase):
 
     def test_an_equipped_stand_gets_nothing_more(self):
         self.assertEqual(self.at_stand(("tug", 25, 0), ("tug", 25, 10), ("tug", -25, 0)), [])
+        self.assertEqual(self.at_stand(("tug", 0, 40), ("tug", 5, 40), ("tug", 10, 40)), [])            # waiting under the terminal
+        self.assertTrue(self.at_stand(("tug", 0, 55), ("tug", 5, 55), ("tug", 10, 55)))                   # the next gate's
 
     def test_people_or_one_tug_do_not_equip_a_stand(self):
         self.assertTrue(self.at_stand(("person", 25, 0), ("person", 25, 5), ("person", 25, 9)))
