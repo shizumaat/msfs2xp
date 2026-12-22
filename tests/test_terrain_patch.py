@@ -114,7 +114,16 @@ class TestPatch(unittest.TestCase):
         doc, _ = self.make(fc, rows, apt, heights={'a.dsf': {0: 1.0, 1: 2.0}}); d = doc['objects']['a.dsf']
         text = ['OBJECT_DEF x'] + ['OBJECT_MSL 0 20 10 100.000 0'] * 2                    # the DSF rounds both to one height
         W.number_by_dsf(doc, {'a.dsf': ['x'] * 2}, {'a.dsf': rows}, {'a.dsf': text})
-        self.assertEqual((d['fixed'], d['stated_over_ground']), ({'0': [[0, 1]]}, {'0': 1.0, '1': 2.0})); self.assertEqual(C.check(doc), [])
+        self.assertEqual((d['fixed'], sorted(d['stated_over_ground'].values())), ({'0': [[0, 1]]}, [1.0, 2.0])); self.assertEqual(C.check(doc), [])
+
+    def test_seats_back_to_back_keep_their_rows_through_the_dsfs_rounding(self):
+        import terrain_write as W
+        rng = np.random.default_rng(1); m = np.array([111320 * np.cos(np.radians(32.9)), 111132.0, 1.0, 1.0])
+        seats = np.array([(x * 0.6, y * 9 + side * 0.25, 5.0, side * 180.0) for x in range(30) for y in range(6) for side in (0, 1)]) / m + (-97.04, 32.9, 170.0, 90.0)
+        order = rng.permutation(len(seats)); rounded = seats[order] + rng.uniform(-1, 1, (len(seats), 4)) * (0.14, 0.14, 0.016, 0.01) / m
+        self.assertEqual(W._pairs(seats, rounded), order.tolist())
+        with self.assertRaises(ValueError):
+            W._pairs(seats, rounded + (0, 0, 3.0, 0))
 
     def test_pavement_says_what_the_package_says_and_marks_our_class(self):
         import airport_layout as A

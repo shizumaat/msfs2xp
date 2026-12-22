@@ -1099,6 +1099,22 @@ def rows(dsf_tiles, obj_dir):
     return out
 
 
+def _pairs(objects, rows):
+    """For each row [lon, lat, height, heading] of a DSF the number of its object in objects (the same four), one to one and at the least
+    distance in all: a DSF rounds by up to 0.15 m, and KDFW's seats stand 0.25 m apart, back to back. ValueError where that can't be done"""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import min_weight_full_bipartite_matching
+    from scipy.spatial import cKDTree
+    if len(objects) != len(rows):
+        raise ValueError('not as many')
+    a, b = np.asarray(objects, float), np.asarray(rows, float); o = a[0, :3].copy(); m = [111320.0 * math.cos(math.radians(o[1])), 111132.0, 1.0]
+    p, q = (a[:, :3] - o) * m, (b[:, :3] - o) * m
+    near = cKDTree(p).query_ball_point(q, 0.5, p=np.inf); r = np.repeat(np.arange(len(q)), [len(n) for n in near]); k = np.array([x for n in near for x in n], int)
+    turn = np.abs((a[k, 3] - b[r, 3] + 180.0) % 360.0 - 180.0) if len(k) else np.zeros(0)
+    cost = np.abs(p[k] - q[r]).sum(axis=1) + turn / 20.0 + 1e-3                                        # never 0: a matrix leaves those out
+    return min_weight_full_bipartite_matching(csr_matrix((cost, (r, k)), shape=(len(q), len(p))))[1].tolist()
+
+
 def number_by_dsf(doc, names, tiles, texts):
     """The rows of doc's structures as the finished DSFs have them: a tool that adds polygons to a DSF writes its objects in another
     order. names: {DSF: [its objects' paths]} and tiles in build's order, texts: {DSF: DSFTool's text of it}"""
@@ -1106,8 +1122,7 @@ def number_by_dsf(doc, names, tiles, texts):
         of = {n: int(k) for k, runs in doc['objects'][name]['fixed'].items() for a, b in runs for n in range(a, b + 1)}; src = collections.defaultdict(list)
         for n in of:
             src[names[name][n]].append(n)
-        src = {k: (np.array([[tiles[name][n][2], tiles[name][n][1], tiles[name][n][4]] for n in v]), v) for k, v in src.items()}
-        defs, pols, runs, count, msl, agp, fac, place = [], [], collections.defaultdict(list), 0, 0, 0, 0, {}
+        defs, pols, runs, count, msl, agp, fac, place, seen = [], [], collections.defaultdict(list), 0, 0, 0, 0, {}, collections.defaultdict(list)
         for line in text:
             w = line.split(None, 1)
             if not w:
@@ -1121,17 +1136,21 @@ def number_by_dsf(doc, names, tiles, texts):
             elif w[0] in ('OBJECT', 'OBJECT_AGL', 'OBJECT_MSL'):
                 f = w[1].split(); d = defs[int(f[0])]; agp += d.endswith('.agp')
                 if w[0] == 'OBJECT_MSL':
-                    at, ns = src[d]; off = np.abs(at - [float(x) for x in f[1:4]]) * [111320.0 * math.cos(math.radians(float(f[2]))), 111132.0, 1.0]
-                    # the nearest one that has no row yet: two of one object may stand millimetres apart (a container and a placement: KDFW)
-                    k = next((j for j in np.argsort(off.sum(axis=1), kind='stable') if ns[j] not in place and off[j].max() <= 0.5), None)
-                    if k is None:
-                        raise ValueError(f'{name}: row {count} ({d}) is none of the fixed objects')
-                    r = runs[str(of[ns[k]])]; msl += 1; place[ns[k]] = count
-                    if r and r[-1][1] == count - 1:
-                        r[-1][1] = count
-                    else:
-                        r.append([count, count])
+                    seen[d].append((count, [float(x) for x in f[1:5]])); msl += 1
                 count += 1
+        for d, found in seen.items():
+            ns = src.get(d, [])
+            try:
+                to = _pairs([[tiles[name][n][k] for k in (2, 1, 4, 3)] for n in ns], [q for _, q in found])
+            except ValueError:
+                raise ValueError(f'{name}: the {len(found)} fixed rows of {d} are not its {len(ns)} fixed objects') from None
+            place.update((ns[k], found[r][0]) for r, k in enumerate(to))
+        for n, c in sorted(place.items(), key=lambda q: q[1]):
+            r = runs[str(of[n])]
+            if r and r[-1][1] == c - 1:
+                r[-1][1] = c
+            else:
+                r.append([c, c])
         if msl != len(of) or count != len(names[name]):
             raise ValueError(f'{name}: {count} rows, {msl} fixed, expected {len(names[name])} and {len(of)}')
         _renumber(doc, name, place)
