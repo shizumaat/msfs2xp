@@ -129,7 +129,7 @@ def _obj_box(path, cache):
     return box
 
 
-WIDE_M, CELL_M, BLOCK_M = 40.0, 3.0, 40.0
+WIDE_M, CELL_M, BLOCK_M, GATE_WALL_M = 40.0, 3.0, 120.0, 90.0
 
 
 def _plan(path, box, cache):
@@ -314,6 +314,7 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
                 try_place(item, cands, lambda x, y, b=base: b)
 
     # hangars: the wall facing an apron
+    gates = [plane.xy(s.lat, s.lon) for s in layout.parkings if _family(s.kind) == "gate"]
     for j, (corners, disc) in enumerate(buildings):
         rng = random.Random(rng_root ^ (100003 + j * 104729))
         sides = list(zip(corners, corners[1:] + corners[:1]))
@@ -346,6 +347,8 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
                 continue
             if on_apron(mx + nx * 10, my + ny * 10) and (best is None or L > best[2]):
                 best = (a, b, L, nx, ny)
+        if best is not None and any(_seg_d(g, best[0], best[1]) < GATE_WALL_M for g in gates):
+            best = None                          # a terminal's wall at its gates: they have their own equipment
         wall_hdg = None
         if best is not None:
             a, b, L, nx, ny = best

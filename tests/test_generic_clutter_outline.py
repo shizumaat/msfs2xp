@@ -16,8 +16,8 @@ class Outline(unittest.TestCase):
         cells, blocks = g._plan(p, (0, 200, 0, 200, 9), {})
         self.assertTrue(any(abs(x - 100) < 3 and abs(z - 10) < 3 for x, z in cells))
         self.assertFalse(any(x > 30 and z > 30 for x, z in cells))
-        self.assertGreater(len(blocks), 6)
-        self.assertFalse(any(b[0] > 45 and b[2] > 45 for b in blocks))
+        self.assertGreater(len(blocks), 2)
+        self.assertFalse(any(b[0] > 25 and b[2] > 25 for b in blocks))
 
 
 if __name__ == '__main__':
