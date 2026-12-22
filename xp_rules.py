@@ -2174,6 +2174,14 @@ def _light_stands(pack, obj_dir):
     return len(S), int((before < GATE_LUX).sum()), int((after < GATE_LUX - .5).sum()), int((~reach).sum()), sum(map(len, new.values()))
 
 
+def light_stands(pack, log=print):
+    """after stand_points: a stand's point must be the aircraft's nose, X-Plane's, by then"""
+    r = _light_stands(Path(pack), Path(pack) / 'objects')
+    if r[0]:
+        log(f'Ramp lights: {r[1]} of {r[0]} stand(s) had under {GATE_LUX:g} lux on average, now {r[2]}, of which '
+            f'{r[3]} have no fixture of the package strong or near enough; {r[4]} lamp(s) set.', 'info')
+
+
 def _drop_floating_lamps(pack, obj_dir, shapes):
     """A building's lamp hanging FLOAT_MIN_Y up in the open sky with no surface of any placed model within FLOAT_CLEAR_M is an
     invisible area light of MSFS (KSLC's terminals: 277 warm ones 26 to 30 m over the gates, on no mast). Light comes from real fixtures
@@ -2653,10 +2661,6 @@ def _apply(pack, log):
         shapes = _placed_shapes(pack, obj_dir)
         seated, unhoused = _seat_lights_in_fixtures(Path(pack), obj_dir, shapes)
         lenses, lens_glows, strays = _light_lenses(Path(pack), obj_dir, shapes)
-        ramp = _light_stands(Path(pack), obj_dir)
-    if ramp[0]:
-        log(f'Ramp lights: {ramp[1]} of {ramp[0]} stand(s) had under {GATE_LUX:g} lux on average, now {ramp[2]}, of which '
-            f'{ramp[3]} have no fixture of the package strong or near enough; {ramp[4]} lamp(s) set.', 'info')
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     twins = sum(finish_pool.each(_one_side_each, [(p,) for p in sorted(obj_dir.glob('*.obj'))]))
     if twins: log(f'XP rules: {twins} pane triangle(s) modelled back to back now lit from their own side each.', 'info')

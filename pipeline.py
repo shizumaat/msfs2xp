@@ -4536,6 +4536,13 @@ def _run_pipeline(opts, hooks):
             except Exception as e:
                 hooks.log(f"Startup locations not moved to X-Plane's point ({e}).", "warning")
 
+        if opts.xp_rules:
+            try:
+                import xp_rules
+                xp_rules.light_stands(out, log=hooks.log)
+            except Exception as e:
+                hooks.log(f"Ramp lights left at the package's own brightness ({e}).", "warning")
+
         if opts.service_vehicles:
             try:
                 import service_vehicles
