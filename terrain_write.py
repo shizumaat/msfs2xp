@@ -1122,10 +1122,10 @@ def number_by_dsf(doc, names, tiles, texts):
                 f = w[1].split(); d = defs[int(f[0])]; agp += d.endswith('.agp')
                 if w[0] == 'OBJECT_MSL':
                     at, ns = src[d]; off = np.abs(at - [float(x) for x in f[1:4]]) * [111320.0 * math.cos(math.radians(float(f[2]))), 111132.0, 1.0]
-                    k = int(np.argmin(off.sum(axis=1)))
-                    if off[k].max() > 0.5:
+                    # the nearest one that has no row yet: two of one object may stand millimetres apart (a container and a placement: KDFW)
+                    k = next((j for j in np.argsort(off.sum(axis=1), kind='stable') if ns[j] not in place and off[j].max() <= 0.5), None)
+                    if k is None:
                         raise ValueError(f'{name}: row {count} ({d}) is none of the fixed objects')
-                    k = next((j for j in np.nonzero(off.sum(axis=1) <= off[k].sum() + 1e-6)[0] if ns[j] not in place), k)          # two of one object at one place
                     r = runs[str(of[ns[k]])]; msl += 1; place[ns[k]] = count
                     if r and r[-1][1] == count - 1:
                         r[-1][1] = count

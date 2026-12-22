@@ -107,6 +107,15 @@ class TestPatch(unittest.TestCase):
         self.assertEqual((d['fixed'], d['stated_over_ground'], d['height_unstated']), ({'0': [[1, 5]]}, {'3': 0.0, '5': 7.0}, [1, 2])); self.assertEqual(C.check(doc), [])
         d['stated_over_ground']['0'] = 1.0; self.assertEqual(len(C.check(doc)), 1)
 
+    def test_two_of_one_object_millimetres_apart_get_a_row_each(self):
+        import terrain_write as W
+        fc, _, apt = airport(); v = np.zeros((0, 3)); t = np.zeros((0, 3), int)
+        rows = [('msl', 10.0, 20.0, 0.0, 100.0, v, t), ('msl', 10.0, 20.0, 0.0, 100.002, v, t)]
+        doc, _ = self.make(fc, rows, apt, heights={'a.dsf': {0: 1.0, 1: 2.0}}); d = doc['objects']['a.dsf']
+        text = ['OBJECT_DEF x'] + ['OBJECT_MSL 0 20 10 100.000 0'] * 2                    # the DSF rounds both to one height
+        W.number_by_dsf(doc, {'a.dsf': ['x'] * 2}, {'a.dsf': rows}, {'a.dsf': text})
+        self.assertEqual((d['fixed'], d['stated_over_ground']), ({'0': [[0, 1]]}, {'0': 1.0, '1': 2.0})); self.assertEqual(C.check(doc), [])
+
     def test_pavement_says_what_the_package_says_and_marks_our_class(self):
         import airport_layout as A
         ll = lambda x, y: at(x, y)[::-1]; box = lambda a, b, c, d: [ll(a, b), ll(c, b), ll(c, d), ll(a, d)]
