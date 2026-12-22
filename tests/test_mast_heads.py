@@ -92,6 +92,12 @@ class BarMastTest(unittest.TestCase):
         self.assertEqual(x, [-2.0, -0.8, 2.0])
         self.assertEqual(R._mast_heads(self._mast(own_on_head=False)), 4)
 
+    def test_glass_is_no_mast(self):                     # a skylight's frame (KPDX concourse C: a 117,000 cd flood on the roof)
+        for name, tex in (('gen', 'xpab_day_glass_686868c8.png'), ('glass_tr01x', 'x.png')):
+            o = self._mast(own_on_head=False); f = o / f'ramp_{"0" * 32}_gen.obj'
+            f.write_text(f.read_text().replace('TEXTURE x.png', f'TEXTURE {tex}')); f.rename(o / f'ramp_{"0" * 32}_{name}.obj')
+            self.assertEqual(R._mast_heads(o), 0, name)
+
     def test_lit_heads_are_left_to_the_lens_pass(self):
         self.assertEqual(R._mast_heads(self._mast(lit=True)), 0)
 

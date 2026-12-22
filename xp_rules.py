@@ -1256,11 +1256,21 @@ def _mast_piece(files):
     return total
 
 
+def _kit_glass(q):
+    """does the object draw the kit's day glass (the glass pass gave it a see-through pane)?"""
+    with open(q, errors='replace') as f:
+        for l in f:
+            if l.startswith('TEXTURE '): return 'xpab_day_glass' in l
+            if l.startswith(('VT ', 'TRIS')): break
+    return False
+
+
 def _mast_heads(obj_dir):
     """Apron floods under the housings of unlit lamp masts. Returns the count."""
     pieces = {}
     for q in obj_dir.glob('*.obj'):
         if '_lights' in q.name or '__t' in q.name or 'dlrank' in q.name: continue
+        if GLASS_NAME_RE.search(q.name) or _kit_glass(q): continue   # a skylight's frame is no mast (KPDX concourse C: 117,000 cd on the roof)
         k = _piece(q)
         if k and not MAST_NOT_RE.search(k[0]) and not INDOORS_RE.search(k[0]): pieces.setdefault(k, []).append(q)
     return sum(finish_pool.each(_mast_piece, [([str(q) for q in files],) for _, files in sorted(pieces.items())]))
