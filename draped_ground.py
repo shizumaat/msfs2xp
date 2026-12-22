@@ -16,8 +16,10 @@ from ground_bake import PHOTO_RE
 from mesh_convert import mesh_ir
 
 PHOTO_M = 60.0               # one texture across more ground than this is a photo or an atlas, not a repeating tile
-PHOTO_OPAQUE = 0.9           # a photo covers what is under it; marking and grime sheets are mostly clear
-PHOTO_COLOURS = 12.0         # spread of a photo's brightness (0..255); a plain sheet of one tone is no photo
+# (opaque share, colours, green share) at least one of: a photo filling its sheet; one with parts cut out, which then has to show
+# grass and trees. Measured on 11 packages, 2026-12-22: LSGG's airport photo .57-.85, 43-66, .13-.46, its road photos 1.0, 30-41;
+# pavement, wear and grass sheets have 1-29 colours, markings (KSLC) 19
+PHOTO_KINDS = ((0.9, 30, 0.0), (0.4, 40, 0.02))
 PAINT_WHITE = 0.6            # share of a runway paint model's drawn texels that are white
 END_M = 130.0                # runway numbers and threshold stripes lie this close to the runway end
 
@@ -74,14 +76,19 @@ def _drawn(tex, uv, area, n=4000):
 
 
 def is_photo(name, ir, tex, uv, area):
-    """an aerial photo: one picture spread over the ground, opaque, of many tones"""
+    """an aerial photo: one picture spread over the ground, of many colours"""
     if PHOTO_RE.search(name) or PHOTO_RE.search(Path(ir.texture or '').stem):
         return True
     au = _area(uv).sum()
     if tex is None or au <= 0 or math.sqrt(area.sum() / au) < PHOTO_M:
         return False
-    c = _drawn(tex, uv, area)
-    return len(c) > 0 and (c[:, 3] > 127).mean() >= PHOTO_OPAQUE and c[:, :3].mean(1).std() >= PHOTO_COLOURS
+    c = _drawn(tex, uv, area); o = c[c[:, 3] > 127, :3]
+    if not len(o):
+        return False
+    n = np.unique((o // 16).astype(int) @ [256, 16, 1], return_counts=True)[1]
+    colours = int((n > 0.002 * len(o)).sum())
+    green = float(((o[:, 1] > o[:, 0] + 3) & (o[:, 1] > o[:, 2] + 8)).mean())
+    return any(len(o) >= f * len(c) and colours >= k and green >= g for f, k, g in PHOTO_KINDS)
 
 
 def _clip(tri, area_in):

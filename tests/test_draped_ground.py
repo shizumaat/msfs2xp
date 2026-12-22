@@ -19,7 +19,10 @@ class DrapedGround(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp()); (self.dir / 'objects').mkdir(); (self.dir / 'textures').mkdir()
         rng = np.random.default_rng(1)
-        self._png('photo', np.dstack([rng.integers(20, 200, (64, 64, 3), np.uint8), np.full((64, 64), 255, np.uint8)]))
+        land = rng.integers(20, 200, (60, 3))[rng.integers(0, 60, (64, 64))]              # sixty colours, some of them green
+        solid, half = np.full((64, 64), 255), np.kron(np.indices((8, 8)).sum(0) % 2, np.full((8, 8), 255))
+        self._png('photo', np.dstack([land, solid]).astype(np.uint8))
+        self._png('holes', np.dstack([land, half]).astype(np.uint8))
         self._png('white', np.full((64, 64, 4), 255, np.uint8))
         self._png('dark', np.dstack([np.full((64, 64, 3), 30, np.uint8), np.full((64, 64), 255, np.uint8)]))
 
@@ -71,6 +74,9 @@ class DrapedGround(unittest.TestCase):
 
     def test_a_photo_outside_goes(self):
         self.assertEqual(self._clip(self._model('a', [(600, 0, 400, 400)], 'photo', mode='OPAQUE'))[1], [])
+
+    def test_a_photo_with_parts_cut_out(self):
+        self.assertEqual(self._clip(self._model('a', [(600, 0, 400, 400)], 'holes'))[1], [])
 
     def test_repeating_and_plain_ground_and_photos_inside_stay(self):
         ms = [self._model('tile', [(600, 0, 400, 400)], 'photo', rep=8), self._model('plain', [(600, 0, 400, 400)], 'dark'),
