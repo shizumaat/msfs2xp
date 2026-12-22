@@ -1114,8 +1114,13 @@ def airside_boundary(layout, extra_points=(), margin_m=AIRSIDE_MARGIN_M):
     out = [plane.latlon(x0 + x * c, y0 + y * c) for x, y in ring]
     return _counter_clockwise(out) if len(out) >= 3 else []
 
+def written_boundary(layout, extra_points=()):
+    """the boundary ring apt.dat gets, [(lat, lon), ...]"""
+    return airside_boundary(layout, extra_points) or airport_boundary(layout, extra_points)
+
+
 def _boundary_rows(layout, extra_points=()):
-    ring = airside_boundary(layout, extra_points) or airport_boundary(layout, extra_points)
+    ring = written_boundary(layout, extra_points)
     if not ring:
         return []
     ring = _counter_clockwise(ring)

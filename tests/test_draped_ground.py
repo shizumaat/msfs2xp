@@ -58,6 +58,17 @@ class DrapedGround(unittest.TestCase):
         self.assertEqual((n, left), (1, ['a'])); self.assertAlmostEqual(ha, 40, delta=.1)
         self.assertEqual(self._box('a'), [-500, -200, 500, 200])
 
+    def test_a_boundary_with_a_bay(self):
+        pts = [(-500, -500), (500, -500), (500, 500), (0, 500), (0, 0), (-500, 0)]          # an L: north-west corner is outside
+        ring = [(LAT + n / M_LAT, LON + e / M_LON) for e, n in pts]
+        tiles = {(40, -112): [self._model('a', [(-500, -500, 1000, 1000)], 'photo', mode='OPAQUE')]}
+        n, ha = draped_ground.clip_outside_photos(tiles, self.dir / 'objects', ring, log=lambda *a: None)
+        self.assertEqual(n, 1); self.assertAlmostEqual(ha, 25, delta=.1)
+        ir = mesh_ir.load(mesh_ir.sidecar_path_for(self.dir / 'objects' / 'a.obj'))
+        self.assertLess(np.abs(ir.uvs - np.stack([ir.positions[:, 0] + 500, 500 - ir.positions[:, 2]], 1) / 1000).max(), 1e-4)
+        P = ir.positions[ir.indices.reshape(-1, 3)][:, :, [0, 2]]; a, b = P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]
+        self.assertTrue(((a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) < 0).all(), 'every piece faces up')
+
     def test_a_photo_outside_goes(self):
         self.assertEqual(self._clip(self._model('a', [(600, 0, 400, 400)], 'photo', mode='OPAQUE'))[1], [])
 

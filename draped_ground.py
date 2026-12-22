@@ -84,34 +84,38 @@ def is_photo(name, ir, tex, uv, area):
     return len(c) > 0 and (c[:, 3] > 127).mean() >= PHOTO_OPAQUE and c[:, :3].mean(1).std() >= PHOTO_COLOURS
 
 
-def _clip(tri, ring):
-    """triangles (each 3 x k, east/north first) of `tri` inside the convex counter-clockwise ring"""
-    poly = list(tri)
-    for a, b in zip(ring, np.roll(ring, -1, 0)):
-        d = [(b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) for p in poly]
-        out = []
-        for i, p in enumerate(poly):
-            q, dp, dq = poly[(i + 1) % len(poly)], d[i], d[(i + 1) % len(poly)]
-            if dp >= 0:
-                out.append(p)
-            if (dp > 0 > dq) or (dp < 0 < dq):
-                out.append(p + (q - p) * (dp / (dp - dq)))
-        poly = out
-        if len(poly) < 3:
-            return []
-    return [np.array([poly[0], poly[i], poly[i + 1]]) for i in range(1, len(poly) - 1)]
+def _clip(tri, area_in):
+    """triangles (each 3 x k, east/north first) of `tri` inside the polygon `area_in`"""
+    import shapely
+    left = shapely.intersection(shapely.Polygon(tri[:, :2]), area_in)
+    a, u, v = tri[0], tri[1] - tri[0], tri[2] - tri[0]
+    det = u[0] * v[1] - u[1] * v[0]
+    if left.is_empty or abs(det) < 1e-9:
+        return []
+    out = []
+    for p in shapely.get_parts(left):
+        if p.geom_type != 'Polygon' or p.area < 0.01:
+            continue
+        for t in shapely.get_parts(shapely.constrained_delaunay_triangles(p)):
+            q = np.asarray(t.exterior.coords)[:3] - a[:2]
+            s, r = (q[:, 0] * v[1] - q[:, 1] * v[0]) / det, (u[0] * q[:, 1] - u[1] * q[:, 0]) / det
+            w = a + s[:, None] * u + r[:, None] * v                         # uv, height and normal go with the place
+            turn = (w[1, 0] - w[0, 0]) * (w[2, 1] - w[0, 1]) - (w[1, 1] - w[0, 1]) * (w[2, 0] - w[0, 0])
+            if (turn > 0) != (det > 0):
+                w = w[::-1]                                                 # faces the way its triangle did
+            out.append(w)
+    return out
 
 
 def clip_outside_photos(dsf_tiles, obj_dir, ring, log=print):
     """Cut the draped aerial photos off at the airport boundary `ring` [(lat, lon)]. Returns (models changed, hectares gone)."""
     if len(ring) < 3:
         return 0, 0.0
-    from apt_native import _convex_hull
+    import shapely
     lat0, lon0 = ring[0]
     m_lat, m_lon = geo_transform.metres_per_degree(lat0)
-    R = np.array(_convex_hull([((lo - lon0) * m_lon, (la - lat0) * m_lat) for la, lo in ring]), float)
-    if ((R[:, 0] * np.roll(R[:, 1], -1)) - (np.roll(R[:, 0], -1) * R[:, 1])).sum() < 0:
-        R = R[::-1]
+    airport = shapely.make_valid(shapely.Polygon([((lo - lon0) * m_lon, (la - lat0) * m_lat) for la, lo in ring]))
+    shapely.prepare(airport)
     times = {}
     for es in dsf_tiles.values():
         for e in es:
@@ -124,17 +128,15 @@ def clip_outside_photos(dsf_tiles, obj_dir, ring, log=print):
             if ir is None:
                 keep.append(e); continue
             xy = _metres(e, ir, lat0, lon0); T = np.asarray(ir.indices, np.int64).reshape(-1, 3)
-            side = np.stack([(b[0] - a[0]) * (xy[:, 1] - a[1]) - (b[1] - a[1]) * (xy[:, 0] - a[0]) for a, b in zip(R, np.roll(R, -1, 0))])
-            out_v = side < 0
-            if not out_v.any():
+            tris = shapely.polygons(xy[T])
+            inside, touch = shapely.covers(airport, tris), shapely.intersects(airport, tris)
+            if inside.all():
                 keep.append(e); continue
             area = _area(xy[T])
             if not is_photo(name, ir, _texture(ir, obj_dir, cache), ir.uvs[T], area):
                 keep.append(e); continue
-            inside = ~out_v.any(0)[T].any(1)
-            clear = out_v[:, T].all(2).any(0)                   # all three corners beyond one side
             full = np.concatenate([xy, ir.positions, ir.normals, ir.uvs], 1)
-            pieces = [p for t in T[~inside & ~clear] for p in _clip(full[t], R)]
+            pieces = [p for t in T[~inside & touch] for p in _clip(full[t], airport)]
             left = area[inside].sum() + sum(_area(p[None, :, :2])[0] for p in pieces)
             if left < 1.0:
                 n += 1; gone_m2 += area.sum(); continue

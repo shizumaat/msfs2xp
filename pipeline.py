@@ -3726,7 +3726,7 @@ def _run_pipeline(opts, hooks):
                 draped_ground.mark_painted_runways(dsf_tiles, obj_dir, native_airport_layout.runways, log=hooks.log)
                 if opts.exclude_outside_photos:
                     draped_ground.clip_outside_photos(
-                        dsf_tiles, obj_dir, apt_native.airport_boundary(native_airport_layout, airport_boundary_points), log=hooks.log)
+                        dsf_tiles, obj_dir, apt_native.written_boundary(native_airport_layout, airport_boundary_points), log=hooks.log)
             except Exception as e:
                 hooks.log(f"Draped ground check skipped ({e}).", "warning")
         if dsf_tiles:
