@@ -100,6 +100,14 @@ class TestPatch(unittest.TestCase):
             got = list(csv.DictReader(io.StringIO(f.read_text())))
         self.assertEqual([(r['model'], r['height_above_ground_m'], r['msfs_alt_is_agl']) for r in got], [('lib/lamp.obj', '+1.250', 'yes'), ('b', '+1.500', 'no (MSL)')])
 
+    def test_the_made_up_airport_for_the_terrain_builder(self):
+        from tests import make_test_pack
+        with tempfile.TemporaryDirectory() as d:
+            log = []; doc = make_test_pack.make(d, log.append); self.assertTrue(log[-1].endswith(' 0 problem(s)'), log)
+        self.assertEqual({f['properties']['record'] for f in doc['features']}, {*T.RECORD.values(), 'terrace model'}); self.assertEqual({len(f['geometry']['coordinates']) for f in doc['features']}, {1})
+        self.assertEqual(doc['heights_from'], {"author's ground": 5, 'MSL as the package states it': 2})
+        self.assertEqual({o['model']: len(o['rows']) for o in doc['model_outlines']}, {'terminal': 2, 'bridge': 1, 'hangar': 1, 'terraces': 1})
+
 
 if __name__ == '__main__':
     unittest.main()
