@@ -42,7 +42,7 @@ With all the author's ground as one unit (the converter's first version) pads an
 package shaped, never on runways: the pavement the file then names as airside is what lies outside the author's ground.
 
 What the converter writes now (owner 2026-12-21): 'content': 'author', terrain_patch.py. Only pads and floors, all of one structure, 'source': 'author' on
-the author's own (runways and taxiways too) and 'model' on terraces. The other kinds are of terrain_write.build, which is no longer called."""
+the author's own (runways and taxiways too) and 'model' on terraces. The top-level lists model_outlines, pavement and paths (terrain_patch.pavement) are no ground and have no heights. The other kinds are of terrain_write.build, which is no longer called."""
 import hashlib
 import math
 from pathlib import Path

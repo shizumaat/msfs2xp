@@ -86,6 +86,26 @@ class TestPatch(unittest.TestCase):
         W.number_by_dsf(doc, {'a.dsf': ['y' if n == 2 else 'x' for n in order]}, {'a.dsf': [objects[n] for n in order]}, {'a.dsf': text})
         self.assertEqual(doc['model_outlines'][0]['rows'], [3])
 
+    def test_pavement_says_what_the_package_says_and_marks_our_class(self):
+        import airport_layout as A
+        ll = lambda x, y: at(x, y)[::-1]; box = lambda a, b, c, d: [ll(a, b), ll(c, b), ll(c, d), ll(a, d)]
+        def poly(v, material, tint, priority): p = A.Polygon(v, material=material, tint=tint); p.priority = priority; return p
+        pave, soil = 'a98fafa4-2b6a-4f62-af27-e4448e313c40', '63f42c85-0000-0000-0000-000000000000'; la, lo = ll(0, 0)
+        L = A.AirportLayout(lat=la, lon=lo, aprons=[poly(box(0, 0, 100, 50), pave, (90, 90, 90, 255), 1), poly(box(0, 0, 400, 400), soil, (90, 90, 90, 255), 0),
+                                                    poly([ll(200, 0), ll(240, 40), ll(240, 0), ll(200, 40)], pave, (90, 90, 90, 255), 5),      # crosses itself
+                                                    poly(box(300, 0, 300.4, 0.5), pave, (90, 90, 90, 255), -1)])                                  # small, and still listed
+        L.taxi_points = [A.TaxiPoint(*ll(-50, 25), 1), A.TaxiPoint(*ll(50, 25), 1), A.TaxiPoint(*ll(50, 300), 1)]
+        L.taxi_paths = [A.TaxiPath(0, 1, 1, 'A', 30.0), A.TaxiPath(1, 0, 1, 'A', 30.0), A.TaxiPath(1, 2, 6, '', 30.0), A.TaxiPath(0, 9, 1, 'gone', 30.0)]
+        L.parkings = [A.Parking(*ll(20, 20), 0.0, 10.0, k, 0, 1) for k in (9, 12, 13)]
+        got = T.pavement(L, {}); self.assertEqual([p['record'] for p in got['pavement']], [2, 0, 1, 3]); bow, a, b, dot = got['pavement']; self.assertEqual((dot['m2'], len(dot['outlines'])), (0.2, 1))
+        self.assertEqual((a['class'], b['class'], a['class_by'], a['material'], a['material_name'], a['priority']), ('pavement', 'soil', 'converter', pave, None, 1))
+        self.assertAlmostEqual(a['m2'], 5000, delta=30); self.assertAlmostEqual(bow['m2'], 800, delta=8); self.assertEqual(len(bow['outlines']), 2)
+        self.assertAlmostEqual(a['aircraft_path_m'], 50, delta=0.5); self.assertAlmostEqual(a['vehicle_path_m'], 25, delta=0.5); self.assertEqual((a['aircraft_stands'], a['other_stands'], bow['aircraft_stands']), (1, 2, 0))
+        self.assertEqual([(p['type'], p['recorded_width_m']) for p in got['paths']], [('taxi', 30.0), ('taxi', 30.0), ('vehicle', 30.0)])
+        self.assertEqual({len(q) for p in got['pavement'] for r in p['outlines'] for q in r} | {len(q) for p in got['paths'] for q in p['line']}, {2})      # no heights
+        self.assertEqual({p['class'] for p in T.pavement(L)['pavement']}, {None})                              # materials not read: no class
+        doc, _ = self.make({'features': [plate(0, 0, 100, 100, 50.0, 1)]}); doc.update(got); self.assertEqual(C.check(doc), [])
+
     def test_the_conversion_writes_no_structures(self):
         self.assertFalse(pipeline.WORK_OUT_STRUCTURES); text = Path(pipeline.__file__).read_text(encoding='utf-8')
         at_ = text.index('if not WORK_OUT_STRUCTURES:\n                    import terrain_patch'); other = text.index('                else:\n', at_)

@@ -13,6 +13,7 @@ The format stays terrain_contract's schema 2, with 'content': CONTENT and
   heights_from {what the height of a fixed row counts from: how many rows}, solved_ground [[lon, lat, metres MSL]] of containers, from their gates
   model_outlines [{tile: DSF, row, rows: all its rows (one for each material), model, outline: [ring of [lon, lat]]}] of every large standing model at a fixed height
           (16 m or more): the outer rings of what it covers in plan, gaps under 0.5 m closed, inner courts filled. They are no ground and not among the features
+  pavement, paths   what the package says of its paved ground and routes, without heights: see pavement()
 Shapes keep their own heights where they touch, so one point can have two: a step the author made.
 All of it, and every object of fixed height, is one structure: they move together or not at all."""
 import collections
@@ -23,6 +24,8 @@ import numpy as np
 import shapely
 from shapely.geometry import LineString, Polygon
 
+import airport_layout as A
+import apt_native
 import msfs_patch as P
 import terrain_contract as C
 import terrain_models as M
@@ -91,6 +94,52 @@ P_HIS = ('flatten', 'ribbon', 'heightmap')      # AuthoredGround.core_at's kinds
 
 def _metres_per_degree(lat):
     return 111412.84 * math.cos(math.radians(lat)), 111132.954 - 559.822 * math.cos(2 * math.radians(lat))
+
+
+PATH_TYPE = {1: 'taxi', 2: 'runway', 3: 'parking', 4: 'path', 5: 'closed', 6: 'vehicle', 7: 'road'}      # the taxi path record's type
+OUR_CLASS = {'pavement': 'pavement', 'earth': 'soil', 'decal': 'decal'}                                 # ground_materials.classify's kinds
+
+
+def pavement(layout, mats=None):
+    """{'pavement': [one for each apron record, the one MSFS draws on top first, as the 110 rows of apt.dat], 'paths': [one for each taxi path record]}, for
+    XPTerrainBuilder to tell pavement by (owner 2026-12-21: classification here, no heights). No heights, and nothing says apron, road or car park: the package does not.
+    pavement  record: its number among the package's, outlines: [ring of [lon, lat]] as apt.dat has it (a record is one ring; one that crosses itself is several, a hole
+              that leaves is cut through its middle), m2, material: GUID, material_name: the package's own name or null (MSFS's stock ground has none here), priority;
+              class: 'pavement', 'soil', 'decal' or null, class_by: 'converter': worked out here from material and tint, not said by the package; mats None: not worked out;
+              aircraft_path_m, vehicle_path_m: length of the paths of those types inside (aircraft: taxi, runway, parking, path; vehicle: vehicle, road), one on another once;
+              aircraft_stands, other_stands (fuel, vehicle): how many of the package's parkings lie inside
+    paths     type: PATH_TYPE's word for the record's number, name, line: [[lon, lat], [lon, lat]], recorded_width_m: as it stands in the record. At KMRY it is 30 m for most of every type"""
+    import ground_materials as G
+    aprons = list(layout.aprons)
+    if not aprons and not layout.taxi_paths:
+        return {'pavement': [], 'paths': []}
+    k = _metres_per_degree(layout.lat); to = lambda ring: [((lo - layout.lon) * k[0], (la - layout.lat) * k[1]) for la, lo in ring]
+    nodes = layout.taxi_nodes; paths, lines = [], {'aircraft': [], 'vehicle': []}
+    for p in layout.taxi_paths:
+        a, b = p.start, layout.path_end_node(p)
+        if a >= len(nodes) or b >= len(nodes) or nodes[a] == nodes[b]:
+            continue
+        paths.append({'type': PATH_TYPE.get(p.kind, p.kind), 'name': p.name, 'line': [[round(x, 8) for x in nodes[n][::-1]] for n in (a, b)], 'recorded_width_m': round(p.width_m, 2)})
+        for what, is_one in (('aircraft', p.is_aircraft_route), ('vehicle', p.is_vehicle_route)):
+            if is_one:
+                lines[what].append(LineString(to([nodes[a], nodes[b]])))
+    lines = {w: shapely.get_parts(shapely.union_all(v)) if v else np.array([], dtype=object) for w, v in lines.items()}; trees = {w: shapely.STRtree(v) for w, v in lines.items()}
+    stands = {w: shapely.STRtree([shapely.Point(to([(p.lat, p.lon)])[0]) for p in layout.parkings if A.is_aircraft_stand(p.kind) == w]) for w in (True, False)}
+    majority = G.majority_surface(aprons, mats) if mats is not None else None; out = []
+    for n in sorted(range(len(aprons)), key=lambda n: -getattr(aprons[n], 'priority', 0)):
+        poly = aprons[n]; v, _ = apt_native._closed(list(poly.vertices))
+        if len(v) < 3:
+            continue
+        parts = [q for outer, holes in apt_native._simple_rings(v) for whole in shapely.get_parts(shapely.make_valid(shapely.Polygon(to(outer), [to(h) for h in holes])))
+                 if whole.geom_type == 'Polygon' and whole.area > 0 for q in P._no_holes(whole)]
+        g = shapely.make_valid(shapely.union_all([shapely.make_valid(q) for q in parts])); shapely.prepare(g)
+        inside = {w: float(sum(shapely.length(shapely.intersection(lines[w][trees[w].query(g, predicate='intersects')], g)))) for w in lines}
+        out.append({'record': n, 'outlines': [[[round(x / k[0] + layout.lon, 8), round(y / k[1] + layout.lat, 8)] for x, y in q.exterior.coords] for q in parts], 'm2': round(g.area, 2),
+                    'material': poly.material, 'material_name': ((mats or {}).get(poly.material) or {}).get('name') or None, 'priority': getattr(poly, 'priority', 0),
+                    'class': OUR_CLASS.get(G.classify(poly, mats, majority)[0]) if mats is not None else None, 'class_by': 'converter',
+                    'aircraft_path_m': round(inside['aircraft'], 1), 'vehicle_path_m': round(inside['vehicle'], 1),
+                    'aircraft_stands': len(stands[True].query(g, predicate='intersects')), 'other_stands': len(stands[False].query(g, predicate='intersects'))})
+    return {'pavement': out, 'paths': paths}
 
 
 RECORD = {'flatten': 'terraforming polygon', 'ribbon': 'terraforming line', 'heightmap': 'terraforming line with a heightmap'}      # msfs_terraform.classify

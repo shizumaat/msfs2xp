@@ -3684,6 +3684,7 @@ def _run_pipeline(opts, hooks):
         traced_pavement = getattr(apron_surface, "pavement", None)
         material_lines = apron_surface is None          # the package paints no mesh ground: its lines go in apt.dat
         _aprons = list(getattr(native_airport_layout, "aprons", None) or [])
+        _mats = None
         if dsf_tiles and opts.ground_mode == "overlay" and any(getattr(a, "material", "") for a in _aprons):
             try:
                 import ground_materials
@@ -4204,6 +4205,11 @@ def _run_pipeline(opts, hooks):
                                                                if xplane_root is not None else {}},
                                                    "heights_from": dict(collections.Counter(_fixed_from(_o) for _objs in dsf_tiles.values() for _o in _objs if _o.get("msl") is not None)),
                                                    "solved_ground": [[_lo, _la, round(_z, 3)] for (_la, _lo), _z in _container_ground.items()]})
+                    if native_airport_layout is not None and native_airport_layout.lat is not None:
+                        try:                                   # an extra: the ground is written without it
+                            _doc.update(terrain_patch.pavement(native_airport_layout, _mats))
+                        except Exception as e:
+                            hooks.log(f"The lists of pavement and paths are missing from msfs_terrain.geojson ({e}).", "error")
                     _order = terrain_write.follow_terrain(_doc, _rows, {})            # only the rows' numbers, in the DSFs' order
                     _names = {_name: [dsf_compiler.obj_ref(_objs[_n]) for _n in _order[_name]] for _name, _objs in zip(_rows, dsf_tiles.values())}
                     _shaped["doc"] = (_doc, None, None, _names, {_name: [_rows[_name][_n] for _n in _order[_name]] for _name in _rows})
