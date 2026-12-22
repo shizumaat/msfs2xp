@@ -1499,6 +1499,16 @@ def metal_gloss_cap(mat, model_name=""):
 _SOLID_FRAME = re.compile(r"frame|mullion", re.I)
 
 
+_GL_NAME = re.compile(r"(?:^|[a-z0-9_. -])GL(?![A-Z])")
+
+
+def is_short_named_glass(mat):
+    """fork: PacSim names its glass 'kslcGL', 'kslcGLcolr': every concourse window of KSLC stayed an opaque sheet at night (owner
+    2026-12-21). 'GL' alone says little, so only a blended material that is see-through as a whole counts."""
+    alpha = ((mat.get("pbrMetallicRoughness") or {}).get("baseColorFactor") or [1, 1, 1, 1])[3]
+    return mat.get("alphaMode") == "BLEND" and alpha < 1 and bool(_GL_NAME.search(mat.get("name") or ""))
+
+
 def unstated_roughness(mat, is_glass):
     """Roughness of a material that states none: glass is smooth; anything else, and the solid frames that only have 'window'
     in their name, has glTF's fully rough default."""
@@ -3236,7 +3246,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                                 "glass", "window", "glazing", "glaze", "vitr",
                                                 "obratno", "steklo", "curtainwall",
                                                 "curtain_wall", "facade_glass",
-                                                "windshield", "windscreen")))
+                                                "windshield", "windscreen"))
+                                            or is_short_named_glass(mat))
 
                         # NOT forcing alpha_mode to BLEND just because the
                         # name/extension mentions "glass" -- plenty of real

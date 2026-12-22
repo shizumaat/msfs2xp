@@ -839,6 +839,19 @@ def split_cross_tile(dsf_tiles, obj_dir, log=print):
 
 
 # ------------------------------------------------------------ pipeline ---
+GROUND_MIN_M2 = 25.0      # a flat blended model smaller than this is a prop
+
+
+def _plan_area(prims):
+    """m2 of a model seen from above. KMRY's wheel chocks passed for the airport's mesh ground: its 1102 painted lines, every taxi
+    line and stand marking of it, were then left out as drawn by that ground (owner 2026-12-21: "looks pretty plain")"""
+    total = 0.0
+    for _mi, P, _uv, _c, T in prims:
+        a, b = P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]
+        total += .5 * float(np.abs(a[:, 0] * b[:, 2] - a[:, 2] * b[:, 0]).sum())
+    return total
+
+
 def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tiles, obj_dir, tex_dir, pkg_roots,
         polygons_dir, scratch, res=0.15, log=print, mode='overlay'):
     """Bake the blended ground layers, drop their converted non-paint OBJs, split paint per tile.
@@ -848,6 +861,8 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
     ground, layers, rest = {}, {}, {}
     for f in model_files:
         prims = ground_model(f)
+        if prims and _plan_area(prims) < GROUND_MIN_M2:
+            continue
         if prims:
             ground[Path(f).stem] = prims
         elif overlay and (prims := layer_model(f)):

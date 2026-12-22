@@ -3689,15 +3689,20 @@ def _run_pipeline(opts, hooks):
             try:
                 import ground_materials
                 _mats = ground_materials.load_libraries([pkg] + ([Path(msfs_install_root)] if msfs_install_root else []))
-                _by_material = ground_materials.apron_surface_fn(_aprons, _mats)
+                import ground_wash
+                _blended = ground_wash.split(_aprons, _mats)
+                _by_material = ground_materials.apron_surface_fn(_aprons, _mats, _blended)
                 _by_bake = apron_surface
 
-                def apron_surface(poly, _a=_by_bake, _b=_by_material):
-                    s = _a(poly.vertices) if _a else None
+                def apron_surface(poly, _a=_by_bake, _b=_by_material, _off=_blended):
+                    s = _a(poly.vertices) if _a and id(poly) not in _off else None
                     return s if s is not None else _b(poly)
-                for _k, _polys in ground_materials.decal_polygons(_aprons, _mats, tex_dir, polygons_dir,
-                                                                   log=hooks.log).items():
-                    baked_polygons[_k] = baked_polygons.get(_k, []) + _polys
+                for _made in (ground_wash.polygons(_aprons, _mats, _blended, tex_dir, polygons_dir, log=hooks.log),
+                              ground_materials.line_polygons(native_airport_layout.painted_lines, _mats, tex_dir, polygons_dir,
+                                                             log=hooks.log),
+                              ground_materials.decal_polygons(_aprons, _mats, tex_dir, polygons_dir, log=hooks.log)):
+                    for _k, _polys in _made.items():
+                        baked_polygons[_k] = baked_polygons.get(_k, []) + _polys
             except Exception as e:
                 import traceback
                 hooks.log(f"MSFS material ground failed ({e}).\n" + traceback.format_exc(), "warning")

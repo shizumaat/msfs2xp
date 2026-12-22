@@ -1823,8 +1823,10 @@ def _brighten(L, pick, whole):
 
 def _is_lights(obj_dir, stem):
     """Is this OBJ a model's lights-only file ('<model>_lights')? A mesh part can carry the same ending from its material's
-    name: KPDX's ramp masts, tower and garages have an 'iby_lights' part, so the name alone took a whole mast for a bare lamp."""
-    if not re.search(r'_lights(_L(\d+|rest))?(_s\d+)?(_tfit(link)?_[0-9a-f]+)?$', stem):
+    name: KPDX's ramp masts, tower and garages have an 'iby_lights' part, so the name alone took a whole mast for a bare lamp.
+    building_split puts its '_L02' after the scale: KSLC's 277 warm lamps 26 to 30 m over the gates, on no mast, went unseen here and
+    kept their glow (owner 2026-12-21)."""
+    if not re.search(r'_lights(_L(\d+|rest)|_s\d+){0,2}(_tfit(link)?_[0-9a-f]+)?$', stem):
         return False
     p = Path(obj_dir) / f'{stem}.obj'
     try:
@@ -2053,6 +2055,71 @@ def _hide_bare_lamps(pack, obj_dir):
         p.write_text('\n'.join(L))
         hidden += 1
     return hidden
+
+
+FLOAT_MIN_Y, FLOAT_CLEAR_M, FLOAT_MODEL_M = 12.0, 3.0, 20.0
+
+
+def _drop_floating_lamps(pack, obj_dir, shapes):
+    """A building's lamp hanging FLOAT_MIN_Y up in the open sky with no surface of any placed model within FLOAT_CLEAR_M is an
+    invisible area light of MSFS (KSLC's terminals: 277 warm ones 26 to 30 m over the gates, on no mast). Light comes from real fixtures
+    only (owner 2026-12-18, _hide_bare_lamps), so it goes with its spill. A model that reaches no further than FLOAT_MODEL_M is a
+    mast or a prop: the flood its author hangs out in front of it is that fixture's own light and stays. Lamps under a roof
+    stay too. Returns how many went."""
+    from geo_transform import metres_per_degree
+    rows, own, places = [], {}, {}
+    try:
+        with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
+            for row in csv.DictReader(f):
+                try:
+                    la, lo, h = float(row['lat']), float(row['lon']), math.radians(float(row['heading']))
+                    parts = [(a.partition('@')[0], float(a.partition('@')[2] or 0)) for a in (row.get('final_parts') or '').split()]
+                except (KeyError, TypeError, ValueError):
+                    continue
+                lights = [p for p in parts if _is_lights(obj_dir, p[0])]; mesh = [p for p in parts if p not in lights]
+                reach = max((shapes[q][2] for q, _ in mesh), default=-1.0)
+                for q, lift in lights:
+                    places[q] = places.get(q, 0) + 1; own[q] = (la, lo, h, lift, reach)
+                rows += [(la, lo, h, lift, q) for q, lift in mesh if shapes[q][2] >= 0]
+    except OSError:
+        return 0
+    if not rows: return 0
+    la0, lo0 = rows[0][:2]; m_lat, m_lon = metres_per_degree(la0); cand = []
+    lamps = _lamp_lines([obj_dir / f'{q}.obj' for q in own])
+    for q, (la, lo, h, lift, reach) in own.items():
+        if places[q] != 1 or 0 <= reach <= FLOAT_MODEL_M: continue
+        c, si = math.cos(h), math.sin(h)
+        for at in {tuple(l.split()[2:5]) for l in lamps.get(obj_dir / f'{q}.obj', ()) if l.startswith('LIGHT_PARAM spot_params_')}:
+            try: x, y, z = (float(v) for v in at)
+            except ValueError: continue
+            if y + lift >= FLOAT_MIN_Y:
+                cand.append((q, at, (lo - lo0) * m_lon + x * c - z * si, (la - la0) * m_lat - x * si - z * c, y + lift))
+    if not cand: return 0
+    W = np.array([x[2:] for x in cand]); free = np.ones(len(W), bool); known = {}
+    for la, lo, h, lift, q in rows:
+        e, n = (lo - lo0) * m_lon, (la - la0) * m_lat
+        k = np.nonzero(free & (np.hypot(W[:, 0] - e, W[:, 1] - n) <= shapes[q][2] + FLOAT_CLEAR_M)
+                       & (W[:, 2] - FLOAT_CLEAR_M <= shapes[q][1][1] + lift))[0]
+        if not len(k): continue
+        if q not in known:
+            t = _obj_tris(obj_dir / f'{q}.obj'); known[q] = t[t[..., 1].max(1) > FLOAT_MIN_Y - FLOAT_CLEAR_M - lift] if len(t) else t
+        t = known[q]
+        if not len(t): continue
+        lo_t, hi_t = t.min(1), t.max(1); c, si = math.cos(h), math.sin(h)
+        for i in k:
+            de, dn = W[i, 0] - e, W[i, 1] - n; p = np.array([de * c - dn * si, W[i, 2] - lift, -de * si - dn * c]); r = FLOAT_CLEAR_M
+            m = (lo_t[:, 0] <= p[0] + r) & (hi_t[:, 0] >= p[0] - r) & (lo_t[:, 2] <= p[2] + r) & (hi_t[:, 2] >= p[2] - r) & (hi_t[:, 1] >= p[1] - r)
+            if not m.any(): continue
+            u = t[m]
+            if np.linalg.norm(_closest_on_tris(p, u) - p, axis=1).min() <= r or not under_roof.standing([p], u)[0][0]: free[i] = False
+    gone = {}
+    for (q, at, *_), x in zip(cand, free):
+        if x: gone.setdefault(q, set()).add(at)
+    for q, ats in gone.items():
+        p = obj_dir / f'{q}.obj'
+        p.write_text('\n'.join(l for l in p.read_text(errors='replace').split('\n')
+                               if not (l.startswith('LIGHT_PARAM spot_params_') and tuple(l.split()[2:5]) in ats)))
+    return sum(map(len, gone.values()))
 
 
 def _aim_at_stands(pack, obj_dir):
@@ -2349,6 +2416,58 @@ def _soften(f):
     return soft.name, _sparse(soft)
 
 
+def _one_side_each(p):
+    """A pane modelled twice, back to back, in an object drawn from both sides: both copies lie at the same depth, so the first in the file
+    covers the other, and in half of KSLC's panes that is a different copy for each of the two triangles. One half was then lit
+    with a normal facing away: a dark triangle across the window (owner 2026-12-21). X-Plane lights a face from its own normal
+    only, so where a mesh has such twins every triangle gets one copy per side, each drawn from its own. -> panes put right"""
+    s = p.read_text(errors='replace')
+    if 'ATTR_no_cull' not in s or 'ATTR_draped' in s: return 0
+    L = s.splitlines(); vt = [k for k, l in enumerate(L) if l.startswith('VT ')]
+    V, _, I = _tris(L)
+    if not len(V) or not I: return 0
+    A = np.array([[float(x) for x in L[k].split()[1:9]] for k in vt]); I = np.array(I)
+    NI, new_tris, extra, n, no_cull = [], {}, [], 0, False
+    for k, l in enumerate(L):
+        w = l.split()
+        if w[:1] == ['ATTR_no_cull']: no_cull = True
+        elif w[:1] == ['ATTR_cull']: no_cull = False
+        if w[:1] != ['TRIS']: continue
+        st, cnt = int(w[1]), int(w[2]); T = I[st:st + cnt - cnt % 3].reshape(-1, 3); at = len(NI)
+        keep = T
+        if no_cull and len(T):
+            q = np.round(V[T] * 100).astype(np.int64)                                # to the centimetre
+            order = np.lexsort((q[..., 2], q[..., 1], q[..., 0]), axis=1)
+            _, key = np.unique(np.take_along_axis(q, order[..., None], 1).reshape(len(T), 9), axis=0, return_inverse=True)
+            key = key.ravel(); N = A[T, 3:6].sum(1); face = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+            first = np.full(key.max() + 1, -1); first[key[::-1]] = np.arange(len(T))[::-1]
+            back = np.einsum('ij,ij->i', face, face[first[key]]) < 0                 # wound the other way than the first of its place
+            twin = np.zeros(len(first), bool); twin[key[back & (np.einsum('ij,ij->i', N, N[first[key]]) < 0)]] = True
+            if twin.any():
+                n += int(twin.sum())
+                b1 = np.full(len(first), -1); b1[key[back][::-1]] = np.flatnonzero(back)[::-1]
+                lone = first[b1 < 0]                                                 # one copy only: its back is made here
+                made = len(A) + len(extra) + np.arange(len(lone) * 3).reshape(-1, 3)
+                x = A[T[lone][:, ::-1]].reshape(-1, 8).copy(); x[:, 3:6] *= -1; extra += x.tolist()
+                keep = np.vstack([T[np.sort(np.concatenate([first, b1[b1 >= 0]]))], made])
+        NI += keep.ravel().tolist()
+        new_tris[k] = f'TRIS {at} {keep.size}' if keep is T else f'ATTR_cull\nTRIS {at} {keep.size}\nATTR_no_cull'
+    if not n: return 0
+    out, idx_done = [], False
+    for k, l in enumerate(L):
+        if l.startswith('IDX'):
+            if not idx_done:
+                m = len(NI) - len(NI) % 10; idx_done = True
+                out += ['IDX10 ' + ' '.join(map(str, NI[j:j + 10])) for j in range(0, m, 10)] + [f'IDX {i}' for i in NI[m:]]
+            continue
+        if l.startswith('POINT_COUNTS'):
+            w = l.split(); w[1], w[4] = str(len(vt) + len(extra)), str(len(NI)); l = ' '.join(w)
+        out.append(new_tris.get(k, l))
+        if k == vt[-1]: out += [('VT' + ' %.5f' * 8) % tuple(x) for x in extra]
+    p.write_text('\n'.join(out) + '\n')
+    return n
+
+
 def apply(pack, log=lambda m, lvl='info': print(m)):
     with finish_pool.open_pool():
         return _apply(pack, log)
@@ -2413,6 +2532,7 @@ def _apply(pack, log):
         floods = _lens_floods(obj_dir, tex_dir, sparse)
         masts = _mast_heads(obj_dir)
         doubled = _drop_doubled_lights(Path(pack), obj_dir, own_lights)
+        floating = _drop_floating_lamps(Path(pack), obj_dir, _placed_shapes(pack, obj_dir))
         merged = _merge_floods(obj_dir)
         aimed = _aim_at_stands(Path(pack), obj_dir)
         bare = _hide_bare_lamps(Path(pack), obj_dir)
@@ -2420,6 +2540,8 @@ def _apply(pack, log):
         seated, unhoused = _seat_lights_in_fixtures(Path(pack), obj_dir, shapes)
         lenses, lens_glows, strays = _light_lenses(Path(pack), obj_dir, shapes)
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
+    twins = sum(finish_pool.each(_one_side_each, [(p,) for p in sorted(obj_dir.glob('*.obj'))]))
+    if twins: log(f'XP rules: {twins} pane triangle(s) modelled back to back now lit from their own side each.', 'info')
     log(f'XP rules: {glass} see-through glass object(s) -> kit day glass in {len({k for k, _ in looks.values()})} tint(s) of the package, '
         f'{solid} solid one(s) left as authored; hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
@@ -2429,7 +2551,7 @@ def _apply(pack, log):
         f'{GLOW_LUMINANCE} nits ({int(GLOW_FILL * 100)} % fill where the pack marks fixtures); {fixtures} interior fixture '
         f'light(s) under its lamp maps; {floods} apron flood(s) at mast-head lamp lenses, {masts} at unlit lamp masts, {doubled} of these '
         f'dropped beside the pack\'s own lights, {merged} flood(s) merged into a neighbour within {FLOOD_MERGE_M:g} m, '
-        f'{aimed} aimed at the stand nearest them, {bare} mast-less lamp model(s) dropped, {seated} light(s) moved onto their fixture, {unhoused} glow(s) with no fixture within {SEAT_MAX_M:g} m hidden (spill kept); '
+        f'{aimed} aimed at the stand nearest them, {bare} mast-less lamp model(s) and {floating} lamp(s) of a building floating in the open sky dropped, {seated} light(s) moved onto their fixture, {unhoused} glow(s) with no fixture within {SEAT_MAX_M:g} m hidden (spill kept); '
         f'{lenses} mast lens(es) at {MAST_LENS_NITS} nits, {lens_glows} of them given a missing glow, {strays} stray glow(s) beside them dropped; '
         f'bridge decks: {decks} triangle(s) made hard; {giants} helper-sheet triangle(s) over {GIANT_EDGE_M:g} m dropped.', 'info')
     return glass, kept, dimmed, dropped

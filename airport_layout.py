@@ -121,6 +121,15 @@ class Polygon:
     # mfr_gnd1 stand numbers and aircraft-type labels), (u, v) subtracted from the tiled coordinates
     uv_offset: tuple = (0.0, 0.0)
     triangles: list = _dc_field(default_factory=list)  # [(i, j, k)] into vertices, when the record carries them
+    # +6: 0x08 the texture is stretched once over the rectangle (vertices 0-1 along its width), 0x80 its V is the other way up.
+    # Hold signs of KSLC, KRNO, KRDU (not 0x80, 130 of them) all face the runway with it, PHNL's 26L-8R (0x80) reads right.
+    flags: int = 0x80
+    opacity: int = 255      # +7
+    fade_m: float = 0.0     # +36: the edges fade in over this distance
+
+    @property
+    def stretched(self):
+        return bool(self.flags & 0x08) and len(self.vertices) == 4
 
 
 @dataclass
@@ -138,6 +147,9 @@ class PaintedLine:
     vertices: list
     style: int = 0  # MSFS style index (the record stores style << 1 | lit)
     lit: bool = False
+    material: str = ""   # material GUID at +12 ('' when none)
+    outline: int = 0     # +7: 0 none, else a dark border
+    look: str = ""       # what the package's own texture paints: yellow, white, red, seam ('' = the style's own paint)
 
 
 @dataclass
@@ -743,6 +755,9 @@ def _apron_polygon(rec, verts):
     g = bytes(rec[12:28])
     poly.material = str(uuid.UUID(bytes_le=g)) if any(g) else ""
     poly.tint = tuple(rec[8:12])
+    poly.flags, poly.opacity = rec[6], rec[7]
+    fade = struct.unpack_from("<f", rec, 36)[0]
+    poly.fade_m = fade if math.isfinite(fade) and 0.0 < fade < 1000.0 else 0.0
     poly.tiling_m, poly.rotation = struct.unpack_from("<ff", rec, 28)
     poly.priority = struct.unpack_from("<i", rec, 40)[0]      # MSFS draws higher ones over lower (KPDX: concrete 1-13 on asphalt 0)
     ou, ov = struct.unpack_from("<bb", rec, 44)
@@ -832,7 +847,10 @@ def _parse_painted_line(rec, near):
             if n >= 2 and n == stored:
                 verts = _vertices(rec, 28, n)
                 if near is None or all(near.accepts(*v) for v in verts):
-                    return PaintedLine(verts, style=rec[6] >> 1, lit=bool(rec[6] & 1))
+                    import uuid
+                    g = bytes(rec[12:28])
+                    return PaintedLine(verts, style=rec[6] >> 1, lit=bool(rec[6] & 1),
+                                       material=str(uuid.UUID(bytes_le=g)) if any(g) else "", outline=rec[7])
     if near is None:
         return None
     found = near.longest_run(rec, 2)

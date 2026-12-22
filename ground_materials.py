@@ -196,12 +196,16 @@ def majority_surface(aprons, mats):
     return {g: max(v, key=v.get) for g, v in votes.items()}
 
 
-def apron_surface_fn(aprons, mats):
-    """f(polygon) -> X-Plane surface code for apt.dat (TRANSPARENT for decals)."""
+def apron_surface_fn(aprons, mats, blended=()):
+    """f(polygon) -> X-Plane surface code for apt.dat (TRANSPARENT for decals, for what MSFS does not draw and for `blended`: the
+    id()s of the layers ground_wash paints)."""
     maj = majority_surface(aprons, mats)
-    paved = [(getattr(p, 'priority', 0), _box(p.vertices), p.vertices) for p in aprons if classify(p, mats, maj)[0] == 'pavement']
+    paved = [(getattr(p, 'priority', 0), _box(p.vertices), p.vertices) for p in aprons
+             if classify(p, mats, maj)[0] == 'pavement' and id(p) not in blended]
 
     def f(poly):
+        if id(poly) in blended or getattr(poly, 'opacity', 255) == 0:
+            return TRANSPARENT
         kind, s = classify(poly, mats, maj)
         if kind == 'earth' and _on_pavement(poly, paved):
             return GRASS
@@ -259,6 +263,92 @@ def _texture_png(mat, tex_dir, done):
     return name
 
 
+def _faded(name, opacity, tex_dir, done):
+    """the texture at a decal's own opacity, in sixteen steps"""
+    step = max(1, round(opacity / 16))
+    if step >= 16:
+        return name
+    faded = f'{name[:-4]}_o{step}.png'
+    if faded not in done:
+        from PIL import Image
+        with Image.open(Path(tex_dir) / name) as im:
+            im = im.convert('RGBA'); im.putalpha(im.getchannel('A').point(lambda a: a * step // 16)); im.save(Path(tex_dir) / faded)
+        done.add(faded)
+    return faded
+
+
+LINE_SHEET_M = 5.0         # width of a line texture: its double edge line is two 15 cm stripes and a gap over 9 % of it
+
+
+def _line_look(png):
+    """(look, left, right) of a line texture: what its paint is, and the columns (0-1) of its first stripe"""
+    import numpy as np
+    from PIL import Image
+    with Image.open(png) as im:
+        im = im.convert('RGBA'); im.thumbnail((1024, 1024))
+        a = np.asarray(im).astype(int)
+    on = a[..., 3] > 100
+    if not on.any():
+        on = a[..., 3] > 25
+    if not on.any():
+        return 'seam', 0.0, 0.0
+    p = a[on]; r, g, b = p[:, 0], p[:, 1], p[:, 2]; hi, lo = p[:, :3].max(1), p[:, :3].min(1)
+    grey = hi - lo <= 0.25 * np.maximum(hi, 1)
+    share = {'seam': grey & (hi < 140), 'white': grey & (hi >= 140), 'red': ~grey & (g < 0.6 * r) & (abs(g - b) < 0.2 * r),
+             'yellow': ~grey & (g >= 0.55 * r) & (b < 0.75 * r) & (r >= g)}
+    look = max(share, key=lambda k: share[k].mean())
+    if share[look].mean() < 0.85:
+        return '', 0.0, 1.0                          # a sheet of several paints: the style picks its own
+    cols = np.flatnonzero(on.mean(0) > 0.02 if look == 'seam' else on.any(0))
+    if not len(cols):
+        cols = np.flatnonzero(on.any(0))
+    gaps = np.flatnonzero(np.diff(cols) > 2)
+    end = cols[gaps[0]] if len(gaps) else cols[-1]
+    w = a.shape[1]
+    return look, max(cols[0] - 1, 0) / w, min(end + 2, w) / w
+
+
+def line_polygons(lines, mats, tex_dir, polygons_dir, log=print):
+    """Gives every painted line with a package texture its `look`, and drapes the joints and curbs, which are no paint, as ribbons of
+    their own texture (KMRY's bitumen seams and curbs, KPVD's slab joints were yellow taxi lines). {tile: [DSF polygon dicts]}"""
+    out, done, looks, n = {}, set(), {}, 0
+    for pl in lines:
+        m = mats.get(pl.material)
+        if m is None or not m.get('texture'):
+            continue
+        if pl.material not in looks:
+            try:
+                png = _texture_png(m, tex_dir, done)
+                looks[pl.material] = (png,) + _line_look(Path(tex_dir) / png)
+            except (OSError, ValueError) as e:
+                looks[pl.material] = None
+                log(f'Painted line material {m["name"]}: {e}; drawn as its MSFS style.', 'warning')
+        if looks[pl.material] is None:
+            continue
+        png, pl.look, u0, u1 = looks[pl.material]
+        if pl.look != 'seam' or u1 <= u0:
+            continue
+        n += 1
+        pol = pol_writer.write_pol_for_texture(polygons_dir, png, layer_group='taxiways', layer_offset=3)
+        m_lat, m_lon = geo_transform.metres_per_degree(pl.vertices[0][0])
+        P = [(v[1] * m_lon, v[0] * m_lat) for v in pl.vertices]
+        P = [p for k, p in enumerate(P) if k == 0 or math.dist(p, P[k - 1]) > 0.01]
+        half, edge, run = (u1 - u0) * LINE_SHEET_M / 2, [], 0.0
+        for k, p in enumerate(P):
+            a, b = P[max(k - 1, 0)], P[min(k + 1, len(P) - 1)]; L = math.dist(a, b) or 1.0
+            nx, ny = -(b[1] - a[1]) / L * half, (b[0] - a[0]) / L * half
+            run += math.dist(p, P[k - 1]) / LINE_SHEET_M if k else 0.0
+            edge.append(((p[0] + nx) / m_lon, (p[1] + ny) / m_lat, (p[0] - nx) / m_lon, (p[1] - ny) / m_lat, run))
+        for a, b in zip(edge, edge[1:]):
+            v = math.floor(a[4])
+            q = [(a[2], a[3], u1, a[4] - v), (b[2], b[3], u1, b[4] - v), (b[0], b[1], u0, b[4] - v), (a[0], a[1], u0, a[4] - v)]
+            tile = (math.floor((a[1] + b[3]) / 2), math.floor((a[0] + b[2]) / 2))
+            out.setdefault(tile, []).extend({'pol_path': pol, 'points': t} for t in ([q[0], q[1], q[2]], [q[0], q[2], q[3]]))
+    if n:
+        log(f'MSFS painted lines: {n} joint(s) and curb(s) draped with their own texture.', 'info')
+    return out
+
+
 # X-Plane's own painted-area polygons (lib/airport/markings/colored_area_*.pol, Noah 2026-12-18) for a painted tint the
 # package gives no texture of its own: the hue picks the colour. MSFS multiplies the tint over its warm asphalt albedo,
 # which pulls a cyan tint green (KMFR's islands: tint hue 186, green-painted in imagery), so green runs to 195.
@@ -287,13 +377,13 @@ def decal_polygons(aprons, mats, tex_dir, polygons_dir, log=print):
     out, done, n = {}, set(), 0
     for poly in sorted(aprons, key=lambda p: getattr(p, 'priority', 0)):
         kind, _ = classify(poly, mats, maj)
-        if kind != 'decal' or not poly.triangles:
+        if kind != 'decal' or not poly.triangles or getattr(poly, 'opacity', 255) == 0:
             continue
         m = mats.get(poly.material)
         tex = None
         if m is not None:
             try:
-                tex = _texture_png(m, tex_dir, done)
+                tex = _faded(_texture_png(m, tex_dir, done), getattr(poly, 'opacity', 255), tex_dir, done)
                 rep = poly.tiling_m if poly.tiling_m > 0.01 else 25.0
             except (OSError, ValueError) as e:                 # one bad texture: this decal tinted, not the whole ground lost
                 log(f'MSFS material ground: {m["name"]}: {e}; drawn with X-Plane\'s painted-area colour.', 'warning')
@@ -309,9 +399,17 @@ def decal_polygons(aprons, mats, tex_dir, polygons_dir, log=print):
         c, s = math.cos(poly.rotation), math.sin(poly.rotation)
         ou, ov = getattr(poly, 'uv_offset', (0.0, 0.0)) if tex is not None else (0.0, 0.0)
 
+        flip = getattr(poly, 'flags', 0x80) & 0x80
+        corner = {}
+        if tex is not None and getattr(poly, 'stretched', False):       # once over the rectangle, whatever its tiling says
+            corner = dict(zip(poly.vertices, ((0, 1), (1, 1), (1, 0), (0, 0)) if flip else ((0, 0), (1, 0), (1, 1), (0, 1))))
+
         def uv(v):
+            if corner:
+                return corner[v][0] - ou, corner[v][1] - ov
             e, nn = (v[1] - lon0) * m_lon, (v[0] - lat0) * m_lat
-            return (c * e + s * nn) / rep - ou, (-s * e + c * nn) / rep - ov
+            t = (-s * e + c * nn) / rep
+            return (c * e + s * nn) / rep - ou, (t if flip else -t) - ov
         # whole repeats moved so every coordinate is >= 0: the DSF writer clamps negative ones to 0, which
         # flattened KMFR's atlas labels (Q400, CRJ...) to one texel row
         _uvs = [uv(v) for v in poly.vertices]

@@ -65,24 +65,44 @@ _MILITARY = (0x06, 0x07)
 # MSFS painted-line style index -> (apt.dat line code, light code when lit).
 _PAINTED = {
     # The style index as MSFS 2024 packages store it. It is not the SDK
-    # docs' table order: at KMFR, 2 traces every taxiway edge, 3 the white
+    # docs' table order (that page is alphabetical): at KMFR, 2 traces every taxiway edge, 3 the white
     # service-road and helipad lines, 19 (lit) the runway holds 79 m off the
     # centre line, and 12 the enhanced centre lines into them. 11..20 match
     # the SDK table; 1..4 are its edge styles (dashed, solid, service solid,
-    # service dashed, checked against the package's own screenshots), and
-    # 5..10 the SDK's 7..10 then its two hold shorts (not seen in a package yet).
-    0: (1, 101), 8: (1, 101), 12: (1, 101),  # centre lines (8 wide yellow)
+    # service dashed, checked against the package's own screenshots).
+    # 5, 6, 9, 10 from KSLC, KRNO, KRDU and CYYJ (2026-12-21): 5 and 6 cross the taxiways 60-112 m off the runway beside the
+    # runway signs, the runway right of all 116 lines of style 5 and left of all 37 of style 6; 9 lies at KSLC's ILS signs;
+    # 10 is the wide yellow line of taxiway centres and stand lead-ins (KSLC 1557 of them).
+    0: (1, 101), 8: (1, 101), 10: (1, 101), 12: (1, 101),  # centre lines
     1: (9, 102),  # dashed edge
     2: (3, 102), 15: (3, 102), 16: (3, 102),  # solid edge
     3: (20, 0), 13: (20, 0),  # white solid (3: service-road edges and helipad circles, solid in MSFS)
     4: (22, 0), 7: (22, 0),  # white broken (4: service-road centre lines, dashed in MSFS)
-    5: (5, 103),  # taxiway hold short
-    6: (6, 105),  # ILS hold short
-    9: (4, 103), 10: (4, 103), 19: (4, 103), 20: (4, 103),  # runway hold short
+    5: (4, 103), 6: (4, 103), 19: (4, 103), 20: (4, 103),  # runway hold short
+    9: (6, 105),  # ILS hold short
     11: (2, 0), 14: (2, 0),  # non-movement boundary
     18: (30, 0), 17: (32, 0),  # red
 }
-_PAINTED_REVERSED = (10, 14, 20)  # backward hold-short / boundary styles: X-Plane encodes the side by node order
+# drawn the other way round: X-Plane has the runway left of a hold line (4545 of 4717 in its own airports), as 6 and 19 do
+_PAINTED_REVERSED = (5, 14, 20)
+_DASHED = (1, 4, 7, 17)
+# a line the package paints with its own texture: {what it shows: (solid, dashed) line code}
+_LOOKS = {"yellow": (1, 2), "white": (20, 22), "red": (30, 32)}
+_PLAIN_STYLES = (0, 1, 2, 3, 4, 7, 8, 10, 12, 13, 15, 16, 17, 18)     # not the holds and boundaries
+
+
+def _line_code(pl):
+    """(apt.dat line code, light code when lit) of a painted line, or None"""
+    code = _PAINTED.get(pl.style)
+    if code is None or pl.look == "seam":            # a joint or curb: ground_materials draws its texture
+        return None
+    line, light = code
+    if pl.look in _LOOKS and pl.style in _PLAIN_STYLES and not (pl.look == "yellow" and line in _YELLOW_LINES):
+        line = _LOOKS[pl.look][pl.style in _DASHED]
+        light = light if pl.look == "yellow" else 0
+    if pl.outline and line < 15:
+        line += 50                                   # the same line with a black border
+    return line, light
 
 # A taxi edge further than this from a runway's centreline is never in its hot zone.
 _HOT_ZONE_BAND_M = 150.0
@@ -370,7 +390,7 @@ def _counter_clockwise(vertices):
 
 
 
-_CENTRE_STYLES = (0, 8, 12)  # painted styles that are taxiway centre lines
+_CENTRE_STYLES = (0, 8, 10, 12)  # painted styles that are taxiway centre lines
 
 
 def _point_seg_dist(px, py, ax, ay, bx, by):
@@ -612,7 +632,7 @@ def _line_rows(layout, plane, painted_lines, report, stock_block=None):
 
     if painted_lines:
         for pl in layout.painted_lines:
-            code = _PAINTED.get(pl.style)
+            code = _line_code(pl)
             if code is None:
                 continue
             if gateway and _covered_by([plane.xy(*v) for v in pl.vertices], gateway_xy,
