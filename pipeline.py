@@ -2214,6 +2214,7 @@ class PipelineOptions:
     # is converted, roads nowhere. package_trees: the package's tree polygons as X-Plane forests (package_forests.py)
     exclude_roads: bool = False
     exclude_vegetation: bool = False
+    exclude_outside_photos: bool = False   # fork: draped aerial photos end at the airport boundary (draped_ground.py)
     package_trees: bool = False
     mapped_trees: bool | None = None  # fork: the trees MSFS grows by itself, from a public tree map (mapped_trees.py); None = as package_trees
     parked_cars: str = 'convert'      # fork: 'xplane' = X-Plane's own cars for the package's block cars (parked_cars.py)
@@ -3719,6 +3720,15 @@ def _run_pipeline(opts, hooks):
         elif apron_surface is not None:
             _bake_fn = apron_surface
             apron_surface = lambda poly, _a=_bake_fn: _a(poly.vertices)
+        if dsf_tiles and apt_native.is_usable(native_airport_layout):
+            try:
+                import draped_ground
+                draped_ground.mark_painted_runways(dsf_tiles, obj_dir, native_airport_layout.runways, log=hooks.log)
+                if opts.exclude_outside_photos:
+                    draped_ground.clip_outside_photos(
+                        dsf_tiles, obj_dir, apt_native.airport_boundary(native_airport_layout, airport_boundary_points), log=hooks.log)
+            except Exception as e:
+                hooks.log(f"Draped ground check skipped ({e}).", "warning")
         if dsf_tiles:
             objects_before = sum(len(objs) for objs in dsf_tiles.values())
             for (t_lat, t_lon), objects in dsf_tiles.items():

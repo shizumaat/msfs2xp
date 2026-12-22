@@ -338,12 +338,13 @@ def _runway_rows(layout, transparent, report, markings=True):
             if surface == 1 and len(getattr(rw, "tint", ())) == 4 and rw.tint[3]:
                 b_, g_, r_ = rw.tint[:3]
                 surface = ground_materials.asphalt_shade(0.2126 * r_ + 0.7152 * g_ + 0.0722 * b_)
-        mark = 0 if (transparent or not markings) else _marking_code(rw.marking_flags)
+        bare = transparent or not markings or getattr(rw, "painted", False)
+        mark = 0 if bare else _marking_code(rw.marking_flags)
         # fork: MSFS 2024 records (KMFR, Jetbeam KPHX) leave every marking flag clear, and the sim still paints
         # the runway's standard markings, which no package draws itself: precision where the end has a precision
         # approach light system, non-precision otherwise
-        # (the edge pavement bit alone is no marking: KSLC 16L/34R had none at all)
-        default_marks = not (transparent or not markings) and not rw.marking_flags & ~_SHOULDER_BIT
+        # (the edge pavement bit alone is no marking)
+        default_marks = not bare and not rw.marking_flags & ~_SHOULDER_BIT
         shoulder = 0 if transparent or not (rw.marking_flags & (1 << 7)) else (2 if surface == 2 else 1)
         row = (f"100 {rw.width_m:.2f} {surface} {shoulder} 0.25 {1 if rw.centre_lights else 0} "
                f"{min(rw.edge_lights, 3)} 0")

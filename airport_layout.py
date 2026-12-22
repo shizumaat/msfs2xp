@@ -194,6 +194,7 @@ class Runway:
     secondary: RunwayEnd
     material: str = ""  # MSFS 2024: the runway's ground material GUID (record offset 76)
     tint: tuple = ()  # MSFS 2024: its tint, BGRA (offset 92)
+    painted: bool = False  # the package drapes this runway's markings itself (draped_ground.mark_painted_runways)
 
     @property
     def edge_lights(self):
