@@ -15,6 +15,7 @@ import pol_writer
 
 RES, PX = 0.3, 1024         # m per pixel, pixels per square: soft layers need no finer
 FADE_M = 0.5                # an edge fade from this wide is a soft edge; shorter ones are the editor's default
+FADE_MAX_M = 40.0
 COVER = 0.85                # X-Plane's pavement always shows through a little (owner's rule)
 STAIN, STAIN_COVER = 0.22, 0.4     # a stock stain's strength, one and overlapping: its picture is not in the package, this is its mean cover
 WEAR = {'0c3a21c8', '7b079621', '7b7c23cd', 'b659ec26', 'e6c91014'}     # those pictures, by material: also laid in free shapes (KMRY's terminal)
@@ -43,18 +44,24 @@ def is_stain(poly, mats):
     return lum <= STAIN_LUM or poly.opacity < 255 if lum is not None else poly.opacity < 255
 
 
+def _soft(poly, mats):
+    return poly.opacity < 255 or poly.fade_m >= FADE_M or _worn(poly, mats)
+
+
 def split(aprons, mats):
     """{id(polygon): 'stain' | 'layer'} for the aprons to blend over pavement; the rest stay as they are. From the bottom up: a
-    see-through layer with nothing but ground under it is the pavement itself."""
+    see-through layer with nothing but ground under it is the pavement itself. Among equal priorities MSFS promises no order, so
+    solid pavement goes first: KSLC's soft strips come before their slab in the file, and 70 of them became hard-edged asphalt
+    beside the taxi lines (owner 2026-12-22)."""
     maj = gm.majority_surface(aprons, mats)
     paved, out = [], {}
-    for p in sorted(aprons, key=lambda q: getattr(q, 'priority', 0)):
+    for p in sorted(aprons, key=lambda q: (getattr(q, 'priority', 0), _soft(q, mats))):
         if gm.classify(p, mats, maj)[0] != 'pavement':
             continue
         if is_stain(p, mats):
             out[id(p)] = 'stain'
             continue
-        if (p.opacity < 255 or p.fade_m >= FADE_M or _worn(p, mats)) and gm._on_pavement(p, paved):
+        if _soft(p, mats) and gm._on_pavement(p, paved):
             out[id(p)] = 'layer'
             continue
         paved.append((getattr(p, 'priority', 0) - 0.5, gm._box(p.vertices), p.vertices))        # an equal one laid later lies on it
@@ -89,18 +96,20 @@ def _strength(poly, kind, mats=()):
     return STAIN if kind == 'stain' or _worn(poly, mats) else 1
 
 
-def _paint(cv, poly, kind, xy, texture, colour, x0, y1):
-    """blend one polygon (metres, east and north) into the square whose north-west corner is x0, y1"""
+def _paint(cv, poly, kind, xy, texture, colour, x0, y1, paved=None):
+    """blend one polygon (metres, east and north) into the square whose north-west corner is x0, y1. A layer's edge fade runs outward
+    from its outline: eight authors lay 400 km of strips 1 to 4 m wide with fades of 15 to 25 m along their taxiways, which is a
+    band of dirt that way and next to nothing the other (owner 2026-12-22: KSLC's taxiways looked clean). It stays on `paved`,
+    the pavement of the square; a stain fades inward, to its rectangle's edge"""
     from PIL import Image, ImageDraw
     d = np.roll(xy, -1, 0)
     area = abs(np.sum(xy[:, 0] * d[:, 1] - d[:, 0] * xy[:, 1])) / 2
     round_ = np.hypot(*(d - xy).T).sum()
-    # no fade is wider than the layer: 1.5 m strips along KSLC's taxi lines carry 20 m
-    half = area / max(round_, 1e-6)
-    fade = 2 * half if kind == 'stain' else min(max(poly.fade_m, 0.0), half)
+    fade = 2 * area / max(round_, 1e-6) if kind == 'stain' else min(max(poly.fade_m, 0.0), FADE_MAX_M)
     pad = int(math.ceil(min(fade, 60.0) / RES)) + 2
     q = np.column_stack([(xy[:, 0] - x0) / RES, (y1 - xy[:, 1]) / RES])
-    lo = np.maximum(np.floor(q.min(0)).astype(int) - 1, -pad); hi = np.minimum(np.ceil(q.max(0)).astype(int) + 2, PX + pad)
+    out = 0 if kind == 'stain' else pad
+    lo = np.maximum(np.floor(q.min(0)).astype(int) - 1 - out, -pad); hi = np.minimum(np.ceil(q.max(0)).astype(int) + 2 + out, PX + pad)
     if (hi <= lo).any():
         return
     im = Image.new('L', tuple(int(v) for v in hi - lo)); dr = ImageDraw.Draw(im)
@@ -110,13 +119,17 @@ def _paint(cv, poly, kind, xy, texture, colour, x0, y1):
     if not m.any():
         return
     al = m.astype(np.float32)
-    if fade > RES:
+    if fade > RES and kind != 'stain':
+        al = np.where(m > 0, 1, 1 - _edge_distance(q - lo - 0.5, m.shape, fade / RES) / (fade / RES)).astype(np.float32)
+    elif fade > RES:
         al = np.where(m > 0, _edge_distance(q - lo - 0.5, m.shape, fade / RES) / (fade / RES), 0).astype(np.float32)
         al = al * al * (3 - 2 * al)
     a, b = np.maximum(lo, 0), np.minimum(hi, PX)
     if (b <= a).any():
         return
     al = al[a[1] - lo[1]:b[1] - lo[1], a[0] - lo[0]:b[0] - lo[0]] * min(poly.opacity / 255 * _strength(poly, kind, () if texture is None else (poly.material,)), COVER)
+    if paved is not None and kind != 'stain':
+        al = al * np.maximum(paved[a[1]:b[1], a[0]:b[0]], m[a[1] - lo[1]:b[1] - lo[1], a[0] - lo[0]:b[0] - lo[0]])
     if texture is not None:
         rep = poly.tiling_m if poly.tiling_m > 0.01 else 25.0
         gx, gy = np.meshgrid(np.arange(a[0], b[0]) * RES + x0, y1 - np.arange(a[1], b[1]) * RES)
@@ -130,11 +143,18 @@ def _paint(cv, poly, kind, xy, texture, colour, x0, y1):
     dst[..., 3:] = np.minimum(oa, STAIN_COVER if kind == 'stain' else COVER)
 
 
-def _square(tile_items, x0, y1, out):
-    from PIL import Image
+def _square(tile_items, x0, y1, out, paved=()):
+    from PIL import Image, ImageDraw
     cv = np.zeros((PX, PX, 4), np.float32)
+    ground = Image.new('L', (PX, PX)); dr = ImageDraw.Draw(ground)
+    for xy, triangles in paved:
+        q = np.column_stack([(xy[:, 0] - x0) / RES, (y1 - xy[:, 1]) / RES])
+        if (q.max(0) < 0).any() or (q.min(0) > PX).any(): continue
+        for t in triangles or [range(len(q))]:
+            dr.polygon([tuple(q[i]) for i in t], fill=1, outline=1)
+    ground = np.asarray(ground)
     for item in tile_items:
-        _paint(cv, *item, x0, y1)
+        _paint(cv, *item, x0, y1, ground)
     if cv[..., 3].max() < 0.03:
         return False
     cv[..., 3] *= 255
@@ -170,6 +190,14 @@ def polygons(aprons, mats, kinds, tex_dir, polygons_dir, log=print):
         kind = gm.classify(p, mats, maj)[1]
         return np.full(3, 60 if kinds[id(p)] == 'stain' else GREY[2 if kind in (2, 50, 55, 56) else 1], np.float32)
 
+    solid = [p for p in aprons if id(p) not in kinds and gm.classify(p, mats, maj)[0] == 'pavement']; paved = {}
+
+    def pavement(tla, tlo):
+        if (tla, tlo) not in paved:
+            m_lat, m_lon = geo_transform.metres_per_degree(tla + 0.5)
+            paved[tla, tlo] = [(np.array([((v[1] - tlo) * m_lon, (v[0] - tla) * m_lat) for v in p.vertices]), p.triangles) for p in solid]
+        return paved[tla, tlo]
+
     for want, group, offset in (('layer', 'taxiways', 2), ('stain', 'markings', 1)):
         squares = {}
         for p in sorted((p for p in aprons if kinds.get(id(p)) == want and p.opacity > 0), key=lambda q: getattr(q, 'priority', 0)):
@@ -179,14 +207,15 @@ def polygons(aprons, mats, kinds, tex_dir, polygons_dir, log=print):
                 for tlo in range(math.floor(min(lo)), math.floor(max(lo)) + 1):
                     m_lat, m_lon = geo_transform.metres_per_degree(tla + 0.5)
                     xy = np.array([((v[1] - tlo) * m_lon, (v[0] - tla) * m_lat) for v in p.vertices])
-                    e0, n0 = np.maximum(xy.min(0), 0); e1, n1 = np.minimum(xy.max(0), (m_lon, m_lat))
+                    grow = 0 if want == 'stain' else min(max(p.fade_m, 0.0), FADE_MAX_M)
+                    e0, n0 = np.maximum(xy.min(0) - grow, 0); e1, n1 = np.minimum(xy.max(0) + grow, (m_lon, m_lat))
                     for kx in range(int(e0 // S), int(e1 // S) + 1):
                         for kn in range(int(n0 // S), int(n1 // S) + 1):
                             squares.setdefault((tla, tlo, kx, kn), []).append((p, want, xy, tex, col))
         for (tla, tlo, kx, kn), items in sorted(squares.items(), key=lambda t: t[0]):
             name = f'ground_{want}_{tla:+03d}{tlo:+04d}_{kx}_{kn}.png'
             x0, y0 = kx * S, kn * S
-            if not _square(items, x0, y0 + S, tex_dir / name):
+            if not _square(items, x0, y0 + S, tex_dir / name, pavement(tla, tlo) if want == 'layer' else ()):
                 continue
             pol = pol_writer.write_pol_for_texture(polygons_dir, name, layer_group=group, layer_offset=offset)
             m_lat, m_lon = geo_transform.metres_per_degree(tla + 0.5)

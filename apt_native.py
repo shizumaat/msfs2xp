@@ -541,12 +541,44 @@ def _stock_runways_match(layout, stock_block, tol_m=60.0):
     return True
 
 
+OWN_LINES_SHARE = 0.5
+
+
+def _paints_own_taxi_lines(layout, plane, tol=2.0):
+    """The package paints yellow lines of its own along at least OWN_LINES_SHARE of its taxi paths. KSLC, KRNO, KRDU, KMRY, KPVD, CYYJ and
+    HECA do on 80 to 95 %, KMFR on a fraction. Their dirt, signs and stand lead-ins are laid to those lines."""
+    grid = {}
+    for pl in layout.painted_lines:
+        code = _line_code(pl)
+        if code is None or code[0] not in _YELLOW_LINES:
+            continue
+        xy = [plane.xy(*v[:2]) for v in pl.vertices]
+        for p, q in zip(xy, xy[1:]):
+            n = int(math.dist(p, q) / 10.0) + 1
+            for c in {(int((p[0] + (q[0] - p[0]) * i / n) // 20), int((p[1] + (q[1] - p[1]) * i / n) // 20)) for i in range(n + 1)}:
+                grid.setdefault(c, []).append((p, q))
+    near = lambda x, y: any(_point_seg_dist(x, y, *p, *q) <= tol for i in (-1, 0, 1) for j in (-1, 0, 1)
+                            for p, q in grid.get((int(x // 20) + i, int(y // 20) + j), ()))
+    nodes, total, own = layout.taxi_nodes, 0.0, 0.0
+    for p in layout.taxi_paths:
+        a, b = p.start, layout.path_end_node(p)
+        if p.kind not in (1, 4) or a >= len(nodes) or b >= len(nodes) or a == b:
+            continue
+        u, v = plane.xy(*nodes[a][:2]), plane.xy(*nodes[b][:2]); d = math.dist(u, v); n = max(1, int(d / 5.0)); total += d
+        own += d * sum(near(u[0] + (v[0] - u[0]) * (i + .5) / n, u[1] + (v[1] - u[1]) * (i + .5) / n) for i in range(n)) / n
+    return total > 0 and own >= OWN_LINES_SHARE * total
+
+
 def _gateway_markings(layout, plane, stock_block, report):
     """fork (Noah, 2026-12-17: adopt X-Plane's markings where the MSFS package relies on the sim's defaults): when the
     matched Global Airports block has the same runways, its yellow taxiway markings (hand-drawn to the real airport,
     curves included) replace what MSFS paints procedurally from the taxi paths and the package's own yellow lines,
     which at KMFR cover a fraction of the taxiways. Returns (rows, polylines in local metres) or (None, None)."""
     if not stock_block or not _stock_runways_match(layout, stock_block):
+        return None, None
+    if _paints_own_taxi_lines(layout, plane):
+        # both sets at once cut KSLC's stand lead-ins short and set its lines metres beside their dirt (owner 2026-12-22)
+        report["taxi lines are the package's own, gateway's left out"] = 1
         return None, None
     rows, polys = [], []
     for feat_rows, pts, codes in _stock_line_features(stock_block) + _stock_pavement_edges(stock_block):

@@ -2538,6 +2538,11 @@ def _soften(f):
     return soft.name, _sparse(soft)
 
 
+def _ids(q):
+    """a number for every distinct corner of triangles q (n, 3, 3), as (n, 3)"""
+    return np.unique(q.reshape(-1, 3), axis=0, return_inverse=True)[1].reshape(-1, 3)
+
+
 def _one_side_each(p):
     """A pane modelled twice, back to back, in an object drawn from both sides: both copies lie at the same depth, so the first in the file
     covers the other, and in half of KSLC's panes that is a different copy for each of the two triangles. One half was then lit
@@ -2550,6 +2555,7 @@ def _one_side_each(p):
     if not len(V) or not I: return 0
     A = np.array([[float(x) for x in L[k].split()[1:9]] for k in vt]); I = np.array(I)
     NI, new_tris, extra, n, no_cull = [], {}, [], 0, False
+    glass = 'ATTR_blend' in s
     for k, l in enumerate(L):
         w = l.split()
         if w[:1] == ['ATTR_no_cull']: no_cull = True
@@ -2565,6 +2571,15 @@ def _one_side_each(p):
             first = np.full(key.max() + 1, -1); first[key[::-1]] = np.arange(len(T))[::-1]
             back = np.einsum('ij,ij->i', face, face[first[key]]) < 0                 # wound the other way than the first of its place
             twin = np.zeros(len(first), bool); twin[key[back & (np.einsum('ij,ij->i', N, N[first[key]]) < 0)]] = True
+            if not twin.any() and glass:
+                # one copy was kept of each such pane (_inner_panes, _drop_glass_overlaps), and not always the same one for the
+                # two halves: KSLC's windows still had the triangle (owner 2026-12-22)
+                e = np.sort(np.stack([_ids(q)[:, [0, 1]], _ids(q)[:, [1, 2]], _ids(q)[:, [2, 0]]], 1), 2).reshape(-1, 2)
+                size = np.linalg.norm(face, axis=1); unit = face / np.maximum(size, 1e-9)[:, None]
+                o = np.lexsort(e.T); at_t = o // 3; same = (e[o][1:] == e[o][:-1]).all(1)
+                pair = np.stack([at_t[1:], at_t[:-1]], 1)[same]
+                turned = (np.einsum('ij,ij->i', unit[pair[:, 0]], unit[pair[:, 1]]) < -.999) & (size[pair].min(1) > 1e-3)
+                if turned.any(): twin[key[pair[turned, 0]]] = True
             if twin.any():
                 n += int(twin.sum())
                 b1 = np.full(len(first), -1); b1[key[back][::-1]] = np.flatnonzero(back)[::-1]
