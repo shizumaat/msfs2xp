@@ -161,6 +161,32 @@ class TestNativeAirport(unittest.TestCase):
         rows, _ = apt_native.build_native_airport(_layout(), stock_block=stock)
         self.assertFalse(_rows("1100", rows))
 
+    def _two_runways(self, users):
+        """A D stand (node 4) between two runways: wide route to 09L/27R, a narrow piece on the way to 18/36."""
+        lay = _layout()
+        lay.parkings = [al.Parking(47.4400, 19.2620, 180.0, 24.0, 0x0A, 0x0C, 12)]
+        lay.runways.append(al.Runway(lat=47.45, lon=19.27, alt_m=151.0, length_m=2000.0, width_m=45.0, heading_true=0.0,
+                                     surface=0x04, marking_flags=0, light_flags=0, pattern_flags=0,
+                                     primary=al.RunwayEnd(18, 0), secondary=al.RunwayEnd(36, 0)))
+        nodes = [(47.4369, 19.2600), (47.4369, 19.2620), (47.4400, 19.2680), (47.4400, 19.2700), (47.4400, 19.2620),
+                 (47.4420, 19.2700)]
+        edges = [(0, 1, "runway", "09L/27R", 0), (1, 4, "taxiway_F", "A", None), (4, 2, "taxiway_F", "B", None),
+                 (2, 3, "taxiway_A", "B", None), (3, 5, "runway", "18/36", 1), (2, 5, "taxiway_A", "C", None)]
+        out = apt_native._widen_for_stands(edges, lay, nodes, apt_native._Plane(lay.lat, lay.lon), lay.runways, users)
+        return [e[2] for e in out]
+
+    def test_a_stand_reaches_every_runway_its_traffic_uses(self):
+        """KSLC: D stands had one runway within reach and were cut off from the others by short narrow paths."""
+        wide = ["runway", "taxiway_F", "taxiway_F", "taxiway_D", "runway", "taxiway_A"]
+        self.assertEqual(self._two_runways({}), wide, "no flows: every runway; only the shortest way is widened")
+        self.assertEqual(self._two_runways({"9L": {"jets"}, "18": {"jets", "props"}}), wide)
+        self.assertEqual(self._two_runways({"9L": {"jets"}, "18": {"props"}})[3], "taxiway_A",
+                         "a runway only props use needs no route for a jet stand")
+
+    def test_runway_users_come_from_the_flows(self):
+        stock = ["1000 Calm", "1100 09L 118100 arrivals|departures jets|heavy 0360 0360 x", "1100 27R 118100 arrivals props 0360 0360 x"]
+        self.assertEqual(apt_native._runway_users(_layout(), stock), {"9L": {"jets", "heavy"}, "27R": {"props"}})
+
     def test_stock_truck_routes_reanchored_when_msfs_has_none(self):
         lay = _layout()
         lay.taxi_paths = [p for p in lay.taxi_paths if not p.is_vehicle_route]

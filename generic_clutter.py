@@ -14,7 +14,7 @@ Placed from X-Plane's own library (lib/airport/...), seeded by the airport ident
   sides    every converted building: now and then a dumpster or trash bin against a wall that does not face an apron.
 Every item stays on an apron polygon (sides: off the aprons), clear of taxiways (12 m of their centre lines), of the
 runway strips, of other objects and of each other. Nothing is placed where the package already has objects close by; painted
-ground (a flat model) is no obstacle. A stand the author has equipped (EQUIPPED_N pieces on its apron) gets nothing more.
+ground (a flat model) is no obstacle. A stand the author has equipped (EQUIPPED_N pieces around it) gets nothing more.
 """
 import hashlib
 import math
@@ -58,7 +58,9 @@ HANGAR = [("tug", .5), ("towbar", .4), ("GPU", .3), ("stairs", .35), ("pickup", 
           ("cones", .3)]
 TAXI_CLEAR_M = 12.0
 FLAT_M = 0.15          # a model no higher than this is painted ground: things stand on it
-EQUIPPED_N, EQUIPPED_M = 3, 15.0     # this many pieces of the author's equipment this far outside a stand's radius: it is equipped
+# this many pieces of the author's equipment within this of a stand's radius: it is equipped. They wait under the terminal, off any
+# apron record (KPHX has none at its gates); 15 m on aprons only saw 76 of KDFW's 169 gates and none of KPHX's 129
+EQUIPPED_N, EQUIPPED_M = 3, 25.0
 STRIP_M = 75.0
 CAR_CLEAR_M = 25.0     # nothing within this of a parked car (car parks are landside)
 BIN_APART_M = 80.0     # dumpsters and bins at least this far apart: one building is often many models (KMRY: 156 dumpsters)
@@ -307,7 +309,7 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
         rng = random.Random(rng_root ^ (i * 7919))
         sx, sy = plane.xy(s.lat, s.lon)
         reach_m = max(s.radius_m or 10.0, 5.0) + EQUIPPED_M
-        if sum(1 for x, y in equipment.values() if math.hypot(x - sx, y - sy) < reach_m and on_apron(x, y)) >= EQUIPPED_N:
+        if sum(1 for x, y in equipment.values() if math.hypot(x - sx, y - sy) < reach_m) >= EQUIPPED_N:
             own += 1
             continue
         h = math.radians(s.heading)
