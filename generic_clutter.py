@@ -129,6 +129,32 @@ def _obj_box(path, cache):
     return box
 
 
+WIDE_M, CELL_M, BLOCK_M = 40.0, 3.0, 40.0
+
+
+def _plan(path, box, cache):
+    """A model wider than WIDE_M as seen from above: (the middles of the CELL_M squares it covers, the boxes (x0, x1, z0, z1) of its
+    BLOCK_M blocks). Its own box is no guide: KSLC's terminals, whole buildings since models are no longer cut, blocked nearly every
+    gate between their arms (126 items of ramp equipment instead of 515, 2026-12-22)."""
+    if path in cache:
+        return cache[path]
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from xp_rules import _obj_tris
+    x0, x1, z0, z1 = box[:4]
+    im = Image.new("1", (int((x1 - x0) / CELL_M) + 1, int((z1 - z0) / CELL_M) + 1)); d = ImageDraw.Draw(im)
+    T = _obj_tris(path)
+    for t in ((np.asarray(T)[:, :, [0, 2]] - (x0, z0)) / CELL_M if len(T) else ()):
+        d.polygon([(float(a), float(b)) for a, b in t], fill=1, outline=1)
+    m = np.asarray(im); r, c = np.nonzero(m); blocks = []
+    n = max(1, round(BLOCK_M / CELL_M))
+    for k in sorted(set(zip((r // n).tolist(), (c // n).tolist()))):
+        q = (r // n == k[0]) & (c // n == k[1])
+        blocks.append((x0 + c[q].min() * CELL_M, x0 + (c[q].max() + 1) * CELL_M, z0 + r[q].min() * CELL_M, z0 + (r[q].max() + 1) * CELL_M))
+    cache[path] = [(x0 + (b + .5) * CELL_M, z0 + (a + .5) * CELL_M) for a, b in zip(r.tolist(), c.tolist())], blocks
+    return cache[path]
+
+
 def _rot(x, z, hdg):
     """object frame (x east at hdg 0, z south) -> local east/north"""
     h = math.radians(hdg)
@@ -200,7 +226,7 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
     occ = _Grid()
     cars = _Grid(40.0)
     buildings = []
-    cache = {}
+    cache, plans = {}, {}
     obj_numbers.boxes([Path(obj_dir) / f"{o['name']}.obj" for objs in dsf_tiles.values() for o in objs if o.get("name") and not o.get("library_path")])
     for (_tl, _tn), objs in dsf_tiles.items():
         for o in objs:
@@ -215,6 +241,15 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
                 occ.add(x, y, 2.0)
                 continue
             x0, x1, z0, z1, ymax = box
+            if max(x1 - x0, z1 - z0) > WIDE_M:
+                cells, blocks = _plan(Path(obj_dir) / f"{o.get('name')}.obj", box, plans)
+                for px, pz in cells:
+                    ex, ez = _rot(px, pz, o.get("hdg", 0.0)); occ.add(x + ex, y + ez, CELL_M / 2 + 1.0)
+                for bx0, bx1, bz0, bz1 in blocks if ymax >= 4.0 else ():
+                    if (bx1 - bx0) * (bz1 - bz0) >= 150.0:
+                        cs = [_rot(cx, cz, o.get("hdg", 0.0)) for cx, cz in ((bx0, bz0), (bx1, bz0), (bx1, bz1), (bx0, bz1))]
+                        buildings.append(([(x + ex, y + ez) for ex, ez in cs], CELL_M / 2 + 1.0))
+                continue
             corners = [_rot(cx, cz, o.get("hdg", 0.0)) for cx, cz in ((x0, z0), (x1, z0), (x1, z1), (x0, z1))]
             corners = [(x + cx, y + cz) for cx, cz in corners]
             w, d = x1 - x0, z1 - z0
