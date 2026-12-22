@@ -91,10 +91,9 @@ _LOOKS = {"yellow": (1, 2), "white": (20, 22), "red": (30, 32)}
 _PLAIN_STYLES = (0, 1, 2, 3, 4, 7, 8, 10, 12, 13, 15, 16, 17, 18)     # not the holds and boundaries
 
 
-# X-Plane's plain single yellow line. Never written: at KMFR and KSLC Noah's X-Plane drew every other code and none of
-# these (every long taxiway centre and stand lead-in of code 1 absent beside bordered ones that showed; cause unknown).
-_PLAIN_YELLOW = 1
-_CENTRE_LINE = _PLAIN_YELLOW + 50
+# X-Plane's plain single yellow line. Where none of these show in the sim, another scenery pack replaces the library line:
+# KLGB (Skyline Simulations) did so at every airport, with a damaged file (confirmed by the owner 2026-12-22).
+_CENTRE_LINE = 1
 
 
 def _line_code(pl):
@@ -106,7 +105,7 @@ def _line_code(pl):
     if pl.look in _LOOKS and pl.style in _PLAIN_STYLES and not (pl.look == "yellow" and line in _YELLOW_LINES):
         line = _LOOKS[pl.look][pl.style in _DASHED]
         light = light if pl.look == "yellow" else 0
-    if line < 15 and (pl.outline or line == _PLAIN_YELLOW):
+    if line < 15 and pl.outline:
         line += 50                                   # the same line with a black border
     return line, light
 
