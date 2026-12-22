@@ -1,0 +1,12 @@
+{
+ "_comment": "Stock MSFS plants (by placement GUID) -> our own models beside this file (make_plants.py). Matched by position against a picture of KMRY's Del Monte Aviation in MSFS (owner, 2026-12-22), not by name: the species may differ. Replace with real names when known.",
+ "plants": {
+  "cd6bee6435fe344e9bbfcf744522cfb4": {"plant": "plant_dragon_tree", "confidence": "high", "seen": "3 of 3 stand where the picture has its three dragon trees"},
+  "026e638629f9e44caae019078ba2b699": {"plant": "plant_low_shrub", "confidence": "high", "seen": "dark needle-leaved mounds in both beds; how far each is sunk matches how high it stands"},
+  "a47e832d043c044ca059579643e425d0": {"plant": "plant_leafy_shrub", "confidence": "high", "seen": "loose light green shrubs between the mounds and by the wall"},
+  "68a9dfe26054ae4c9ecaac0f94e8b583": {"plant": "plant_round_shrub", "confidence": "medium", "seen": "one, where the picture has the tall dark round shrub at the end of the bed"},
+  "eea21ae84ee62c4e89130587412d7edc": {"plant": "plant_pot", "confidence": "medium", "seen": "planter by the entrance"},
+  "ab8d73d89bb6a84ab5a7302da3c1ccb4": {"plant": "plant_small_palm", "confidence": "medium", "seen": "small palm in the planter by the entrance"},
+  "e0cbe1823b265b49a0f6651aa3f82558": {"plant": "plant_small_palm", "confidence": "low", "seen": "same height above two more of these planters on the ramp side, not in the picture"}
+ }
+}

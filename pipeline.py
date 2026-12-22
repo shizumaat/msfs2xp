@@ -36,6 +36,7 @@ import dsf_compiler
 import apt_dat
 import apt_native
 import obj_scale
+import own_plants
 import texture_budget
 import mesh_convert
 import app_paths
@@ -2769,6 +2770,10 @@ def _run_pipeline(opts, hooks):
                                        _convert_far, log=hooks.log)
             except Exception as e:
                 hooks.log(f"Distance models skipped ({e}).", "warning")
+
+        # fork: our own models for stock plants X-Plane has nothing like, unless the user picked something for them
+        own_plants.register(all_placements, _SCRIPT_DIR / "data" / "plants", obj_dir, tex_dir, converted_stems_map, guid_map,
+                            _resolve_original_stem, picks=load_object_replacements(pkg, _SCRIPT_DIR), log=hooks.log)
 
         # Scaled placements: a DSF placement can't scale an object, so every
         # (model, scale) actually placed gets its own copy with the scale
