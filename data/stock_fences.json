@@ -1,0 +1,9 @@
+{
+ "_comment": "Stock MSFS fence pieces known only by GUID, laid as X-Plane's own fence: length in metres at scale 1, along: degrees from the placement's heading to the line the piece stands on, wall: the facade's wall (4 is Fence.fac's gate). Read from how KMRY's pieces meet end to end and a picture of them in MSFS (owner, 2026-12-22).",
+ "facade": "lib/airport/Common_Elements/Fence_Facades/Fence.fac",
+ "height": 10,
+ "pieces": {
+  "9f16caa6d38f734eb08a2b5c7023844a": {"length": 5.5, "along": 0, "wall": 0, "what": "chain-link panel with barbed wire on leaning arms"},
+  "bc9076418dbd8744aa8cc61c961f39dc": {"length": 3.75, "along": 90, "wall": 4, "what": "chain-link double gate"}
+ }
+}

@@ -22,6 +22,7 @@ from . import xp_materials
 SIDE = 256
 # the same names to X-Plane's materials: (words, piece, metres the missing image covers on a building; measured at KMRY)
 REAL = [
+    (r'trim_curb', 'concrete', 5.3),
     (r'wheel|tyre|tire|cable|wirefence|chainlink|decal|grunge|leaking|dirt|rust|detail|alpha_|sign|sticker|puddle|blinds|glass|window', None, 0),
     (r'black|asset|trim_|props|gliderbuild|pushback|interior_|interior$|airportsinterior|fireprotection|extinguisher|plastic|tent|gastank|metalpaint|metalpure|alumin', 'paint', 4.27),
     (r'metalrooftile', 'steel_seam', 8), (r'rooftilesstone', 'tiles_grey', 3.5), (r'rooftile', 'tiles', 3.5),
@@ -35,6 +36,7 @@ REAL = [
 REAL_SIDE = 1024
 # (words in the name, pattern, sRGB colour, relief): the first match counts
 KINDS = [
+    (r'trim_curb', 'grain', (178, 172, 160), 1),
     (r'wheel|tyre|tire|cable', 'plain', (42, 42, 43), 0),
     (r'wirefence|chainlink', 'mesh', (150, 152, 154), 0),
     (r'decal|grunge|leaking|dirt|rust|detail|alpha_|sign|sticker|puddle', 'clear', (128, 128, 128), 0),
@@ -147,20 +149,42 @@ def _stains(stem, rng):
 
 
 def _windows(rng):
-    """trim_glasswindows: rows of separate windows, nine across and four down (read from how KMRY's walls use them)"""
-    n = REAL_SIDE; rgb = np.full((n, n, 3), .62); gloss = np.full((n, n), .4)
+    """trim_glasswindows: rows of separate panes, nine across and four down (read from how KMRY's walls use them). Dark glass in a dark
+    seal, no bar across: the frames an author wants are modelled in front of it, and pale ones here showed as a second window inside"""
+    n = REAL_SIDE; rgb = np.full((n, n, 3), .13); gloss = np.full((n, n), .5)
     for y0, y1 in ((.02, .19), (.26, .48), (.52, .71), (.78, .97)):
         for k in range(9):
-            x0 = .006 + k * .1105; X0, X1, Y0, Y1 = [int(q * n) for q in (x0, x0 + .1, y0, y1)]; b = max(3, n // 170)
-            rgb[Y0:Y1, X0:X1] = .74; g = slice(Y0 + b, Y1 - b), slice(X0 + b, X1 - b); h = Y1 - Y0 - 2 * b
-            sky = np.linspace(1.15, .8, h)[:, None, None] * rng.uniform(.85, 1.1)
-            rgb[g] = np.array((.20, .25, .29)) * sky; gloss[g] = .95
-            rgb[Y0 + (Y1 - Y0) // 2:Y0 + (Y1 - Y0) // 2 + b, X0:X1] = .72; gloss[Y0 + (Y1 - Y0) // 2:Y0 + (Y1 - Y0) // 2 + b, X0:X1] = .4
+            x0 = .006 + k * .1105; X0, X1, Y0, Y1 = [int(q * n) for q in (x0, x0 + .1, y0, y1)]
+            sky = np.linspace(1.15, .8, Y1 - Y0)[:, None, None] * rng.uniform(.93, 1.05)
+            rgb[Y0:Y1, X0:X1] = np.array((.20, .25, .29)) * sky; gloss[Y0:Y1, X0:X1] = .95
     return rgb, gloss
+
+
+CURB_EDGES = (.61, .65)            # trim_curbs, rows from the top: the kerb's top face lies between, its two sides above and below (KMRY's kerbs)
+
+
+def _curbs(rng):
+    """how weather marks a kerb, tileable along it: a joint every 2.6 m, worn pale edges with chips out of them, runs down the sides, dirt
+    where a side meets the ground"""
+    n = REAL_SIDE; v = np.arange(n)[:, None] / n; a, b = CURB_EDGES
+
+    def noise(fy, fx):
+        ky, kx = np.meshgrid(*[np.fft.fftfreq(n, 1 / n)] * 2, indexing='ij')
+        q = np.fft.ifft2(np.fft.fft2(rng.standard_normal((n, n))) * np.exp(-(ky / fy) ** 2 - (kx / fx) ** 2)).real; return (q - q.mean()) / (q.std() or 1)
+    edge = np.minimum(np.abs(v - a), np.abs(v - b)); down = np.where(v < a, a - v, v - b).clip(0) / .085
+    k = 1 + .07 * noise(8, 8) + .05 * noise(60, 60) + .16 * np.exp(-(edge / .005) ** 2) * (1 + .4 * noise(30, 30))
+    k -= .34 * np.exp(-(edge / .008) ** 2) * (noise(70, 60) > 1.35)                                                    # chips
+    k -= .10 * (noise(4, 70) * .7 + .3).clip(0, 2) * down.clip(0, 1) + .22 * (down.clip(0, 1.2) ** 3) * (1 + .3 * noise(20, 30))
+    k -= .06 * (noise(5, 12) + .3).clip(0, 2) * (down == 0)                                                            # grime lying on top
+    u = np.arange(n)[None] / n; joint = np.minimum(np.abs(u - .25), np.abs(u - .75)) + .0006 * noise(20, 20)
+    k = np.where(joint < .0016, .45, k - .12 * np.exp(-(joint / .006) ** 2)).clip(.25, 1.3); return k / k.mean()
 
 
 def colour(stem):
     """RGBA image to stand for the missing base colour texture"""
+    if 'trim_curb' in stem.lower():
+        rng = _rng(stem); t = real(stem); base = t[0] / np.maximum(t[0].mean((0, 1)), .02) if t is not None else np.ones((REAL_SIDE, REAL_SIDE, 3))
+        return _rgba(np.array(kind(stem)[1]) / 255 * base * _curbs(rng)[..., None], None)
     p, c, _ = kind(stem); t = real(stem); rng = _rng(stem)
     if 'glasswindows' in stem.lower():
         return _rgba(_windows(rng)[0], None)

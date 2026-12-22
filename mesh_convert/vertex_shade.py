@@ -15,8 +15,10 @@ from .lod_sheet import _add, _prims
 # Colours keep their hue (owner 2026-12-22, KMRY's Del Monte Aviation: "a sickly greenish yellow"): on three steps a channel its tan
 # walls (.80, .62, .36) became olive (.6, .6, .25), the hangar's tan sheet pink, and its dark green window frames grey. A coloured
 # shade is the mean of what was painted, to 1/COLOUR_STEPS as the eye sees it (sRGB), so near-equal paints still share a copy.
-STEPS, COLOUR_STEPS, SAME = np.array([0.07, 0.2, 0.45, 0.72, 1.0]), 20, 0.1
-MAX_SHADES, GREY, LEAST_SHARE, LEAST_M2, GROUND_M = 3, 0.06, 0.08, 2.0, 0.5
+STEPS, COLOUR_STEPS, SAME = np.array([0.05, 0.2, 0.45, 0.72, 1.0]), 20, 0.1
+# A shade needs LEAST_M2, or SMALL_SHARE of a small part: lamps, ash cans and trash cans never have 2 m2 (KMRY's bronze lamps, 0.8 m2
+# painted 3 %, came out in the texture's own near white).
+MAX_SHADES, GREY, LEAST_SHARE, LEAST_M2, SMALL_SHARE, GROUND_M = 3, 0.06, 0.08, 2.0, 0.25, 0.5
 SHADED_SIDE, TAG = 1024, "_shade"
 
 
@@ -80,7 +82,7 @@ def split(gltf, buffers, world, read):
     for m, parts in jobs.items():
         A = np.concatenate([x[4] for x in parts]); S = _shades(np.vstack([s for *_, s, _ in parts]), A)
         U, inv = np.unique(S, axis=0, return_inverse=True); inv = inv.reshape(-1); w = np.bincount(inv, weights=A)
-        big = [k for k in np.argsort(-w) if w[k] >= max(LEAST_M2, LEAST_SHARE * w.sum())][:MAX_SHADES]
+        big = [k for k in np.argsort(-w) if w[k] >= max(min(LEAST_M2, SMALL_SHARE * w.sum()), LEAST_SHARE * w.sum())][:MAX_SHADES]
         if not big or (len(big) == 1 and (U[big[0]] == 1).all()):
             continue
         to = np.array([big[int(np.abs(_seen(U[big]) - _seen(u)).sum(1).argmin())] for u in U]); lab = to[inv]; mat_of = {}

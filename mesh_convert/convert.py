@@ -4146,6 +4146,9 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
     # ahead of the write loop (which DOES have side effects -- lazy
     # texture assignment) is safe.
     # _split_raised_ground_paint(builders, model_name)  -- replaced by ground_bake.bridge_decks (owner: paint belongs to the bridge)
+    stained = wall_stains.lay(builders, sheet=file_flat_fraction >= 0.9)      # fork: before what is draped is decided, and projector quads left out
+    if stained:
+        logger.info(f"{glb_path.name}: {stained} decal material(s) lying on the model's own walls and roofs kept.")
     draped_areas = {}
     builder_is_draped_map = {}
     for builder_key, builder in builders.items():
@@ -4203,9 +4206,6 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
             f"against each other in-sim."
         )
     draped_layer_offsets = rank_draped_layer_offsets(draped_areas)
-    stained = wall_stains.lay(list(builders.values()))      # fork: before the loop below leaves projector quads out
-    if stained:
-        logger.info(f"{glb_path.name}: {stained} decal material(s) lying on the model's own walls and roofs kept.")
     model_draw_distance = draw_distance_m(builders.values())
 
     obj_paths = []

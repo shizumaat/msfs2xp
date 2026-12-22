@@ -13,11 +13,11 @@ def wall(x, y0=0.0):
     return [(x, y0, 0), (x + 4, y0, 0), (x + 4, y0 + 4, 0), (x, y0 + 4, 0)]
 
 
-def model(colours, mode="OPAQUE", flat=False):
+def model(colours, mode="OPAQUE", flat=False, size=1.0):
     V, C, T = [], [], []
     for n, c in enumerate(colours):
         T += [4 * n + k for k in (0, 1, 2, 0, 2, 3)]; C += [c] * 4
-        V += [(x, z * 0, y) for x, y, z in wall(5 * n)] if flat else wall(5 * n)
+        V += [(x, z * 0, y) for x, y, z in wall(5 * n)] if flat else [tuple(size * q for q in v) for v in wall(5 * n)]
     g = {"buffers": [], "bufferViews": [], "accessors": [], "nodes": [{"mesh": 0}], "materials": [{"name": "w", "alphaMode": mode}]}; b = []
     half = np.asarray(C, "<f2"); half = np.c_[half, np.ones(len(half), "<f2")]
     g["accessors"] += [lod_sheet._add(g, b, np.asarray(V, "<f4"), "VEC3"), lod_sheet._add(g, b, np.asarray(T, "<u4").reshape(-1, 1), "SCALAR")]
@@ -54,6 +54,11 @@ class Shade(unittest.TestCase):
 
     def test_near_paints_share_a_copy(self):
         n, g = run([(.80, .62, .36), (.80, .60, .36), (.78, .62, .38)]); self.assertEqual((n, len(g["meshes"][0]["primitives"])), (1, 1))
+
+    def test_small_items_keep_their_paint(self):
+        # a wall lamp: .6 m tall, painted 3 %, a sliver of it white
+        n, g = run([(.03, .03, .03)] * 4 + [(1, 1, 1)], size=.15); self.assertEqual(n, 1)
+        self.assertEqual({g["materials"][p["material"]]["pbrMetallicRoughness"]["baseColorFactor"][0] for p in g["meshes"][0]["primitives"]}, {.05})
 
     def test_blended_and_ground_stay(self):
         self.assertEqual(run([(.4, .4, .4)], mode="BLEND")[0], 0); self.assertEqual(run([(.4, .4, .4)], flat=True)[0], 0)
