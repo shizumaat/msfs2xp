@@ -37,3 +37,30 @@ def look(points, T, lift=0.05):
         ring = sorted(r for r in ring if r is not None and r <= ROOF_M)
         out.append((ring[len(ring) // 2] if ring else None, len(ring) >= COVERED))
     return out
+
+
+def standing(points, T, ring_m=6.0, lift=0.5):
+    """[(open sky above?, metres above what is around)] for each point: nothing of T higher than lift over the point itself, and
+    the point's height over the middle of the highest surfaces at 8 points ring_m around it (None where nothing is around)"""
+    points = [tuple(float(v) for v in p) for p in points]
+    if not points or not len(T):
+        return [(True, None)] * len(points)
+    a, b, c = T[:, 0], T[:, 1], T[:, 2]
+    det = (b[:, 0] - a[:, 0]) * (c[:, 2] - a[:, 2]) - (c[:, 0] - a[:, 0]) * (b[:, 2] - a[:, 2])
+    k = np.abs(det) > 1e-9
+    a, b, c, det = a[k], b[k], c[k], det[k]; lo, hi = np.minimum(np.minimum(a, b), c), np.maximum(np.maximum(a, b), c)
+
+    def heights(x, z):
+        k = np.nonzero((lo[:, 0] <= x) & (hi[:, 0] >= x) & (lo[:, 2] <= z) & (hi[:, 2] >= z))[0]
+        u = ((x - a[k, 0]) * (c[k, 2] - a[k, 2]) - (c[k, 0] - a[k, 0]) * (z - a[k, 2])) / det[k]
+        v = ((b[k, 0] - a[k, 0]) * (z - a[k, 2]) - (x - a[k, 0]) * (b[k, 2] - a[k, 2])) / det[k]
+        h = a[k, 1] + u * (b[k, 1] - a[k, 1]) + v * (c[k, 1] - a[k, 1])
+        return h[(u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6)]
+
+    out = []
+    for x, y, z in points:
+        over = heights(x, z)
+        ring = [heights(x + ring_m * math.cos(t), z + ring_m * math.sin(t)) for t in np.arange(8) * math.pi / 4]
+        ring = [float(h.max()) for h in ring if len(h)]
+        out.append((not (over > y + lift).any(), y - float(np.median(ring)) if ring else None))
+    return out
