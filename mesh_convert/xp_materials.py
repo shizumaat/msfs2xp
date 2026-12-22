@@ -41,7 +41,8 @@ PIECES = {
     'grass': ('1000 autogen/common_textures/ground/grass_wet_TRN', (0, 0, 1, 1), 30.0, 'RGBA_LF_grass1', .8),
     'paint': (None, (0, 0, 1, 1), GRAIN_M, 'RGBA_paint_zinc_1', 1.5),
 }
-MATT = {'roof_light': .12, 'roof_grey': .12, 'roof_dark': .15, 'asphalt': .1, 'grass': .05, 'paint': .4}   # their relief maps hold no gloss
+MATT = {'roof_light': .12, 'roof_grey': .12, 'roof_dark': .15, 'asphalt': .1, 'grass': .05, 'paint': .4, 'tiles': .12, 'tiles_grey': .12}   # their relief maps hold no gloss
+# (the houses' map reads as polished tile leaning one way: roofs mirrored the sky, KMRY 2026-12-22)
 _root = None
 FOUND = 'MSFS2XP_XPLANE_FOUND'       # the pipeline's own find, for its worker processes
 

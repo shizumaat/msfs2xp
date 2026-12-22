@@ -33,7 +33,7 @@ except ImportError:
 import gpu_accel
 from .draped_ranking import draped_layer_offset, rank_draped_layer_offsets
 from . import mesh_ir as mesh_ir_module
-from . import autoplay, detail_bake, lod_sheet, mullions, rooms, skin_pose, stand_ins, vertex_shade
+from . import autoplay, detail_bake, lod_sheet, mullions, rooms, skin_pose, stand_ins, vertex_shade, wall_stains
 
 # zlib level for written PNGs: 3 writes ~30% faster than the default 6 for ~3% more bytes (level 1: +46% bytes)
 PNG_LEVEL = 3
@@ -4203,6 +4203,9 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
             f"against each other in-sim."
         )
     draped_layer_offsets = rank_draped_layer_offsets(draped_areas)
+    stained = wall_stains.lay(list(builders.values()))      # fork: before the loop below leaves projector quads out
+    if stained:
+        logger.info(f"{glb_path.name}: {stained} decal material(s) lying on the model's own walls and roofs kept.")
     model_draw_distance = draw_distance_m(builders.values())
 
     obj_paths = []

@@ -2,7 +2,7 @@
 
 MSFS multiplies a part's texture by its COLOR_0; MK-Studios and Jetbeam shade walls, garages and clutter that way (LIRF 15 % and
 LPPT 23 % of all surface). X-Plane's OBJ has no vertex colour. Nearly every face is one shade (a visible gradient inside a face
-covers 0.4 % of LIRF's surface and 0.2 % of LPPT's), so split() sorts a primitive's triangles into a few shades and gives each a
+covers 0.4 % of LIRF's surface and 0.2 % of LPPT's), so split() sorts a material's triangles into a few shades and gives each a
 copy of the material with the shade in its baseColorFactor, which the converter already bakes into a texture copy.
 
 Ground layers are left alone: ground_bake reads their colours per vertex. Blended materials too (glass, decals)."""
@@ -10,10 +10,13 @@ import numpy as np
 
 from .lod_sheet import _add, _prims
 
-# Few steps, the same for every model: each is one more copy of a texture that models share (six steps, coloured ones too, took
-# LIRF's textures from 1.9 to 4.8 gigapixels). Copies over SHADED_SIDE pixels are half size.
-STEPS, TINTS = np.array([0.2, 0.45, 0.72, 1.0]), np.array([0.25, 0.6, 1.0])
-MAX_SHADES, GREY, LEAST_SHARE, LEAST_M2, GROUND_M = 3, 0.3, 0.08, 2.0, 0.5
+# Greys: few steps, the same for every model, because each is one more copy of a texture that models share (six steps, coloured ones
+# too, took LIRF's textures from 1.9 to 4.8 gigapixels). Copies over SHADED_SIDE pixels are half size.
+# Colours keep their hue (owner 2026-12-22, KMRY's Del Monte Aviation: "a sickly greenish yellow"): on three steps a channel its tan
+# walls (.80, .62, .36) became olive (.6, .6, .25), the hangar's tan sheet pink, and its dark green window frames grey. A coloured
+# shade is the mean of what was painted, to 1/COLOUR_STEPS as the eye sees it (sRGB), so near-equal paints still share a copy.
+STEPS, COLOUR_STEPS, SAME = np.array([0.07, 0.2, 0.45, 0.72, 1.0]), 20, 0.1
+MAX_SHADES, GREY, LEAST_SHARE, LEAST_M2, GROUND_M = 3, 0.06, 0.08, 2.0, 0.5
 SHADED_SIDE, TAG = 1024, "_shade"
 
 
@@ -27,10 +30,27 @@ def _colours(gltf, buffers, read, i):
     return read(gltf, buffers, i, force_normalized=True)
 
 
-def _shades(c):
-    """each triangle's colour on the steps: grey unless clearly coloured"""
-    m = c.mean(1)[:, None]; on = lambda x, s: s[np.abs(x[:, :, None] - s).argmin(2)]
-    return np.where(np.ptp(c, axis=1)[:, None] < GREY, on(m, STEPS), on(c, TINTS))
+def _seen(c):
+    """linear to sRGB: even steps to the eye"""
+    return np.where(c <= .0031308, c * 12.92, 1.055 * np.maximum(c, 1e-9) ** (1 / 2.4) - .055)
+
+
+def _linear(s):
+    return np.where(s <= .04045, s / 12.92, ((s + .055) / 1.055) ** 2.4)
+
+
+def _shades(c, area):
+    """each triangle's shade (linear): a grey step, or for clearly coloured ones the mean colour of the paints close to it"""
+    m = c.mean(1)[:, None]; out = np.repeat(STEPS[np.abs(m - STEPS).argmin(1)][:, None], 3, 1); s = _seen(c)
+    left = np.ptp(s, axis=1) >= GREY; Q, inv = np.unique((s * COLOUR_STEPS).round(), axis=0, return_inverse=True); inv = inv.reshape(-1)
+    w = np.bincount(inv, weights=area * left, minlength=len(Q)); done = np.zeros(len(Q), bool); has = np.bincount(inv, weights=left, minlength=len(Q)) > 0
+    for k in np.argsort(-w):                                       # the most painted colour first, with its near ones
+        if done[k] or not has[k]:
+            continue
+        near = ~done & has & (np.abs(Q - Q[k]).max(1) / COLOUR_STEPS <= SAME); done |= near; t = left & near[inv]
+        mean = np.average(c[t], axis=0, weights=area[t] + 1e-9)
+        out[t] = _linear((_seen(mean) * COLOUR_STEPS).round() / COLOUR_STEPS)
+    return out
 
 
 def split(gltf, buffers, world, read):
@@ -55,15 +75,15 @@ def split(gltf, buffers, world, read):
         if np.ptp(V[:, :, 1]) < GROUND_M:
             continue
         area = np.linalg.norm(np.cross(V[:, 1] - V[:, 0], V[:, 2] - V[:, 0]), axis=1) / 2
-        jobs.setdefault(m, []).append((p, T, base, _shades(col[i][T + base].mean(1)), area))
+        jobs.setdefault(m, []).append((p, T, base, col[i][T + base].mean(1), area))
     added = 0
     for m, parts in jobs.items():
-        S = np.vstack([s for *_, s, _ in parts]); A = np.concatenate([x[4] for x in parts])
+        A = np.concatenate([x[4] for x in parts]); S = _shades(np.vstack([s for *_, s, _ in parts]), A)
         U, inv = np.unique(S, axis=0, return_inverse=True); inv = inv.reshape(-1); w = np.bincount(inv, weights=A)
         big = [k for k in np.argsort(-w) if w[k] >= max(LEAST_M2, LEAST_SHARE * w.sum())][:MAX_SHADES]
         if not big or (len(big) == 1 and (U[big[0]] == 1).all()):
             continue
-        to = np.array([big[int(np.abs(U[big] - u).sum(1).argmin())] for u in U]); lab = to[inv]; mat_of = {}
+        to = np.array([big[int(np.abs(_seen(U[big]) - _seen(u)).sum(1).argmin())] for u in U]); lab = to[inv]; mat_of = {}
         for k in big:
             if (U[k] == 1).all():
                 mat_of[k] = m; continue

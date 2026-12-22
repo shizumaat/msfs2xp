@@ -63,6 +63,9 @@ KINDS = [
     (r'gravel|dirt|soil|sand', 'grain', (158, 144, 120), 2),
 ]
 OTHER = ('plain', (178, 178, 176), 0)
+# A colour read off MSFS itself (owner 2026-12-22: a picture of KMRY's Del Monte Aviation, "tune our textures from this reference"): the lit
+# roof against the lit wall and pavement beside it, the author's tint taken out. The wall and the hangar's steel came out as KINDS has them.
+MEASURED = {'microsoft_tile_rooftiles_02': (152, 96, 56)}
 
 
 def kind(stem):
@@ -133,12 +136,13 @@ def _stains(stem, rng):
         a = np.fft.ifft2(f * np.exp(-(ky / fy) ** 2 - (kx / fx) ** 2)).real
         return (a - a.mean()) / (a.std() or 1)
     if re.search(r'leak|corrugat|hullrust|streak', s):
-        a = (.5 * noise(1.5, 60) + .35 * noise(3, 160) + .5 * noise(4, 5) - .5).clip(0, 2) / 2 * (.9 + .1 * noise(90, 200)); most = .4
+        # soft runs of several widths, thicker in patches; the material's own opacity comes on top (KMRY .6)
+        a = (.45 * noise(1.2, 14) + .35 * noise(1.6, 40) + .12 * noise(3, 130) + .4 * noise(2, 3) - .25).clip(0, 2.4) / 2.4 * (.92 + .08 * noise(90, 200)); most = .55
     elif re.search(r'grunge|dirt|rust|puddle', s):
         a = (.6 * noise(4, 4) + .4 * noise(14, 14) + .25 * noise(60, 60) - .35).clip(0, 2) / 2 * (.9 + .1 * noise(200, 200)); most = .35
     else:
         return None
-    c = np.array((.40, .24, .13) if 'rust' in s else (.22, .20, .17))
+    c = np.array((.40, .24, .13) if 'rust' in s else (.25, .19, .13) if 'leak' in s else (.22, .20, .17))
     return np.broadcast_to(c, (n, n, 3)) * (1 + .06 * noise(40, 40))[..., None], most * (1 - np.exp(-1.4 * a))
 
 
@@ -162,7 +166,7 @@ def colour(stem):
         return _rgba(_windows(rng)[0], None)
     if t is not None:                                  # X-Plane's material, its colour moved to the named one's: a tint may follow
         rgb = t[0]; m = rgb.mean((0, 1)); want = np.array(c) / 255.0
-        want = want if p not in ('bricks6', 'bricks12', 'tiles', 'planks') else .5 * want + .5 * m
+        want = np.array(MEASURED[_family(stem)]) / 255.0 if _family(stem) in MEASURED else want if p not in ('bricks6', 'bricks12', 'tiles', 'planks') else .5 * want + .5 * m
         return _rgba(rgb * (want / np.maximum(m, .02)), None)
     if p == 'clear':
         s = _stains(stem, rng)

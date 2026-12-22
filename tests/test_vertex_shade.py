@@ -44,7 +44,16 @@ class Shade(unittest.TestCase):
 
     def test_one_colour_keeps_one_part(self):
         n, g = run([(.95, .25, .25)] * 2); self.assertEqual((n, len(g["meshes"][0]["primitives"])), (1, 1))
-        np.testing.assert_allclose(g["materials"][1]["pbrMetallicRoughness"]["baseColorFactor"], [1, .25, .25, 1])
+        np.testing.assert_allclose(g["materials"][1]["pbrMetallicRoughness"]["baseColorFactor"], [.95, .25, .25, 1], atol=.06)
+
+    def test_hue_is_kept(self):
+        # KMRY's Del Monte Aviation: tan walls, a tan hangar and dark green frames, not olive, pink and grey
+        for c in ((.80, .62, .36), (.88, .70, .46), (1, .78, .42), (.44, .14, .10), (0, .06, .04)):
+            n, g = run([c] * 2); f = np.array(g["materials"][1]["pbrMetallicRoughness"]["baseColorFactor"][:3])
+            self.assertLess(np.abs(vertex_shade._seen(f) - vertex_shade._seen(np.array(c))).max(), .05, (c, f))
+
+    def test_near_paints_share_a_copy(self):
+        n, g = run([(.80, .62, .36), (.80, .60, .36), (.78, .62, .38)]); self.assertEqual((n, len(g["meshes"][0]["primitives"])), (1, 1))
 
     def test_blended_and_ground_stay(self):
         self.assertEqual(run([(.4, .4, .4)], mode="BLEND")[0], 0); self.assertEqual(run([(.4, .4, .4)], flat=True)[0], 0)
