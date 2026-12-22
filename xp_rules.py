@@ -7,7 +7,8 @@ The owner's standing rules for every airport (XP3DModelBuilder, kit/night_glass.
     opacity (glass_look); the preset below is for glass that gives neither.
   * Day glass is the kit default preset 'K' (owner, KRDM 2026-12-15; as KMCO draws its glass): 70 % opaque, metal 1.0,
     gloss .98, (81, 89, 97), in the blended layer; HIDDEN when the sun is below -2 deg, so at night the glass is
-    see-through and lit interiors show through it.
+    see-through and lit interiors show through it. In its place a thin pane of the author's tint shows from outside
+    (NIGHT_CLEAR of his opacity) and a dark mirror from inside.
   * Nothing on an exterior glows at night; light comes from light objects. Interiors may keep a soft glow (10-20 %).
     Fixture lenses, beacons, wig-wags, taxiway signs and vehicle lamps glow as real lamps do.
 
@@ -54,6 +55,11 @@ INNER_N_RGBA, INNER_N_F0, INNER_N_GLOSS = (22, 24, 27, 166), 0.5, 0.97
 # open, lit (owner 2026-12-18: "a generic hotel lit texture ... some windows with closed curtains and others open randomly").
 GLASS_W, GLASS_H, ROOM_TILE = 1024, 64, 64
 DAY_UV, INNER_UV = (16 / GLASS_W, 0.5), (48 / GLASS_W, 0.5)
+# outer pane at night (owner 2026-12-22: "keep some of" the author's tint and transparency "in the night glass, just continue to add our
+# dark interior layer and dramatically increase transparency at night (not 100%)"): an outward copy of every pane below DUSK in the
+# author's tint, NIGHT_CLEAR of his opacity. Never more than NIGHT_ALPHA's end: a pane 16 % opaque already read near black (KMSO v25).
+NIGHT_X, NIGHT_CLEAR, NIGHT_ALPHA = (960, 992), 0.15, (10, 36)
+NIGHT_UV = ((NIGHT_X[0] + 16) / GLASS_W, 0.5)
 # room tiles: 0 dark (sheers, a faint warm glow), 1 dark + screen, 2/3 curtains drawn and lit, 4 half open, 5 open lit,
 # 6 curtains dim, 7 office floor (cool, even), 8 stairwell (cool, bright), 9 work light (hangar, warehouse), 10 lobby (warm,
 # bright), 11 curtains drawn, cool LED light
@@ -132,11 +138,18 @@ def _building_kind(name):
     return next((k for k, r in KIND_RES if r.search(name)), 'hotel')
 
 
+def _night_rgba(look):
+    """the outer pane at night of a day look (r, g, b, a)"""
+    return tuple(look[:3]) + (int(min(NIGHT_ALPHA[1], max(NIGHT_ALPHA[0], round(look[3] * NIGHT_CLEAR)))),)
+
+
 def _write_glass_textures(tex_dir):
     im = Image.new('RGBA', (GLASS_W, GLASS_H), SHELL_RGBA)
-    im.paste(DAY_RGBA, (0, 0, 32, GLASS_H)); im.paste(INNER_N_RGBA, (32, 0, 64, GLASS_H)); im.save(tex_dir / GLASS_TEX)
+    im.paste(DAY_RGBA, (0, 0, 32, GLASS_H)); im.paste(INNER_N_RGBA, (32, 0, 64, GLASS_H))
+    im.paste(_night_rgba(DAY_RGBA), (NIGHT_X[0], 0, NIGHT_X[1], GLASS_H)); im.save(tex_dir / GLASS_TEX)
     nm = Image.new('RGBA', (GLASS_W, GLASS_H), (128, 128, int(DAY_F0 * 255), int(DAY_GLOSS * 255)))
-    nm.paste((128, 128, int(INNER_N_F0 * 255), int(INNER_N_GLOSS * 255)), (32, 0, 64, GLASS_H)); nm.save(tex_dir / GLASS_NML)
+    nm.paste((128, 128, int(INNER_N_F0 * 255), int(INNER_N_GLOSS * 255)), (32, 0, 64, GLASS_H))
+    nm.paste((128, 128, int(INNER_N_F0 * 255), int(INNER_N_GLOSS * 255)), (NIGHT_X[0], 0, NIGHT_X[1], GLASS_H)); nm.save(tex_dir / GLASS_NML)
     lit = np.zeros((GLASS_H, GLASS_W, 3), np.uint8)
     for k in range(ROOM_TILES):
         lit[:, 64 + ROOM_TILE * k:64 + ROOM_TILE * (k + 1)] = _room_tile(k)
@@ -312,6 +325,9 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None, kind='hotel', s
             for i in (t if inward else reversed(t)):
                 x = V[i]; inner.append(len(V))
                 V.append(x[:3] + (x[3:6] if inward else [-c for c in x[3:6]]) + list(INNER_UV))
+            for i in (reversed(t) if inward else t):                      # and the author's glass, thin, on the outside
+                x = V[i]; inner.append(len(V))
+                V.append(x[:3] + ([-c for c in x[3:6]] if inward else x[3:6]) + list(NIGHT_UV))
         NI += keep
         if keep: out.append(f'TRIS {a} {len(keep)}')
         out.append('ANIM_end')
@@ -323,7 +339,7 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None, kind='hotel', s
                 out += ['ANIM_begin', f'ANIM_hide {t0} {t1} {tdref}', f'TRIS {len(NI)} {len(early)}', 'ANIM_end']; NI += early
                 out += ['ANIM_begin', f'ANIM_hide 0 {t0} {tdref}', f'ANIM_hide {t1} 86400 {tdref}',
                         f'TRIS {len(NI)} {len(late)}', 'ANIM_end']; NI += late
-        b = len(NI); NI += inner; n += len(inner) // 3
+        b = len(NI); NI += inner; n += len(inner) // 6
         out += (['ATTR_cull'] if no_cull else []) + ['ANIM_begin', f'ANIM_hide {DUSK} 90 {DREF}', f'TRIS {b} {len(inner)}']
         out += ['ANIM_end'] + (['ATTR_no_cull'] if no_cull else []); skip_end = True
     res = head + [f'POINT_COUNTS {len(V)} 0 0 {len(NI)}', '']
@@ -385,7 +401,8 @@ def _look_texture(tex_dir, look):
     if look == DAY_RGBA: return GLASS_TEX
     name = GLASS_TEX.replace('.png', '_%02x%02x%02x%02x.png' % look)
     if not (tex_dir / name).exists():
-        im = Image.open(tex_dir / GLASS_TEX).convert('RGBA'); im.paste(look, (0, 0, 32, GLASS_H)); im.save(tex_dir / name)
+        im = Image.open(tex_dir / GLASS_TEX).convert('RGBA'); im.paste(look, (0, 0, 32, GLASS_H))
+        im.paste(_night_rgba(look), (NIGHT_X[0], 0, NIGHT_X[1], GLASS_H)); im.save(tex_dir / name)
     return name
 
 
@@ -2060,6 +2077,103 @@ def _hide_bare_lamps(pack, obj_dir):
 FLOAT_MIN_Y, FLOAT_CLEAR_M, FLOAT_MODEL_M = 12.0, 3.0, 20.0
 
 
+# Light on the stands (owner 2026-12-22: "ramp lights should have relatively standard light requirements"). ICAO Annex 14 recommends
+# an average of 20 lux on an aircraft stand. X-Plane's lamps are in candela and WIDTH is the cosine of the half angle, so it can be summed.
+GATE_LUX, GATE_AIM_LUX, GATE_BRIGHT_LUX = 20.0, 25.0, 50.0
+GATE_REACH_M, GATE_CD, GATE_SCALE = 200.0, 5000, (0.2, 8.0)
+GATE_PEAK_LUX, GATE_KEEP = 300.0, 0.002        # straight below one lamp (X-Plane's own flood masts: 70 to 117); pull to the package's own level
+SPAN_M = {'A': 15, 'B': 24, 'C': 36, 'D': 52, 'E': 65, 'F': 80}
+
+
+def _stand_points(pack, la0, lo0, m_lat, m_lon):
+    """(n, 49, 2) metres east and north over the aircraft on each parking stand of apt.dat (its own type is no guide: KMRY calls its airline gates general aviation)"""
+    try: L = (Path(pack) / 'Earth nav data' / 'apt.dat').read_text(errors='replace').splitlines()
+    except OSError: return np.zeros((0, 49, 2))
+    out = []
+    for i, l in enumerate(L):
+        if not l.startswith('1300 '): continue
+        w = l.split(); k = L[i + 1].split() if i + 1 < len(L) and L[i + 1].startswith('1301') else []
+        r = SPAN_M.get(k[1] if len(k) > 1 else 'C', 36) / 2; h = math.radians(float(w[3])); u = np.linspace(-r, r, 7)
+        a, b = (x.ravel() for x in np.meshgrid(u, u - .7 * r))
+        out.append(np.column_stack(((float(w[2]) - lo0) * m_lon + a * math.cos(h) + b * math.sin(h),
+                                    (float(w[1]) - la0) * m_lat - a * math.sin(h) + b * math.cos(h))))
+    return np.array(out) if out else np.zeros((0, 49, 2))
+
+
+def _lux(P, L):
+    """light on the ground at points P (n, 2) from lamps L (m, 8: east, north, up, cd, beam east, north, up, cos half angle), (n, m)"""
+    v = np.concatenate([P[:, None] - L[None, :, :2], np.broadcast_to(-L[None, :, 2:3], (len(P), len(L), 1))], 2)
+    r = np.maximum(np.linalg.norm(v, axis=2), .5); c = np.einsum('nmk,mk->nm', v, L[:, 4:7]) / r
+    return L[:, 3] / r ** 2 * np.clip(L[:, 2] / r, 0, 1) * np.clip((c - L[:, 7]) / np.maximum(1 - L[:, 7], 1e-3), 0, 1)
+
+
+def _light_stands(pack, obj_dir):
+    """Set the candela of the package's own mounted lamps so that every stand they reach gets GATE_LUX or more on
+    average and none over GATE_BRIGHT_LUX. A lamp placed many times has one brightness: it settles between its stands. Lamps
+    inside a building count but stay as they are. Returns (stands, dim before, dim after, of these without a lamp in reach, lamps set)."""
+    from geo_transform import metres_per_degree
+    rows, own = [], {}
+    try:
+        with open(Path(pack) / 'msfs2xp_placements.csv', newline='', encoding='utf-8') as f:
+            for row in csv.DictReader(f):
+                try:
+                    la, lo, h = float(row['lat']), float(row['lon']), math.radians(float(row['heading']))
+                    parts = [(a.partition('@')[0], float(a.partition('@')[2] or 0)) for a in (row.get('final_parts') or '').split()]
+                except (KeyError, TypeError, ValueError):
+                    continue
+                mesh = [p for p in parts if not _is_lights(obj_dir, p[0])]
+                for q, lift in parts:
+                    rows.append((q, la, lo, h, lift)); own.setdefault(q, (lift, mesh))
+    except OSError:
+        return 0, 0, 0, 0, 0
+    if not rows: return 0, 0, 0, 0, 0
+    la0, lo0 = rows[0][1:3]; m_lat, m_lon = metres_per_degree(la0); S = _stand_points(pack, la0, lo0, m_lat, m_lon)
+    if not len(S): return 0, 0, 0, 0, 0
+    lines = _lamp_lines([obj_dir / f'{q}.obj' for q in own]); L, key = [], []
+    for q, la, lo, h, lift in rows:
+        c, si = math.cos(h), math.sin(h)
+        for l in lines.get(obj_dir / f'{q}.obj', ()):
+            w = l.split()
+            if w[:2] != ['LIGHT_PARAM', 'spot_params_sp_pm'] or len(w) < 14: continue
+            try: x, y, z, cd, dx, dy, dz, wd = (float(v.rstrip('cd')) for v in w[2:5] + w[9:14])
+            except ValueError: continue
+            n = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if n < 1e-6 or y + lift < .5: continue
+            L.append(((lo - lo0) * m_lon + x * c - z * si, (la - la0) * m_lat - x * si - z * c, y + lift, cd,
+                      (dx * c - dz * si) / n, (-dx * si - dz * c) / n, dy / n, wd)); key.append((q, l))
+    if not L: return len(S), len(S), len(S), len(S), 0
+    L = np.array(L); ids = {k: i for i, k in enumerate(dict.fromkeys(key))}; of = np.array([ids[k] for k in key]); names = list(ids)
+    E = np.zeros((len(S), len(ids)))
+    for i, P in enumerate(S):
+        near = np.nonzero(np.hypot(L[:, 0] - P[24, 0], L[:, 1] - P[24, 1]) < GATE_REACH_M)[0]
+        if len(near): np.add.at(E[i], of[near], _lux(P, L[near]).mean(0))
+    cd = np.array([float(l.split()[9].rstrip('cd')) for _, l in names]); up = np.array([float(l.split()[3]) + own[q][0] for q, l in names])
+    free = (up >= STAND_MIN_MOUNT_M) & (E.max(0) >= .5)
+    for q in {names[j][0] for j in np.nonzero(free)[0]}:
+        js = [j for j in np.nonzero(free)[0] if names[j][0] == q]; lift, mesh = own[q]
+        T = [t + np.array([0, ml - lift, 0]) for m, ml in mesh if len(t := _obj_tris(obj_dir / f'{m}.obj'))]
+        if T:
+            for j, (_, roofed) in zip(js, under_roof.look([names[j][1].split()[2:5] for j in js], np.concatenate(T))):
+                if roofed: free[j] = False
+    # no lamp brighter than GATE_PEAK_LUX straight below it: a low lamp is not turned up to reach a far stand
+    hi = np.minimum(GATE_SCALE[1], np.maximum(GATE_CD, GATE_PEAK_LUX * up ** 2) / cd); lo = np.minimum(hi, np.maximum(GATE_SCALE[0], np.minimum(1, GATE_CD / cd)))
+    s = np.where(free, np.clip(1, lo, hi), 1.0); before = E.sum(1); reach = (E * np.where(free, hi, 1)).sum(1) >= GATE_LUX
+    js = np.nonzero(free & ((E * reach[:, None]).max(0) >= .5))[0]; e = (E * s).sum(1)
+    for _ in range(150):                                                  # least squares, a lamp at a time, within its limits
+        for j in js:
+            dim, glare = e < GATE_AIM_LUX, e > GATE_BRIGHT_LUX
+            g = np.where(dim, E[:, j] / GATE_AIM_LUX, np.where(glare, E[:, j] / GATE_BRIGHT_LUX, 0)) * (reach | glare)
+            r = np.where(dim, 1 - e / GATE_AIM_LUX, np.where(glare, 1 - e / GATE_BRIGHT_LUX, 0))
+            t = min(hi[j], max(lo[j], s[j] + ((g * r).sum() - GATE_KEEP * (s[j] - 1)) / ((g * g).sum() + GATE_KEEP)))
+            e = e + E[:, j] * (t - s[j]); s[j] = t
+    after = (E * s).sum(1); new = {}
+    for j in np.nonzero(np.abs(s - 1) > .05)[0]:
+        w = names[j][1].split(); w[9] = f'{int(round(cd[j] * s[j], -2))}cd'; new.setdefault(names[j][0], {})[names[j][1]] = ' '.join(w)
+    for q, m in new.items():
+        p = obj_dir / f'{q}.obj'; p.write_text('\n'.join(m.get(l, l) for l in p.read_text(errors='replace').split('\n')))
+    return len(S), int((before < GATE_LUX).sum()), int((after < GATE_LUX - .5).sum()), int((~reach).sum()), sum(map(len, new.values()))
+
+
 def _drop_floating_lamps(pack, obj_dir, shapes):
     """A building's lamp hanging FLOAT_MIN_Y up in the open sky with no surface of any placed model within FLOAT_CLEAR_M is an
     invisible area light of MSFS (KSLC's terminals: 277 warm ones 26 to 30 m over the gates, on no mast). Light comes from real fixtures
@@ -2539,11 +2653,15 @@ def _apply(pack, log):
         shapes = _placed_shapes(pack, obj_dir)
         seated, unhoused = _seat_lights_in_fixtures(Path(pack), obj_dir, shapes)
         lenses, lens_glows, strays = _light_lenses(Path(pack), obj_dir, shapes)
+        ramp = _light_stands(Path(pack), obj_dir)
+    if ramp[0]:
+        log(f'Ramp lights: {ramp[1]} of {ramp[0]} stand(s) had under {GATE_LUX:g} lux on average, now {ramp[2]}, of which '
+            f'{ramp[3]} have no fixture of the package strong or near enough; {ramp[4]} lamp(s) set.', 'info')
     glow = _interior_glow(obj_dir, tex_dir, glass_files, lit_pieces)
     twins = sum(finish_pool.each(_one_side_each, [(p,) for p in sorted(obj_dir.glob('*.obj'))]))
     if twins: log(f'XP rules: {twins} pane triangle(s) modelled back to back now lit from their own side each.', 'info')
     log(f'XP rules: {glass} see-through glass object(s) -> kit day glass in {len({k for k, _ in looks.values()})} tint(s) of the package, '
-        f'{solid} solid one(s) left as authored; hidden below {DUSK:g} deg sun, {inner} inner night pane(s); '
+        f'{solid} solid one(s) left as authored; hidden below {DUSK:g} deg sun, {inner} pane(s) dark from inside and thinly tinted from outside at night; '
         f'{overlaps} pane(s) another glass object of the model already draws dropped, {separated} moved off an opaque surface '
         f'they lay on (z-fighting); '
         f'emissive maps: {kept} lamp map(s) kept, {dimmed} dimmed to {int(SOFT * 100)} %, {dropped} dropped; '
