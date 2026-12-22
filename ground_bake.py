@@ -566,12 +566,15 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         conc = pave_trace.box_blur(cls == 2, 2) > .5
         index = pave_trace.EdgeIndex(np.vstack(segs)) if segs else None
         out = []
-        for surface, m in ((1, base & ~conc), (2, base & conc)):
-            m = pave_trace.clean(m, r=2, min_px=int(150 / res ** 2))
+        # asphalt and concrete side by side: all of the pavement goes to one of them, and the edge between them is traced once
+        kind = pave_trace.settle(np.where(base, np.where(conc, 2, 1), 0).astype(np.uint8), r=2, min_px=int(150 / res ** 2))
+        pieces = pave_trace.polygons_shared(kind, index, **(dict(tol=0.3 / res, max_d=1.6 / res, loose=1.25 / res) if index is not None else dict(tol=0.6 / res)))
+        for surface in (1, 2):
+            m = kind == surface
             trace = lambda m: (pave_trace.polygons_snapped(m, index, tol=0.3 / res, max_d=1.6 / res, loose=1.25 / res) if index is not None
                                else pave_trace.polygons(m, tol=0.6 / res))
             least = ANGLE_OWN_M2 / res ** 2; ways = _directions(ang[m], least) if surface == 2 else []; whole = []; laid = np.full((H, W), 255, np.uint8) if len(ways) > 1 else None
-            for outer, holes in trace(m):
+            for outer, holes in pieces.get(surface, ()):
                 ring = [_ll(p) for p in outer]; own = ways[:1]
                 if laid is not None:
                     k = _ring_mask(ring) & m; own = _directions(ang[k], 1)[:1]; laid[k] = own[0] if own else 0
