@@ -58,6 +58,7 @@ HANGAR = [("tug", .5), ("towbar", .4), ("GPU", .3), ("stairs", .35), ("pickup", 
 TAXI_CLEAR_M = 12.0
 STRIP_M = 75.0
 CAR_CLEAR_M = 25.0     # nothing within this of a parked car (car parks are landside)
+BIN_APART_M = 80.0     # dumpsters and bins at least this far apart: one building is often many models (KMRY: 156 dumpsters)
 RAMP_REACH_M = 45.0    # apron items stand at most this far from a stand or a taxi path
 
 
@@ -263,10 +264,13 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
 
     out = {}
     counts = {}
+    bins = []
 
     def put(item, x, y, hdg):
         lib = rng.choice(K[item])
         occ.add(x, y, R[item])
+        if item in ("dumpster", "bin"):
+            bins.append((x, y))
         la, lo = plane.latlon(x, y)
         out.setdefault((math.floor(la), math.floor(lo)), []).append(
             {"name": None, "library_path": lib, "lat": la, "lon": lo, "hdg": hdg % 360.0, "agl": 0.0})
@@ -380,6 +384,7 @@ def plan(layout, dsf_tiles, obj_dir, ident="", log=print):
                     t = rng.uniform(.15, .85)
                     off = disc + R[item] + .6
                     cands.append((a[0] + (b[0] - a[0]) * t + nx * off, a[1] + (b[1] - a[1]) * t + ny * off))
+                cands = [c for c in cands if all(math.dist(c, q) >= BIN_APART_M for q in bins)]
                 hdg = math.degrees(math.atan2(b[0] - a[0], b[1] - a[1]))
                 if try_place(item, cands, lambda x, y, hh=hdg: hh, apron=False):
                     break
