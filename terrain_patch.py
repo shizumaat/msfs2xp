@@ -142,6 +142,16 @@ def pavement(layout, mats=None):
     return {'pavement': out, 'paths': paths}
 
 
+def sizes(layout, stock_block=None):
+    """{'runways', 'taxi_routes', 'stands'}: what XPTerrainBuilder sizes the airport by, each with where it came from (owner 2026-12-23; size_codes.py), of
+    the airport as apt_native last wrote it
+    runways      apt_native.runway_facts
+    taxi_routes  one for each 1202 row but the runways': name, line: [[lon, lat], [lon, lat]], size: its letter, size_from: 'xplane' (X-Plane's own airport has that taxiway),
+                 'continued' (from such a one), 'stand' (the stands it serves), 'neighbour', 'default', or 'access' (raised, or a stand would be shut in)
+    stands       one for each 1301 row: name, at: [lon, lat], recorded_radius_m, size, size_from: 'xplane' or 'radius'"""
+    return {'runways': apt_native.runway_facts(layout, stock_block), 'taxi_routes': layout.route_sizes, 'stands': layout.stand_sizes}
+
+
 RECORD = {'flatten': 'terraforming polygon', 'ribbon': 'terraforming line', 'heightmap': 'terraforming line with a heightmap'}      # msfs_terraform.classify
 
 

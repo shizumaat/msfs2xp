@@ -4240,6 +4240,10 @@ def _run_pipeline(opts, hooks):
                             _doc.update(terrain_patch.pavement(native_airport_layout, _mats))
                         except Exception as e:
                             hooks.log(f"The lists of pavement and paths are missing from msfs_terrain.geojson ({e}).", "error")
+                        try:
+                            _doc.update(terrain_patch.sizes(native_airport_layout, matched_apt_block))
+                        except Exception as e:
+                            hooks.log(f"The sizes of runways, taxi routes and stands are missing from msfs_terrain.geojson ({e}).", "error")
                     _order = terrain_write.follow_terrain(_doc, _rows, {})            # only the rows' numbers, in the DSFs' order
                     _names = {_name: [dsf_compiler.obj_ref(_objs[_n]) for _n in _order[_name]] for _name, _objs in zip(_rows, dsf_tiles.values())}
                     _shaped["doc"] = (_doc, None, None, _names, {_name: [_rows[_name][_n] for _n in _order[_name]] for _name in _rows})

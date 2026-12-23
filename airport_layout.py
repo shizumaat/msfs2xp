@@ -303,6 +303,8 @@ class AirportLayout:
     coms: list = _dc_field(default_factory=list)
     taxi_points: list = _dc_field(default_factory=list)
     taxi_paths: list = _dc_field(default_factory=list)
+    route_sizes: list = _dc_field(default_factory=list)  # as apt_native wrote them (terrain_patch.sizes)
+    stand_sizes: list = _dc_field(default_factory=list)
     parkings: list = _dc_field(default_factory=list)
     aprons: list = _dc_field(default_factory=list)  # [Polygon, ...]
     painted_lines: list = _dc_field(default_factory=list)

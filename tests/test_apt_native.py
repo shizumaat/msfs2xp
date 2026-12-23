@@ -83,8 +83,7 @@ class TestNativeAirport(unittest.TestCase):
         self.assertEqual(len(edges), 4)
         self.assertTrue(any(" runway 09L/27R" in e for e in edges))
         # MSFS path widths don't limit aircraft size: 18 m and wider is open to every size
-        self.assertTrue(any(e.endswith("taxiway_F A") for e in edges))
-        self.assertEqual(apt_native._width_class_from_width(16.0), "C")
+        self.assertTrue(any(e.endswith("taxiway_E A") for e in edges), "the 30 m stand's way to the runway, whatever the path's width")
         rows = self.rows
         i = rows.index(next(e for e in edges if e.split()[1:3] == ["1", "2"]))
         self.assertEqual(rows[i + 1], "1204 departure 09L,27R")

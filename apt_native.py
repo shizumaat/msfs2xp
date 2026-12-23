@@ -30,6 +30,7 @@ from collections import deque
 import numpy as np
 
 import apt_dat
+import size_codes
 from airport_layout import is_aircraft_stand
 from geo_transform import metres_per_degree
 
@@ -109,6 +110,7 @@ def _line_code(pl):
         line += 50                                   # the same line with a black border
     return line, light
 
+_UNSIZED = "taxiway_"               # a route until size_codes gives it a letter
 # A taxi edge further than this from a runway's centreline is never in its hot zone.
 _HOT_ZONE_BAND_M = 150.0
 
@@ -294,6 +296,46 @@ _SHOULDER_BIT = 1 << 7                               # edge pavement: says nothi
 _THRESHOLD_AND_NUMBER = (1 << 1) | (1 << 5)
 
 
+def _end_marks(rw):
+    """The marking code of each runway end by the package's record, whoever paints it.
+    fork: MSFS 2024 records (KMFR, Jetbeam KPHX) leave every marking flag clear, and the sim still paints the runway's standard
+    markings, which no package draws itself: precision where the end has a precision approach light system, non-precision
+    otherwise (the edge pavement bit alone is no marking)"""
+    if rw.marking_flags & ~_SHOULDER_BIT:
+        return (_marking_code(rw.marking_flags),) * 2
+    return tuple(3 if _ALS.get(end.approach_system, 0) in _PRECISION_ALS else 2 for end in (rw.primary, rw.secondary))
+
+
+def runway_facts(layout, stock_block=None):
+    """[{ends, width_m, recorded_width_m, markings: [code, code], from: 'xplane' or 'package'}] for XPTerrainBuilder to size runways by
+    (msfs_terrain.geojson). Row 100 alone can mislead it: some records count the shoulders in the width (KMSP: 81 m for 61 m), and a runway whose
+    paint the package draws itself is written with no markings, which hides its precision approach. X-Plane's own row for the same
+    runway answers where there is one."""
+    plane = _Plane(layout.lat, layout.lon)
+    known = size_codes.Stock(stock_block, plane.xy, _norm_rwy).runways
+    out = []
+    for rw in layout.runways:
+        if rw.surface == _WATER or not (rw.length_m > 1.0 and rw.width_m > 0.0):
+            continue
+        names = [rw.primary.name, rw.secondary.name]
+        width, marks, source = rw.width_m, list(_end_marks(rw)), "package"
+        row = known.get(frozenset(map(_norm_rwy, names)))
+        if row and all(math.dist(row[1][_norm_rwy(n)][0], plane.xy(*pos)) < 400.0 for n, pos in zip(names, runway_ends(rw))):
+            width, marks, source = row[0], [row[1][_norm_rwy(n)][1] for n in names], "xplane"
+        out.append({"ends": names, "width_m": round(width, 2), "recorded_width_m": round(rw.width_m, 2), "markings": marks, "from": source})
+    return out
+
+
+def _sizes(layout, stock_block):
+    """(what X-Plane's own airport says of sizes, the largest letter to guess, [(letter, source)] of each parking)"""
+    plane = _Plane(layout.lat, layout.lon)
+    stock = size_codes.Stock(stock_block, plane.xy, _norm_rwy)
+    cap = size_codes.runway_letter(max((r["width_m"] for r in runway_facts(layout, stock_block)), default=math.inf))
+    ours = [k for k, p in enumerate(layout.parkings) if is_aircraft_stand(p.kind)]
+    got = size_codes.stand_sizes([(plane.xy(layout.parkings[k].lat, layout.parkings[k].lon), layout.parkings[k].radius_m) for k in ours], stock, cap)
+    return stock, cap, dict(zip(ours, got))
+
+
 def runway_paint_twice(layout, is_decal):
     """ids of the aprons that are the package's own threshold stripes and runway numbers, on runways whose record asks the
     sim for other markings but not for those two (KSLC 14/32). X-Plane's marking codes always include both, so the
@@ -338,19 +380,13 @@ def _runway_rows(layout, transparent, report, markings=True):
                 b_, g_, r_ = rw.tint[:3]
                 surface = ground_materials.asphalt_shade(0.2126 * r_ + 0.7152 * g_ + 0.0722 * b_)
         bare = transparent or not markings or getattr(rw, "painted", False)
-        mark = 0 if bare else _marking_code(rw.marking_flags)
-        # fork: MSFS 2024 records (KMFR, Jetbeam KPHX) leave every marking flag clear, and the sim still paints
-        # the runway's standard markings, which no package draws itself: precision where the end has a precision
-        # approach light system, non-precision otherwise
-        # (the edge pavement bit alone is no marking)
-        default_marks = not bare and not rw.marking_flags & ~_SHOULDER_BIT
         shoulder = 0 if transparent or not (rw.marking_flags & (1 << 7)) else (2 if surface == 2 else 1)
         row = (f"100 {rw.width_m:.2f} {surface} {shoulder} 0.25 {1 if rw.centre_lights else 0} "
                f"{min(rw.edge_lights, 3)} 0")
-        for end, pos in ((rw.primary, p), (rw.secondary, s)):
+        for end, pos, mark in zip((rw.primary, rw.secondary), (p, s), (0, 0) if bare else _end_marks(rw)):
             row += (f" {end.name} {pos[0]:.8f} {pos[1]:.8f} {min(end.displaced_m, rw.length_m * 0.9):.2f} "
                     f"{max(end.blast_pad_m, end.overrun_m):.2f} "
-                    f"{(3 if _ALS.get(end.approach_system, 0) in _PRECISION_ALS else 2) if default_marks else mark} "
+                    f"{mark} "
                     f"{_ALS.get(end.approach_system, 0)} "
                     f"{1 if end.touchdown_lights else 0} {1 if end.reil else 0}")
         rows.append(row)
@@ -1342,7 +1378,7 @@ def _bridge_islands(edges, nodes, plane, layout, reach_m=30.0, step_m=2.0):
             edges[e] = (a, m, kind, name, ri)
             edges.append((m, b, kind, name, ri))
             main.append(len(edges) - 1)
-        link = kind if kind != "runway" else "taxiway_F"
+        link = kind if kind != "runway" else _UNSIZED
         edges.append((n, m, link, "", None))
     return edges
 
@@ -1368,12 +1404,12 @@ def _seg_dist(p, a, b):
     return math.dist(p, (a[0] + t * vx, a[1] + t * vy)), t
 
 
-def _widen_for_stands(edges, layout, nodes, plane):
-    """MSFS path widths don't limit aircraft size, but X-Plane's do: a stand
-    whose only way to a runway includes a narrower path would shut its
-    aircraft in (KDFW: a 9 m path past four D stands). For each stand that
-    can't reach a runway on paths of its size, widen the narrow paths on its
-    shortest way out (fewest narrow metres first) to the stand's size."""
+def _widen_for_stands(edges, layout, nodes, plane, stands):
+    """X-Plane's traffic control keeps an aircraft off a route of a smaller
+    size, so a stand whose only way to a runway includes one would be shut
+    in. For each stand that can't reach a runway on paths of its size, widen
+    the narrow paths on its shortest way out (fewest narrow metres first) to
+    the stand's size. stands: {parking index: (letter, source)}."""
     import heapq
     n_points = len(layout.taxi_points)
     xy = [plane.xy(*n) for n in nodes]
@@ -1386,11 +1422,11 @@ def _widen_for_stands(edges, layout, nodes, plane):
 
     def size_ok(kind, cls):
         return kind == "runway" or not kind.startswith("taxiway_") or kind[-1] >= cls
-    for k, stand in enumerate(layout.parkings):
+    for k in range(len(layout.parkings)):
         start = n_points + k
-        if start not in adj or not is_aircraft_stand(stand.kind):
+        if start not in adj or k not in stands:
             continue
-        cls = _width_class_from_span(stand.radius_m * 2.0)
+        cls = stands[k][0]
         dist, prev, pq, hit = {start: 0.0}, {}, [(0.0, start)], None
         while pq:
             d, x = heapq.heappop(pq)
@@ -1583,25 +1619,6 @@ def _on_runway_centreline(xa, xb, runway_geo, lateral_m=5.0, max_angle_deg=10.0,
     return None
 
 
-def _width_class_from_width(width_m):
-    """X-Plane size class for an MSFS path width. MSFS doesn't use path width
-    to keep big aircraft off a taxiway, and authors draw main taxiways 20-30 m
-    wide whatever their real design group (KDFW: 20 and 25 m), so a path of
-    18 m or more is open to every size; narrower ones keep their limit."""
-    for limit, cls in ((10.5, "A"), (15.0, "B"), (18.0, "C")):
-        if width_m < limit:
-            return cls
-    return "F"
-
-
-def _width_class_from_span(span_m):
-    for limit, cls in ((15.0, "A"), (24.0, "B"), (36.0, "C"), (52.0, "D"), (65.0, "E")):
-        if span_m < limit:
-            return cls
-    return "F"
-
-
-
 def _drop_route_islands(edge_rows, report):
     """Taxi route edges in a part of the network that reaches no runway edge go (with their 1204 rows): X-Plane 12 logs
     "Taxiway ... connects to a non-existing runway. X-Plane cannot build the taxi net" for such an island (KMFR: one
@@ -1682,11 +1699,7 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
                 rw = runway_geo[ri][0]
                 edges.append((a, b, "runway", f"{rw.primary.name}/{rw.secondary.name}", ri))
             else:
-                cls = _width_class_from_width(p.width_m)
-                if p.kind == 3 and 0 <= p.end < len(layout.parkings):
-                    # a stand's own lead-in carries its aircraft: at least the stand's size
-                    cls = max(cls, _width_class_from_span(layout.parkings[p.end].radius_m * 2.0))
-                edges.append((a, b, f"taxiway_{cls}", p.name, None))
+                edges.append((a, b, _UNSIZED, p.name, None))
     if not edges and not truck:
         return []
     edges = _one_runway_chain(edges, runway_geo, nodes, plane)
@@ -1695,7 +1708,13 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
     edges = _join_near_misses(edges, nodes, plane)
     edges = _split_crossings(edges, nodes, plane)
     edges = _bridge_islands(edges, nodes, plane, layout)
-    edges = _widen_for_stands(edges, layout, nodes, plane)
+    stock, cap, stands = _sizes(layout, stock_block)
+    sizes = size_codes.route_sizes(edges, [plane.xy(*n) for n in nodes], {len(layout.taxi_points) + k: v[0] for k, v in stands.items()},
+                                   [q for _rw, *ends in runway_geo for q in ends], stock, cap)
+    edges = [e if z is None else (*e[:2], f"taxiway_{z[0]}", *e[3:]) for e, z in zip(edges, sizes)]
+    given = edges
+    edges = _widen_for_stands(edges, layout, nodes, plane, stands)
+    sizes = [z and (e[2][-1], z[1] if e[2] == g[2] else "access") for e, g, z in zip(edges, given, sizes)]
     n_nodes = len(nodes)
 
     # Hot zones: from each runway's own edges, walk the network until a
@@ -1763,6 +1782,12 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
                 native_positions):
             truck_rows.append(f"1206 {new_a} {new_b} {direction}")
     edge_rows = _drop_route_islands(edge_rows, report)
+    # each written route with its size and where that came from, for msfs_terrain.geojson
+    size_of = {(str(ids[e[0]]), str(ids[e[1]])): (e, z) for e, z in zip(edges, sizes) if z}
+    layout.route_sizes = [{"name": e[3], "line": [[round(x, 8) for x in nodes[n][::-1]] for n in e[:2]], "size": z[0], "size_from": z[1]}
+                          for e, z in (size_of[tuple(r.split()[1:3])] for r in edge_rows if r.startswith("1202 ") and r.split()[4] != "runway")]
+    for z in layout.route_sizes:
+        report[f"taxi routes size {z['size']}"] = report.get(f"taxi routes size {z['size']}", 0) + 1
     # a node no taxi or vehicle edge uses any more (island dropped above): WED drops it on import, so leave it out
     used_ids = set()
     for r in edge_rows + truck_rows:
@@ -1820,8 +1845,10 @@ def _gate_airlines(ident):
     return [(re.compile(k), v) for k, v in _json.loads(f.read_text()).items() if not k.startswith("_")]
 
 
-def _ramp_rows(layout, report):
+def _ramp_rows(layout, report, stock_block=None):
     rows = []
+    sizes = _sizes(layout, stock_block)[2]
+    layout.stand_sizes = []
     by_name = _gate_airlines(getattr(layout, "ident", ""))
     names = {}
     other, other_name = getattr(layout, "other_pack_airlines", None) or ({}, "")      # xplane_gate_airlines.py
@@ -1863,7 +1890,8 @@ def _ramp_rows(layout, report):
             airlines = " ".join(other[k])
             _r = f"gates given the airlines of {other_name}"
             report[_r] = report.get(_r, 0) + 1
-        rows.append(f"1301 {_width_class_from_span(r * 2.0)} {ops} {airlines}".rstrip())
+        rows.append(f"1301 {sizes[k][0]} {ops} {airlines}".rstrip())
+        layout.stand_sizes.append({"name": name, "at": [round(p.lon, 8), round(p.lat, 8)], "recorded_radius_m": round(r, 2), "size": sizes[k][0], "size_from": sizes[k][1]})
         report["ramp starts"] = report.get("ramp starts", 0) + 1
     return rows
 
@@ -1901,7 +1929,7 @@ def build_native_airport(layout, stock_block=None, runway_surface="transparent",
     rows += _frequency_rows(layout, stock_block, ident)
     rows += _flow_rows(layout, stock_block)
     rows += _network_rows(layout, plane, stock_block, _airport_name(layout, stock_block, ident), report)
-    rows += _ramp_rows(layout, report)
+    rows += _ramp_rows(layout, report, stock_block)
     return rows, report
 
 
