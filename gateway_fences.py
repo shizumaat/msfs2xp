@@ -30,9 +30,7 @@ FENCE_PREFIX = "lib/airport/Common_Elements/Fence_Facades/"
 MARKING_PREFIXES = ("lib/airport/signs/Draped",)
 GATE_WALL = {"lib/airport/Common_Elements/Fence_Facades/Fence.fac": 4}   # facade -> its gate wall index
 GATE_SNAP_M = 8.0
-OWN_M, OWN_SHARE = 15.0, 0.5        # a gateway fence this near the package's own, over this share of it, is the same fence
-OWN_CELL_M = 6.0                    # a package's fence is as long as the squares of this side its panels stand in
-OWN_WHOLE = 0.7                     # so much of the gateway's length: the package fences the airport itself
+OWN_M, LEAST_M = 40.0, 60.0         # a gateway fence this near the package's own stands for the same one; a shorter remainder is no fence
 GATE_W_M = 6.0
 SIGN_MAX_M, SIGN_MIN_AGL_M = 1.6, 0.8
 BUILDING_MIN_H_M, BUILDING_MIN_AREA_M2 = 2.5, 25.0
@@ -257,34 +255,51 @@ def _refit(fences, signs, feet):
 
 
 def without_own(fences, own):
-    """The gateway's fences less the ones the package lays itself: own [(lat, lon)] its fence panels. All of the
-    gateway's go when the package fences the airport itself; else a fence goes when at least OWN_SHARE of it runs within OWN_M of them."""
+    """The gateway's fences less the stretches the package fences itself: own [(lat, lon)] its fence panels. Whatever runs within OWN_M of
+    them goes (KMRY: the gateway's line crossed a car park the author fenced on its other side), the rest of the same fence stays where it is
+    LEAST_M long or more (4 km of KMRY's perimeter has no fence of the author's). A curved fence goes or stays whole, by its larger part."""
     if not own:
         return fences
-    import math
-    lat0 = own[0][0]
-    kx = 111320.0 * math.cos(math.radians(lat0))
+    kx = 111320.0 * math.cos(math.radians(own[0][0]))
     grid = {}
     for la, lo in own:
         grid.setdefault((int(la * 111320 // OWN_M), int(lo * kx // OWN_M)), []).append((la * 111320, lo * kx))
 
-    def near(y, x):
-        a, b = int(y // OWN_M), int(x // OWN_M)
+    def near(lo, la):
+        y, x = la * 111320, lo * kx; a, b = int(y // OWN_M), int(x // OWN_M)
         return any(math.hypot(y - v, x - u) <= OWN_M for i in (a - 1, a, a + 1) for j in (b - 1, b, b + 1) for v, u in grid.get((i, j), ()))
-    runs = [[(float(f[2]) * 111320, float(f[1]) * kx) for f in (l.split() for l in block) if f and f[0] == "POLYGON_POINT"] for _d, block in fences]
-    theirs = sum(math.dist(p, q) for P in runs for p, q in zip(P, P[1:]))
-    ours = OWN_CELL_M * len({(int(la * 111320 // OWN_CELL_M), int(lo * kx // OWN_CELL_M)) for la, lo in own})
-    if ours >= OWN_WHOLE * theirs:                    # KMRY: the gateway's other line ran through a car park the author fenced differently
-        return []
+    size = lambda R: sum(math.hypot((q[0] - p[0]) * kx, (q[1] - p[1]) * 111320) for p, q in zip(R, R[1:]))
     out = []
-    for (d, block), P in zip(fences, runs):
-        hit = n = 0
+    for d, block in fences:
+        P = [tuple(float(v) for v in f[1:]) for f in (l.split() for l in block) if f and f[0] == "POLYGON_POINT"]
+        runs, run, gone = [], [], 0.0
         for p, q in zip(P, P[1:]):
-            k = max(1, int(math.hypot(q[0] - p[0], q[1] - p[1]) // 5))
-            n += k
-            hit += sum(near(p[0] + (q[0] - p[0]) * (i + .5) / k, p[1] + (q[1] - p[1]) * (i + .5) / k) for i in range(k))
-        if not n or hit < OWN_SHARE * n:
+            n = max(1, int(size([p, q]) // 5))
+            at = lambda t: (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, *p[2:])        # a stretch's wall is its first point's
+            for i in range(n):
+                a, b = at(i / n), at((i + 1) / n)
+                if near(*at((i + .5) / n)[:2]):
+                    gone += size([a, b])
+                    if run:
+                        runs.append(run); run = []
+                else:
+                    if not run:
+                        run = [a]
+                    if len(run) > 1 and i:
+                        run.pop()                                 # still on the same straight
+                    run.append((*b[:2], *(q[2:] if i == n - 1 else p[2:])))
+        if run:
+            runs.append(run)
+        head = block[0].split() if block else []
+        plain = len(head) > 3 and head[3] in ("2", "3") and sum(l.startswith("BEGIN_WINDING") for l in block) == 1
+        if not gone:
             out.append((d, block))
+        elif not plain:
+            if gone < size(P) / 2:
+                out.append((d, block))
+        else:
+            out += [(d, [block[0], "BEGIN_WINDING", *("POLYGON_POINT " + " ".join(f"{v:.9f}" for v in v_) for v_ in R), "END_WINDING", "END_POLYGON"])
+                    for R in runs if size(R) >= LEAST_M]
     return out
 
 

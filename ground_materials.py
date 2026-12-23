@@ -22,8 +22,9 @@ TRANSPARENT = 15
 # is brown): read off the orthophoto under KMRY's polygons, 2026-12-20. Laid as pavement they put 58 ha of asphalt on the
 # hillsides, and 53 ha of X-Plane's yellow paint where the tint is olive. X-Plane's own terrain shows the ground there.
 EARTH = {'63f42c85', '074c02d0'}
-EARTH_IF_BROWN = {'add9714a', '253c5a3c'}         # 253c5a3c: KMRY's planting beds (118, 92, 78) and, grey, 5 ha of its pavement
-BROWN = 0.25               # (max - min) / max of a tint from which such ground is soil
+EARTH_IF_BROWN = {'add9714a': 0.25, '253c5a3c': 0.3}    # {material: (max - min) / max of a tint from which it is soil}. 253c5a3c: KMRY's planting
+#                            beds are (118, 92, 78), its paved strip behind a hangar (112, 95, 83), 5 ha of its pavement grey
+BROWN = 0.25               # the same for olive tints of any material
 CONCRETE_LUM = 97          # tint luminance (0-255) above which a stock pavement material is read as concrete
 PAINT_SAT = 80             # tint saturation (max - min) above which the polygon is a painted zone, not pavement
 PAINT_REL_SAT = 0.25       # ... or (max - min) / max above this with max - min >= PAINT_MIN_SAT: a dark but clearly coloured
@@ -137,7 +138,7 @@ def _earth(material, r, g, b, a):
     if m in EARTH:
         return True
     rel = (hi - lo) / hi if a and hi else 0.0
-    if m in EARTH_IF_BROWN and rel >= BROWN:
+    if rel >= EARTH_IF_BROWN.get(m, 2):
         return True
     # olive and dull green: green at least level with red, both well over blue, and not a paint's strong colour
     return rel >= BROWN and hi - lo <= PAINT_SAT and g >= r - 1 and lo == b and (r - b) >= 0.4 * (g - b)
@@ -217,9 +218,9 @@ GRASS, DIRT = 3, 4         # apt.dat: planters and islands laid over pavement, w
 
 
 def _brown(tint):
-    """bare soil: red well over green, green over blue (olive is grass)"""
+    """bare soil: red well over green, green over blue (olive is grass, black no colour at all)"""
     r, g, b, a = _bgra(tint)
-    return bool(a) and g >= b and r - g >= 0.12 * r
+    return bool(a) and r > 0 and g >= b and r - g >= 0.12 * r
 
 
 def _box(V):
