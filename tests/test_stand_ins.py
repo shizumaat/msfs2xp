@@ -51,7 +51,7 @@ class TestEarth(unittest.TestCase):
         for guid, rgb, want in (('63f42c85-x', (92, 93, 65), 'earth'), ('63f42c85-x', (0, 0, 0), 'earth'), ('add9714a-x', (86, 79, 61), 'earth'),
                                 ('add9714a-x', (112, 106, 94), 'pavement'), (other, (87, 89, 54), 'earth'), (other, (79, 110, 112), 'decal'),
                                 (other, (82, 99, 115), 'pavement'), (other, (147, 110, 55), 'pavement'), (other, (168, 124, 55), 'decal'),
-                                (other, (105, 90, 74), 'pavement'), (other, (16, 113, 107), 'decal'), (other, (156, 60, 60), 'decal')):
+                                (other, (105, 90, 74), 'pavement'), ('253c5a3c-x', (118, 92, 78), 'earth'), ('253c5a3c-x', (103, 103, 103), 'pavement'), (other, (16, 113, 107), 'decal'), (other, (156, 60, 60), 'decal')):
             self.assertEqual(self.kind(guid, rgb), want, (guid, rgb))
 
     def test_grass_over_pavement_is_grass(self):
@@ -60,6 +60,25 @@ class TestEarth(unittest.TestCase):
         base, road, bed = sq('63f42c85-x', 9., -20), sq('ffffffff-0', 3., 0), sq('63f42c85-x', 1., 1)
         f = gm.apron_surface_fn([base, road, bed], {})
         self.assertEqual([f(base), f(bed)], [gm.TRANSPARENT, gm.GRASS]); self.assertIn(f(road), (1, 27, 31, 35))
+
+    def test_brown_bed_over_pavement_is_dirt_and_free_of_the_layers_below_it(self):
+        import ground_wash as gw
+        k = 1e-4                                                      # degrees: beds of 11 m
+
+        def sq(guid, a, b, pr, rgb, opacity=255):
+            return NS(material=guid, tint=(*rgb[::-1], 255), priority=pr, opacity=opacity, fade_m=0.0, stretched=False, tiling_m=25.0, rotation=0.0,
+                      vertices=[(a, a), (a, b), (b, b), (b, a)], triangles=[(0, 1, 2), (0, 2, 3)])
+        road, wash = sq('ffffffff-0', k, 9 * k, 0, (60, 60, 60)), sq('ffffffff-1', k, 9 * k, 1, (104, 108, 110), 140)
+        bed, late = sq('253c5a3c-x', 3 * k, 4 * k, 2, (118, 92, 78)), sq('ffffffff-1', 6 * k, 7 * k, 3, (104, 108, 110), 140)
+        A = [road, wash, bed, late]; kinds = gw.split(A, {})
+        self.assertEqual({id(wash), id(late)}, set(kinds)); self.assertEqual(gm.apron_surface_fn(A, {}, kinds)(bed), gm.DIRT)
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 't').mkdir(); (Path(d) / 'p').mkdir(); gw.polygons(A, {}, kinds, Path(d) / 't', Path(d) / 'p')
+            im = Image.open(Path(d) / 't' / 'ground_layer_+00+000_0_0.png'); at = lambda v: im.getpixel((round(v * 111000 / gw.RES), gw.PX - 1 - round(v * 111000 / gw.RES)))[3]
+            self.assertEqual(at(3.5 * k), 0); self.assertGreater(at(5 * k), 100)
 
 
 if __name__ == '__main__':

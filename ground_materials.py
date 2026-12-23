@@ -22,7 +22,7 @@ TRANSPARENT = 15
 # is brown): read off the orthophoto under KMRY's polygons, 2026-12-20. Laid as pavement they put 58 ha of asphalt on the
 # hillsides, and 53 ha of X-Plane's yellow paint where the tint is olive. X-Plane's own terrain shows the ground there.
 EARTH = {'63f42c85', '074c02d0'}
-EARTH_IF_BROWN = {'add9714a'}
+EARTH_IF_BROWN = {'add9714a', '253c5a3c'}         # 253c5a3c: KMRY's planting beds (118, 92, 78) and, grey, 5 ha of its pavement
 BROWN = 0.25               # (max - min) / max of a tint from which such ground is soil
 CONCRETE_LUM = 97          # tint luminance (0-255) above which a stock pavement material is read as concrete
 PAINT_SAT = 80             # tint saturation (max - min) above which the polygon is a painted zone, not pavement
@@ -208,12 +208,18 @@ def apron_surface_fn(aprons, mats, blended=()):
             return TRANSPARENT
         kind, s = classify(poly, mats, maj)
         if kind == 'earth' and _on_pavement(poly, paved):
-            return GRASS
+            return DIRT if _brown(poly.tint) else GRASS
         return s if kind == 'pavement' else TRANSPARENT
     return f
 
 
-GRASS = 3                  # apt.dat: planters and islands laid over pavement, which would show without them
+GRASS, DIRT = 3, 4         # apt.dat: planters and islands laid over pavement, which would show without them
+
+
+def _brown(tint):
+    """bare soil: red well over green, green over blue (olive is grass)"""
+    r, g, b, a = _bgra(tint)
+    return bool(a) and g >= b and r - g >= 0.12 * r
 
 
 def _box(V):
