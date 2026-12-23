@@ -76,5 +76,16 @@ class TestLineObjects(unittest.TestCase):
         self.assertTrue(330 < e[0] < 345 and abs(e[1] - 500) < 1 and abs(e[2] - 500) < 1, e)
         self.assertEqual(gateway_fences.without_own([block((0, 20, 0), (370, 20, 0))], own), [])            # 35 m left over
 
+    def test_fence_models_are_the_packages_own_fence(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        la, lo = self.at(0, 0); boxes = {'X_Fence_A': (-10, 10, 0, 2, -.1, .1), 'Fence_all': (-900, 900, 0, 2, -700, 700)}
+        with mock.patch.object(gateway_fences, '_obj_box', lambda p, c: boxes[Path(p).stem]):
+            P = gateway_fences.own_models({0: [dict(name=n, lat=la, lon=lo, hdg=90.0) for n in boxes] + [dict(name='Shed', lat=la, lon=lo)]}, tempfile.gettempdir())
+        E = [self.en(p) for p in P]                                    # heading 90: the model's length runs north and south
+        self.assertEqual([(round(a), round(b)) for a, b in E], [(0, 10), (0, 5), (0, 0), (0, -5), (0, -10)])
+
+
 if __name__ == '__main__':
     unittest.main()

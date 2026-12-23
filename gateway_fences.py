@@ -31,6 +31,7 @@ MARKING_PREFIXES = ("lib/airport/signs/Draped",)
 GATE_WALL = {"lib/airport/Common_Elements/Fence_Facades/Fence.fac": 4}   # facade -> its gate wall index
 GATE_SNAP_M = 8.0
 OWN_M, LEAST_M = 40.0, 60.0         # a gateway fence this near the package's own stands for the same one; a shorter remainder is no fence
+THIN_M = 1.5                        # a fence model is no thicker
 GATE_W_M = 6.0
 SIGN_MAX_M, SIGN_MIN_AGL_M = 1.6, 0.8
 BUILDING_MIN_H_M, BUILDING_MIN_AREA_M2 = 2.5, 25.0
@@ -85,6 +86,22 @@ def features(dsf_tiles, obj_dir):
         else:
             merged.append((la, lo, 1))
     return [(a, b) for a, b, _n in merged], feet
+
+
+def own_models(dsf_tiles, obj_dir):
+    """[(lat, lon)] every 5 m along the package's own fence models: thin ones called a fence (KMRY's apron fence is 134 placements of two)"""
+    objs = [o for objs in dsf_tiles.values() for o in objs if "fence" in str(o.get("name") or "").lower() and not o.get("library_path")]
+    cache, out = {}, []
+    for o in objs:
+        box = _obj_box(Path(obj_dir) / f"{o['name']}.obj", cache)
+        if box is None or min(box[1] - box[0], box[5] - box[4]) > THIN_M:
+            continue                                                # a whole perimeter in one model: its box says nothing of where it runs
+        x0, x1, _, _, z0, z1 = box; n = max(1, math.ceil(max(x1 - x0, z1 - z0) / 5.0))
+        h = math.radians(o.get("hdg", 0.0)); m_lon = 111320.0 * math.cos(math.radians(o["lat"]))
+        for i in range(n + 1):
+            x, z = (x0 + (x1 - x0) * i / n, (z0 + z1) / 2) if x1 - x0 >= z1 - z0 else ((x0 + x1) / 2, z0 + (z1 - z0) * i / n)
+            out.append((o["lat"] - (x * math.sin(h) + z * math.cos(h)) / 111132.0, o["lon"] + (x * math.cos(h) - z * math.sin(h)) / m_lon))
+    return out
 
 
 def _inside(p, poly):
