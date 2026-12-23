@@ -4349,7 +4349,8 @@ def _run_pipeline(opts, hooks):
                                 min(p[1] for p in _pts) - 0.013, max(p[1] for p in _pts) + 0.013)
                         _signs, _feet = gateway_fences.features(dsf_tiles, obj_dir)
                         gateway_fences.add(dsf_dest, xplane_root, _box, hooks.log, signs=_signs, feet=_feet,
-                                           own=[(p["lat"], p["lon"]) for p in all_placements if p.get("source") == "LineObject"] + _panels)
+                                           own=[(p["lat"], p["lon"]) for p in all_placements if p.get("source") == "LineObject"] + _panels
+                                           + gateway_fences.own_models(dsf_tiles, obj_dir))
                         import ground_bake as _gb
                         _own = _gb.paints_markings(model_files)
                         if _own >= _gb.MARKS_MIN_M2:
