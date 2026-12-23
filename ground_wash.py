@@ -102,6 +102,12 @@ def _paint(cv, poly, kind, xy, texture, colour, x0, y1, paved=None):
     band of dirt that way and next to nothing the other (owner 2026-12-22: KSLC's taxiways looked clean). It stays on `paved`,
     the pavement of the square; a stain fades inward, to its rectangle's edge"""
     from PIL import Image, ImageDraw
+    if kind == 'soil':                                         # a bed the author laid over these layers: they end at it
+        im = Image.new('L', (PX, PX)); dr = ImageDraw.Draw(im); q = np.column_stack([(xy[:, 0] - x0) / RES, (y1 - xy[:, 1]) / RES])
+        for t in poly.triangles or [range(len(q))]:
+            dr.polygon([tuple(q[i]) for i in t], fill=1, outline=1)
+        cv[np.asarray(im) > 0] = 0
+        return
     d = np.roll(xy, -1, 0)
     area = abs(np.sum(xy[:, 0] * d[:, 1] - d[:, 0] * xy[:, 1])) / 2
     round_ = np.hypot(*(d - xy).T).sum()
@@ -210,23 +216,26 @@ def polygons(aprons, mats, kinds, tex_dir, polygons_dir, log=print, runways=()):
             paved[tla, tlo] = [(np.array([((v[1] - tlo) * m_lon, (v[0] - tla) * m_lat) for v in p.vertices]), p.triangles) for p in solid]
         return paved[tla, tlo]
 
+    soil = {id(p) for p in aprons if getattr(p, 'opacity', 255) == 255 and gm.classify(p, mats, maj)[0] == 'earth'}
     for want, group, offset in (('layer', 'taxiways', 2), ('stain', 'markings', 1)):
         squares = {}
-        for p in sorted((p for p in aprons if kinds.get(id(p)) == want and p.opacity > 0), key=lambda q: getattr(q, 'priority', 0)):
+        for p in sorted((p for p in aprons if kinds.get(id(p)) == want and p.opacity > 0 or id(p) in soil), key=lambda q: getattr(q, 'priority', 0)):
             la, lo = [v[0] for v in p.vertices], [v[1] for v in p.vertices]
-            tex = texture(p); col = colour(p, tex)
+            bed = id(p) in soil; tex, col = (None, None) if bed else (texture(p), colour(p, texture(p)))
             for tla in range(math.floor(min(la)), math.floor(max(la)) + 1):
                 for tlo in range(math.floor(min(lo)), math.floor(max(lo)) + 1):
                     m_lat, m_lon = geo_transform.metres_per_degree(tla + 0.5)
                     xy = np.array([((v[1] - tlo) * m_lon, (v[0] - tla) * m_lat) for v in p.vertices])
-                    grow = 0 if want == 'stain' else min(max(p.fade_m, 0.0), FADE_MAX_M)
+                    grow = 0 if want == 'stain' or bed else min(max(p.fade_m, 0.0), FADE_MAX_M)
                     e0, n0 = np.maximum(xy.min(0) - grow, 0); e1, n1 = np.minimum(xy.max(0) + grow, (m_lon, m_lat))
                     for kx in range(int(e0 // S), int(e1 // S) + 1):
                         for kn in range(int(n0 // S), int(n1 // S) + 1):
-                            squares.setdefault((tla, tlo, kx, kn), []).append((p, want, xy, tex, col))
+                            squares.setdefault((tla, tlo, kx, kn), []).append((p, 'soil' if bed else want, xy, tex, col))
         for (tla, tlo, kx, kn), items in sorted(squares.items(), key=lambda t: t[0]):
             name = f'ground_{want}_{tla:+03d}{tlo:+04d}_{kx}_{kn}.png'
             x0, y0 = kx * S, kn * S
+            if all(i[1] == 'soil' for i in items):
+                continue
             if not _square(items, x0, y0 + S, tex_dir / name, pavement(tla, tlo) if want == 'layer' else ()):
                 continue
             pol = pol_writer.write_pol_for_texture(polygons_dir, name, layer_group=group, layer_offset=offset)

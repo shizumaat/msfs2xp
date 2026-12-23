@@ -69,6 +69,8 @@ class TestLineObjects(unittest.TestCase):
         own = [self.at(e, 0) for e in range(0, 90, 3)]
         near, far = block(6), block(60)
         self.assertEqual(gateway_fences.without_own([near, far], own), [far])
+        everywhere = own + [self.at(e, 200) for e in range(0, 90, 3)]                  # the package fences the airport itself, elsewhere
+        self.assertEqual(gateway_fences.without_own([near, far], everywhere), [])
         self.assertEqual(gateway_fences.without_own([near, far], []), [near, far])
 
 

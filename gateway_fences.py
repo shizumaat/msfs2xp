@@ -31,6 +31,8 @@ MARKING_PREFIXES = ("lib/airport/signs/Draped",)
 GATE_WALL = {"lib/airport/Common_Elements/Fence_Facades/Fence.fac": 4}   # facade -> its gate wall index
 GATE_SNAP_M = 8.0
 OWN_M, OWN_SHARE = 15.0, 0.5        # a gateway fence this near the package's own, over this share of it, is the same fence
+OWN_CELL_M = 6.0                    # a package's fence is as long as the squares of this side its panels stand in
+OWN_WHOLE = 0.7                     # so much of the gateway's length: the package fences the airport itself
 GATE_W_M = 6.0
 SIGN_MAX_M, SIGN_MIN_AGL_M = 1.6, 0.8
 BUILDING_MIN_H_M, BUILDING_MIN_AREA_M2 = 2.5, 25.0
@@ -255,8 +257,8 @@ def _refit(fences, signs, feet):
 
 
 def without_own(fences, own):
-    """The gateway's fences less the ones the package lays itself: own [(lat, lon)] its fence panels. A fence goes when at
-    least OWN_SHARE of it runs within OWN_M of them."""
+    """The gateway's fences less the ones the package lays itself: own [(lat, lon)] its fence panels. All of the
+    gateway's go when the package fences the airport itself; else a fence goes when at least OWN_SHARE of it runs within OWN_M of them."""
     if not own:
         return fences
     import math
@@ -269,9 +271,13 @@ def without_own(fences, own):
     def near(y, x):
         a, b = int(y // OWN_M), int(x // OWN_M)
         return any(math.hypot(y - v, x - u) <= OWN_M for i in (a - 1, a, a + 1) for j in (b - 1, b, b + 1) for v, u in grid.get((i, j), ()))
+    runs = [[(float(f[2]) * 111320, float(f[1]) * kx) for f in (l.split() for l in block) if f and f[0] == "POLYGON_POINT"] for _d, block in fences]
+    theirs = sum(math.dist(p, q) for P in runs for p, q in zip(P, P[1:]))
+    ours = OWN_CELL_M * len({(int(la * 111320 // OWN_CELL_M), int(lo * kx // OWN_CELL_M)) for la, lo in own})
+    if ours >= OWN_WHOLE * theirs:                    # KMRY: the gateway's other line ran through a car park the author fenced differently
+        return []
     out = []
-    for d, block in fences:
-        P = [(float(f[2]) * 111320, float(f[1]) * kx) for f in (l.split() for l in block) if f and f[0] == "POLYGON_POINT"]
+    for (d, block), P in zip(fences, runs):
         hit = n = 0
         for p, q in zip(P, P[1:]):
             k = max(1, int(math.hypot(q[0] - p[0], q[1] - p[1]) // 5))
