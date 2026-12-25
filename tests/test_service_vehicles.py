@@ -32,6 +32,14 @@ class Vehicles(unittest.TestCase):
         rows = self.rows(stock=s)[0]
         self.assertIn('fuel_liners', rows[0]); self.assertFalse(any('1400 50.0030' in r for r in rows))
 
+    def test_only_on_pavement(self):
+        def pad(south, north):
+            c = [(south, 10.0002), (south, 10.0018), (north, 10.0018), (north, 10.0002)]
+            return ['110 1 0.25 0 apron'] + [f'{113 if k == 3 else 111} {a} {b}' for k, (a, b) in enumerate(c)]
+        self.assertEqual(self.rows(apt=APT + pad(50.0010, 50.0020))[0], [])          # none where the truck stands
+        rows = self.rows(apt=APT + pad(49.9995, 50.0020))[0]
+        self.assertTrue(rows); self.assertEqual(rows, self.rows()[0])
+
     def test_kinds(self):
         k = lambda n: next((x for r, x, _ in S.KINDS if r.search(n)), None)
         self.assertEqual([k(n) for n in ('MK_LIRF_GSE_Belt_Loader_01', 'MK_LIRF_GSE_GPU', 'MK_LIRF_GSE_Tug_02', 'Fuel_Truck', 'Hangar_3')],

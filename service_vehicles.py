@@ -2,18 +2,20 @@
 
 A converted airport has its service roads (1206) but no 1400 row, so X-Plane's fuel, food, baggage and crew vehicles have nowhere to
 start and none ever comes. spots() gives them places: X-Plane's own for the airport where they are still free, and free ground next to
-the package's parked vehicles of the same kind (which stay). Every spot is near a service road, clear of all objects, and off the
-taxiways."""
+the package's parked vehicles of the same kind (which stay). Every spot is on pavement (a
+street below the apron has none), near a service road, clear of all objects, and off the taxiways."""
 import collections
 import csv
 import math
 import re
 
 import numpy as np
+import shapely
 
 import finish_pool
 import geo_transform
 import obj_numbers
+import terrain_write
 
 # what the package calls its vehicles -> X-Plane's truck type and how many baggage carts it pulls
 KINDS = ((re.compile(r'cater|food', re.I), 'food', 0), (re.compile(r'fuel|tanker|refuel|bowser', re.I), 'fuel_liners', 0),
@@ -103,6 +105,14 @@ class Ground:
                        for x in np.arange(-a, a + .01, CELL) for y in np.arange(-b, b + .01, CELL))
 
 
+def paved(lines, ground):
+    """the airport's pavement in ground's metres, or None where the apt.dat draws none"""
+    if not any(l.split()[:1] == ['110'] for l in lines):
+        return None
+    g = terrain_write.pavement(lines, lambda p: np.stack([(p[:, 0] - ground.lon) * ground.kx, (p[:, 1] - ground.lat) * ground.ky], 1), every=True)[0]
+    shapely.prepare(g); return g
+
+
 def outline(text):
     """(n, 2, 2) edges of what an object has between LOW_M and HIGH_M over the ground"""
     if 'ATTR_draped' in text:
@@ -135,11 +145,14 @@ def spots(lines, placed, ground, stock=()):
         return []
     seg = lambda E: tuple(np.array([ground.xy(*nodes[e[k]]) for e in E if e[0] in nodes and e[1] in nodes]).reshape(-1, 2) for k in (0, 1))
     R, T = seg(road), seg(taxi); S = np.array([ground.xy(*s) for s in under_aircraft(lines)]).reshape(-1, 2)
-    taken, out = [], []
+    taken, out, pave = [], [], paved(lines, ground)
 
     def take(at, hdg, kind, cars):
         size = SIZE.get(kind, (8, 3))
         if _near(at, *R) > ROAD_M or _near(at, *T) < TAXI_M or (len(S) and np.linalg.norm(S - at, axis=1).min() < STAND_M):
+            return False
+        h = math.radians(hdg); f, r = np.array([math.sin(h), math.cos(h)]) * size[0] / 2, np.array([math.cos(h), -math.sin(h)]) * size[1] / 2
+        if pave is not None and not pave.covers(shapely.Polygon([at + f + r, at + f - r, at - f - r, at - f + r])):
             return False
         if any(np.linalg.norm(at - q) < (size[0] + z) / 2 + 1 for q, z in taken) or not ground.free(at, hdg, size):
             return False

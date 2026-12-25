@@ -37,8 +37,9 @@ SPAN_M, TOUCHES_M, LONG_M = 50.0, 0.3, 250.0     # a bridge's spans; buildings t
 WALL_HIGH_M, BODY_CLOSE_M, BODY_M, LANE_M, DEEP_M = 2.0, 8.0, 3.0, 12.0, 8.0     # a building's walls, their gaps, its least half width; a taxiway's middle; foundations
 
 
-def pavement(lines, fwd):
-    """(taxiways, aprons and runways, taxi centrelines) of an apt.dat's lines, in fwd's metres. Pavement no aircraft reaches is left out"""
+def pavement(lines, fwd, every=False):
+    """(taxiways, aprons and runways, taxi centrelines) of an apt.dat's lines, in fwd's metres. Pavement no aircraft reaches is left out,
+    unless every"""
     rings, ring, polys, lineal, nodes, seeds = [], [], [], [], {}, []
     on = False
 
@@ -75,7 +76,8 @@ def pavement(lines, fwd):
             seeds.append(shapely.Point(fwd(np.array([[float(w[2]), float(w[1])]]))[0]))
     close()
     g = shapely.union_all([p for p in polys if not p.is_empty], grid_size=0.01); reach = shapely.union_all(seeds + lineal)
-    g = shapely.union_all([p for p in shapely.get_parts(g) if p.intersects(reach)])
+    if not every:
+        g = shapely.union_all([p for p in shapely.get_parts(g) if p.intersects(reach)])
     return g, lineal, reach
 
 
