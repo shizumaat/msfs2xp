@@ -83,12 +83,16 @@ class DrapedGround(unittest.TestCase):
               self._model('in', [(-400, -400, 800, 800)], 'photo')]
         self.assertEqual(self._clip(*ms), ((0, 0.0), ['tile', 'plain', 'in']))
 
-    def _runway(self, tex, ends=True):
-        # runway of 1000 x 46 m along north: edge lines, and at both ends stripes
-        rects = [(-23, -500, 1, 1000), (22, -500, 1, 1000), (-.5, -400, 1, 800)] + ([(-20, -490, 40, 40), (-20, 450, 40, 40)] if ends else [])
+    def _runway(self, tex, ends=(5, 5), split=False, stated=0.0, zone=False):
+        # runway of 1000 x 46 m along north: edge lines, dashes, and stripes that far from both ends
+        rects = [(-23, -500, 1, 1000), (22, -500, 1, 1000), (-.5, -300, 1, 600)]
+        across = [x for k in range(6) for x in (1.75 + 3.5 * k, -3.5 - 3.5 * k)] if not zone else [9, 12, 15, -10.75, -13.75, -16.75]
+        bars = [(x, y, 1.75, 45) for x in across for y in ((-500 + ends[0], 455 - ends[1]) if ends else ())]
         rw = SimpleNamespace(lat=LAT, lon=LON, heading_true=0.0, length_m=1000.0, width_m=46.0, painted=False,
-                             primary=SimpleNamespace(name='18'), secondary=SimpleNamespace(name='36'))
-        draped_ground.mark_painted_runways({(40, -112): [self._model('rw', rects, tex)]}, self.dir / 'objects', [rw], log=lambda *a: None)
+                             primary=SimpleNamespace(name='36', displaced_m=stated), secondary=SimpleNamespace(name='18', displaced_m=0.0))
+        models = [self._model('rw', rects, tex), self._model('bars', bars, tex)] if split else [self._model('rw', rects + bars, tex)]
+        draped_ground.mark_painted_runways({(40, -112): models}, self.dir / 'objects', [rw], log=lambda *a: None)
+        self.rw = rw
         return rw.painted
 
     def test_a_runway_the_package_paints(self):
@@ -105,7 +109,17 @@ class DrapedGround(unittest.TestCase):
                                                                     role=role), group)
 
     def test_edge_lines_alone(self):
-        self.assertFalse(self._runway('white', ends=False), 'edge lines alone')
+        self.assertFalse(self._runway('white', ends=None), 'edge lines alone')
+        self.assertFalse(self._runway('white', zone=True), 'touchdown zone marks are no threshold')
+
+    def test_paint_spread_over_several_models(self):                              # KDFW, KMSP
+        self.assertTrue(self._runway('white', split=True))
+
+    def test_a_displaced_threshold_that_is_only_painted(self):                    # KPDX 28R: 165 m
+        self.assertTrue(self._runway('white', ends=(170, 5)))
+        self.assertAlmostEqual(self.rw.primary.displaced_m, 165, delta=2); self.assertEqual(self.rw.secondary.displaced_m, 0)
+        self._runway('white', ends=(170, 5), stated=150.0)
+        self.assertEqual(self.rw.primary.displaced_m, 150, 'what the package states wins')
 
 
 if __name__ == '__main__':

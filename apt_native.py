@@ -368,7 +368,10 @@ def _runway_rows(layout, transparent, report, markings=True):
                     code = 1
                 else:
                     continue
-                along = v.bias_z if 30.0 <= v.bias_z <= 1500.0 else 300.0
+                # MSFS measures bias_z from the middle of the runway (KPDX, KSLC, KDFW: that puts every unit 150 to 420 m past
+                # its threshold; read as the distance from the threshold they stood up to 1,400 m down the runway)
+                along = rw.length_m / 2.0 - v.bias_z - end.displaced_m
+                along = along if 30.0 <= along <= 1000.0 else 300.0
                 lateral = abs(v.bias_x) if rw.width_m / 2.0 < abs(v.bias_x) < 200.0 else rw.width_m / 2.0 + 15.0
                 at = _move(*threshold, landing, along)
                 at = _move(*at, landing + (-90.0 if v.side == "L" else 90.0), lateral)

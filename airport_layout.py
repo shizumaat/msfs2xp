@@ -158,7 +158,7 @@ class Vasi:
     side: str  # "L" or "R" of the runway, seen on approach
     pitch: float  # glide path, degrees
     bias_x: float = 0.0  # metres off the centreline
-    bias_z: float = 0.0  # metres along the runway from the threshold
+    bias_z: float = 0.0  # metres along the runway from its middle, towards this end
 
 
 @dataclass

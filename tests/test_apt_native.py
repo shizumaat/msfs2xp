@@ -71,6 +71,15 @@ class TestNativeAirport(unittest.TestCase):
         self.assertEqual(row[2], "1")
         self.assertEqual(row[13], "3", "precision markings")
 
+    def test_papi_distance_is_measured_from_the_middle_of_the_runway(self):
+        for bias, displaced, want in ((920.0, 165.0, 1498.0 - 920.0), (920.0, 0.0, 1498.0 - 920.0), (-40.0, 0.0, 300.0)):
+            lay = _layout(); rw = lay.runways[0]; rw.length_m = 2996.0              # KPDX 28R; the last one is no place for a PAPI
+            rw.primary.displaced_m = displaced; rw.primary.vasi[0].bias_z = bias
+            row = apt_native._runway_rows(lay, False, {})[1][0].split()
+            end = apt_native.runway_ends(rw)[0]
+            _, m_lon = metres_per_degree(end[0])
+            self.assertAlmostEqual((float(row[2]) - end[1]) * m_lon, want, delta=2)
+
     def test_papi_beside_the_touchdown_zone(self):
         papi = _rows("21", self.rows)
         self.assertEqual(len(papi), 1)
