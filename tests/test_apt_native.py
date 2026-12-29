@@ -92,8 +92,7 @@ class TestNativeAirport(unittest.TestCase):
         self.assertEqual(len(edges), 4)
         self.assertTrue(any(" runway 09L/27R" in e for e in edges))
         # MSFS path widths don't limit aircraft size: 18 m and wider is open to every size
-        self.assertTrue(any(e.endswith("taxiway_F A") for e in edges))
-        self.assertEqual(apt_native._width_class_from_width(16.0), "C")
+        self.assertTrue(any(e.endswith("taxiway_E A") for e in edges), "the 30 m stand's way to the runway, whatever the path's width")
         rows = self.rows
         i = rows.index(next(e for e in edges if e.split()[1:3] == ["1", "2"]))
         self.assertEqual(rows[i + 1], "1204 departure 09L,27R")
@@ -181,7 +180,7 @@ class TestNativeAirport(unittest.TestCase):
                  (47.4420, 19.2700)]
         edges = [(0, 1, "runway", "09L/27R", 0), (1, 4, "taxiway_F", "A", None), (4, 2, "taxiway_F", "B", None),
                  (2, 3, "taxiway_A", "B", None), (3, 5, "runway", "18/36", 1), (2, 5, "taxiway_A", "C", None)]
-        out = apt_native._widen_for_stands(edges, lay, nodes, apt_native._Plane(lay.lat, lay.lon), lay.runways, users)
+        out = apt_native._widen_for_stands(edges, lay, nodes, apt_native._Plane(lay.lat, lay.lon), {0: ("D", "radius")}, lay.runways, users)
         return [e[2] for e in out]
 
     def test_a_stand_reaches_every_runway_its_traffic_uses(self):

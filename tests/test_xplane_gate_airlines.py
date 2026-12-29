@@ -48,7 +48,7 @@ class Test(unittest.TestCase):
     def test_the_package_comes_first(self):
         k = next(iter(A._GATES))
         mk = lambda codes: al.Parking(lat=45.0, lon=-122.0, heading=90, radius_m=20, kind=k, name_code=0, number=1, suffix=0, airlines=codes)
-        lay = al.AirportLayout(); lay.ident = 'KTST'
+        lay = al.AirportLayout(lat=45.0, lon=-122.0); lay.ident = 'KTST'
         lay.parkings = [mk(['BAW']), mk([]), mk(['XXX'])]
         lay.other_pack_airlines = ({0: ['dal'], 1: ['dal'], 2: ['ual', 'aal']}, 'Old')
         rep = {}
