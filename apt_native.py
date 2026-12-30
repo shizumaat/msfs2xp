@@ -1825,6 +1825,64 @@ def _one_runway_chain(edges, runway_geo, nodes, plane, merge_m=1.0):
     return chains + out
 
 
+def _clip_runway_chains(edges, runway_geo, nodes, plane, tol_m=5.0):
+    """A runway route belongs on its runway, between the ends X-Plane is given (row 100). MSFS can run the runway path on
+    past an end (LIRF 25: 62 m, NZWN 34 and 16: 56 and 80 m, into the overrun or turn pad; X-Plane's ATC then has a
+    runway route off its runway) or put a node of it beside the runway (more than `tol_m` past an end, or more than half
+    the runway's width off its centreline). Such a node leaves the chain: the chain stops
+    at the runway's end (a node there, unless one lies within `tol_m`), and what lay past it is joined to that end
+    by taxi routes, in the order it had; a node beside the runway is joined to its own spot on the centreline. The taxi
+    routes at those nodes stay where they were. `nodes` gains the new nodes."""
+    by_runway = {}
+    for e in edges:
+        if e[2] == "runway" and e[4] is not None:
+            by_runway.setdefault(e[4], []).append(e)
+    if not by_runway:
+        return edges
+    out, rest = [], [e for e in edges if not (e[2] == "runway" and e[4] is not None)]
+    for ri, chain in by_runway.items():
+        rw, ra, rb = runway_geo[ri]
+        rl = math.dist(ra, rb)
+        if rl < 1.0:
+            out += chain
+            continue
+        ux, uy = (rb[0] - ra[0]) / rl, (rb[1] - ra[1]) / rl
+        half = (getattr(rw, "width_m", 0.0) or 0.0) / 2.0 or 10.0
+        place = {}
+        for n in {n for e in chain for n in e[:2]}:
+            x, y = plane.xy(*nodes[n])
+            place[n] = ((x - ra[0]) * ux + (y - ra[1]) * uy, (x - ra[0]) * uy - (y - ra[1]) * ux)
+        before = sorted((n for n, (s, _d) in place.items() if s < -tol_m), key=lambda n: place[n][0])
+        after = sorted((n for n, (s, _d) in place.items() if s > rl + tol_m), key=lambda n: -place[n][0])
+        beside = [n for n, (s, d) in place.items() if -tol_m <= s <= rl + tol_m and abs(d) > half]
+        if not (before or after or beside):
+            out += chain
+            continue
+        on = {n: s for n, (s, _d) in place.items() if -tol_m <= s <= rl + tol_m and abs(_d) <= half}
+        links = []
+
+        def spot(s):
+            """a chain node at `s` metres along the centreline: one already within tol_m, else a new one"""
+            s = min(max(s, 0.0), rl)
+            near = min(on, key=lambda n: abs(on[n] - s), default=None)
+            if near is not None and abs(on[near] - s) <= tol_m:
+                return near
+            nodes.append(plane.latlon(ra[0] + s * ux, ra[1] + s * uy))
+            on[len(nodes) - 1] = s
+            return len(nodes) - 1
+        for past, s in ((before, 0.0), (after, rl)):
+            if past:
+                end = spot(s)
+                links += [(past[i], past[i + 1]) for i in range(len(past) - 1)] + [(past[-1], end)]
+        for n in beside:
+            links.append((n, spot(place[n][0])))
+        line = sorted(on, key=on.get)
+        kind, name = chain[0][2], chain[0][3]
+        out += [(line[i], line[i + 1], kind, name, ri) for i in range(len(line) - 1)]
+        rest += [(a, b, _UNSIZED, "", None) for a, b in links if a != b]
+    return out + rest
+
+
 def _runway_crossings(edges, runway_geo, nodes, plane):
     """A taxi route that crosses a runway's centreline (row 100) with neither end on a runway route: X-Plane's ATC never
     clears that crossing (KMSP H, CYXY 02/20: the runway route lies a metre or two beside the centreline, so the
@@ -2024,6 +2082,7 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
         return []
     edges = _one_runway_chain(edges, runway_geo, nodes, plane)
     nodes = list(nodes)
+    edges = _clip_runway_chains(edges, runway_geo, nodes, plane)
     edges = _chains_to_crossings(edges, runway_geo, nodes, plane)
     edges = _join_near_misses(edges, nodes, plane)
     edges = _split_crossings(edges, nodes, plane)

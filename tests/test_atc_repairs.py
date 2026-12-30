@@ -160,5 +160,40 @@ class RunwayCrossings(unittest.TestCase):
         self.assertEqual(len({(min(e[:2]), max(e[:2])) for e in out}), len(out))
 
 
+class RunwayRoutesOnTheRunway(unittest.TestCase):
+    def setUp(self):
+        self.P = apt_native._Plane(47.0, 19.0)
+        self.rw = _runway(47.0, 19.0, 90.0, 1000.0, 9, 27)
+        self.geo = [(self.rw, (0.0, 0.0), (1000.0, 0.0))]
+
+    def test_a_runway_path_past_the_end_stops_at_the_end(self):
+        """LIRF 25: the runway path ran on 62 m past the end; the taxi route there stays joined."""
+        P = self.P
+        nodes = [P.latlon(-62, 0), P.latlon(300, 0), P.latlon(1000, 0), P.latlon(-62, 60)]
+        edges = [(0, 1, "runway", "09/27", 0), (1, 2, "runway", "09/27", 0), (0, 3, "taxiway_E", "T", None)]
+        out = apt_native._clip_runway_chains(edges, self.geo, nodes, P)
+        self.assertEqual(len(nodes), 5)
+        x, y = P.xy(*nodes[4])
+        self.assertAlmostEqual(x, 0.0, delta=0.01)
+        self.assertEqual(sorted(e[:2] for e in out if e[2] == "runway"), [(1, 2), (4, 1)])
+        self.assertIn((0, 4, apt_native._UNSIZED, "", None), out, "the stretch past the end is a taxi route")
+        self.assertIn((0, 3, "taxiway_E", "T", None), out)
+
+    def test_a_node_beside_the_runway_leaves_the_chain(self):
+        P = self.P
+        nodes = [P.latlon(0, 0), P.latlon(500, 60), P.latlon(1000, 0), P.latlon(500, 120)]
+        edges = [(0, 1, "runway", "09/27", 0), (1, 2, "runway", "09/27", 0), (1, 3, "taxiway_E", "B", None)]
+        out = apt_native._clip_runway_chains(edges, self.geo, nodes, P)
+        self.assertEqual(sorted(e[:2] for e in out if e[2] == "runway"), [(0, 4), (4, 2)])
+        self.assertIn((1, 4, apt_native._UNSIZED, "", None), out)
+        self.assertIn((1, 3, "taxiway_E", "B", None), out)
+
+    def test_a_few_metres_past_the_end_is_left(self):
+        P = self.P
+        nodes = [P.latlon(-3, 0.5), P.latlon(1000, 0)]
+        edges = [(0, 1, "runway", "09/27", 0)]
+        self.assertEqual(apt_native._clip_runway_chains(edges, self.geo, nodes, P), edges)
+
+
 if __name__ == "__main__":
     unittest.main()
