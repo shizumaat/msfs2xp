@@ -1438,9 +1438,12 @@ def _join_near_misses(edges, nodes, plane, join_m=2.0):
     """MSFS routes that were meant to join but stop just short: weld nodes
     closer than `join_m`, then join a dead end lying within `join_m` of
     another route to it (splitting that route there). Without this they are
-    islands ATC can't use."""
+    islands ATC can't use. A runway route's node keeps its place: a taxi
+    node welded to it joins the runway (KMSP H: a node the crossing split
+    made 1.9 m from the route's own)."""
     xy = [plane.xy(*n) for n in nodes]
     used = sorted({n for e in edges for n in e[:2]})
+    keep = {n for e in edges if e[2] == "runway" for n in e[:2]}
     cell = {}
     for n in used:
         cell.setdefault((int(xy[n][0] // join_m), int(xy[n][1] // join_m)), []).append(n)
@@ -1458,14 +1461,19 @@ def _join_near_misses(edges, nodes, plane, join_m=2.0):
                         if n < m and math.dist(xy[n], xy[m]) < join_m:
                             ra, rb = find(n), find(m)
                             if ra != rb:
-                                parent[max(ra, rb)] = min(ra, rb)
-    out, seen = [], set()
+                                win, lose = sorted((ra, rb), key=lambda k: (k not in keep, k))
+                                parent[lose] = win
+    out, seen = [], {}
     for a, b, kind, name, ri in edges:
         a, b = find(a), find(b)
         key = (min(a, b), max(a, b))
-        if a == b or key in seen:
+        if a == b:
             continue
-        seen.add(key)
+        if key in seen:
+            if kind == "runway" and out[seen[key]][2] != "runway":
+                out[seen[key]] = (a, b, kind, name, ri)      # a taxi route welded onto a runway's: the runway's stays
+            continue
+        seen[key] = len(out)
         out.append((a, b, kind, name, ri))
     # dead ends close to another route's middle
     degree = {}
@@ -1742,6 +1750,23 @@ def _split_crossings(edges, nodes, plane, cell_m=200.0):
         if chain[-1] != b:
             chain.append(b)
         out += [(chain[i], chain[i + 1], kind, name, ri) for i in range(len(chain) - 1)]
+    return _one_edge_per_pair(out)
+
+
+def _one_edge_per_pair(edges):
+    """Each pair of nodes joined once (a runway edge before a taxi edge), no edge from a node to itself: a split can
+    join two nodes that a link already joins (CYYC: a bridging link that overshot a route by under 1 m)."""
+    seen, out = {}, []
+    for e in edges:
+        if e[0] == e[1]:
+            continue
+        key = (min(e[:2]), max(e[:2]))
+        if key in seen:
+            if e[2] == "runway" and out[seen[key]][2] != "runway":
+                out[seen[key]] = e
+            continue
+        seen[key] = len(out)
+        out.append(e)
     return out
 
 
@@ -1798,6 +1823,72 @@ def _one_runway_chain(edges, runway_geo, nodes, plane, merge_m=1.0):
         seen.add((min(a, b), max(a, b)))
         out.append((a, b, kind, name, ri))
     return chains + out
+
+
+def _runway_crossings(edges, runway_geo, nodes, plane):
+    """A taxi route that crosses a runway's centreline (row 100) with neither end on a runway route: X-Plane's ATC never
+    clears that crossing (KMSP H, CYXY 02/20: the runway route lies a metre or two beside the centreline, so the
+    route crosses the line but not the route). Cut the route where it crosses, at a node of that runway's route: the
+    route's nearest point when it lies within half the runway's width, else a node on the centreline that the route is
+    run on to. The hot zones then follow from the runway route as for every other join. `nodes` gains the new nodes."""
+    edges = list(edges)
+    xy = [plane.xy(*n) for n in nodes]
+
+    def new_node(q):
+        nodes.append(plane.latlon(*q))
+        xy.append(q)
+        return len(nodes) - 1
+
+    def one():
+        """repair the first such crossing found; False when there is none"""
+        rnodes = {n for e in edges if e[2] == "runway" for n in e[:2]}
+        for ri, (rw, ra, rb) in enumerate(runway_geo):
+            rl = math.dist(ra, rb)
+            chain = [j for j, e in enumerate(edges) if e[2] == "runway" and e[4] == ri]
+            if rl < 1.0 or not chain:
+                continue
+            half = max((getattr(rw, "width_m", 0.0) or 0.0) / 2.0, 5.0)
+            for k, (a, b, kind, name, r) in enumerate(edges):
+                if kind == "runway" or a in rnodes or b in rnodes:
+                    continue
+                hit = _proper_cross(xy[a], xy[b], ra, rb)
+                if hit is None:
+                    continue
+                t = hit[0]
+                X = (xy[a][0] + t * (xy[b][0] - xy[a][0]), xy[a][1] + t * (xy[b][1] - xy[a][1]))
+                d, u, j = min(_seg_dist(X, xy[edges[i][0]], xy[edges[i][1]]) + (i,) for i in chain)
+                c, f, ck, cn, cr = edges[j]
+                L = math.dist(xy[c], xy[f])
+                if d <= half:
+                    if u * L < 1.0:
+                        m = c
+                    elif (1.0 - u) * L < 1.0:
+                        m = f
+                    else:
+                        m = new_node((xy[c][0] + u * (xy[f][0] - xy[c][0]), xy[c][1] + u * (xy[f][1] - xy[c][1])))
+                        edges[j] = (c, m, ck, cn, cr)
+                        edges.append((m, f, ck, cn, cr))
+                else:
+                    # the runway route stops short of the crossing: run it on, along the centreline, to there
+                    ux, uy = (rb[0] - ra[0]) / rl, (rb[1] - ra[1]) / rl
+                    sx = (X[0] - ra[0]) * ux + (X[1] - ra[1]) * uy
+                    end = min({n for i in chain for n in edges[i][:2]},
+                              key=lambda n: abs((xy[n][0] - ra[0]) * ux + (xy[n][1] - ra[1]) * uy - sx))
+                    m = new_node(X)
+                    edges.append((end, m, ck, cn, cr))
+                near = next((n for n in (a, b) if math.dist(xy[n], xy[m]) < 0.5), None)
+                if near is not None:
+                    # the route's end lies on that node: the runway's node takes its place
+                    edges[:] = [(m if x == near else x, m if y == near else y, *rest) for x, y, *rest in edges]
+                else:
+                    edges[k] = (a, m, kind, name, r)
+                    edges.append((m, b, kind, name, r))
+                return True
+        return False
+    for _ in range(len(edges)):
+        if not one():
+            break
+    return _one_edge_per_pair(edges)
 
 
 def _chains_to_crossings(edges, runway_geo, nodes, plane):
@@ -1936,7 +2027,10 @@ def _network_rows(layout, plane, stock_block, airport_name, report):
     edges = _chains_to_crossings(edges, runway_geo, nodes, plane)
     edges = _join_near_misses(edges, nodes, plane)
     edges = _split_crossings(edges, nodes, plane)
+    edges = _join_near_misses(edges, nodes, plane)      # a node the split made next to another (KMSP H)
     edges = _bridge_islands(edges, nodes, plane, layout)
+    edges = _runway_crossings(edges, runway_geo, nodes, plane)
+    edges = _split_crossings(edges, nodes, plane)        # a link the bridging made across a route (CYYC)
     stock, cap, stands = _sizes(layout, stock_block)
     sizes = size_codes.route_sizes(edges, [plane.xy(*n) for n in nodes], {len(layout.taxi_points) + k: v[0] for k, v in stands.items()},
                                    [q for _rw, *ends in runway_geo for q in ends], stock, cap)

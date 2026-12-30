@@ -99,5 +99,66 @@ class DefaultFlows(unittest.TestCase):
         self.assertEqual(len(_flows(apt_native.default_flows(lay, None)[0])), 3)
 
 
+class RunwayCrossings(unittest.TestCase):
+    def setUp(self):
+        self.P = apt_native._Plane(47.0, 19.0)
+        self.rw = _runway(47.0, 19.0, 90.0, 1000.0, 9, 27)
+        self.geo = [(self.rw, (0.0, 0.0), (1000.0, 0.0))]
+
+    def test_a_route_across_the_centreline_but_short_of_the_runway_route(self):
+        """CYXY 02/20: the runway route lies 1.5 m beside the centreline; the taxi route crosses the line and stops."""
+        P = self.P
+        nodes = [P.latlon(0, 1.5), P.latlon(1000, 1.5), P.latlon(500, -50), P.latlon(500, 1.2), P.latlon(500, 50)]
+        edges = [(0, 1, "runway", "09/27", 0), (2, 3, "taxiway_E", "H", None), (3, 4, "taxiway_E", "H", None)]
+        out = apt_native._runway_crossings(edges, self.geo, nodes, P)
+        self.assertEqual(len(nodes), 6)
+        self.assertEqual(sum(1 for e in out if e[2] == "runway"), 2, "the runway route is split at the crossing")
+        self.assertIn((2, 5, "taxiway_E", "H", None), out)
+        self.assertIn((5, 4, "taxiway_E", "H", None), out, "node 3, 0.3 m from the new runway node, is replaced by it")
+        self.assertFalse(any(3 in e[:2] for e in out))
+        self.assertEqual(len({(min(e[:2]), max(e[:2])) for e in out}), len(out))
+
+    def test_a_crossing_past_the_runway_routes_end(self):
+        P = self.P
+        nodes = [P.latlon(0, 0), P.latlon(300, 0), P.latlon(600, -50), P.latlon(600, 50)]
+        edges = [(0, 1, "runway", "09/27", 0), (2, 3, "taxiway_E", "K", None)]
+        out = apt_native._runway_crossings(edges, self.geo, nodes, P)
+        x, y = P.xy(*nodes[4])
+        self.assertAlmostEqual(x, 600.0, delta=0.01)
+        self.assertAlmostEqual(y, 0.0, delta=0.01)
+        self.assertIn((1, 4, "runway", "09/27", 0), out, "the runway route runs on to the crossing")
+        self.assertIn((2, 4, "taxiway_E", "K", None), out)
+        self.assertIn((4, 3, "taxiway_E", "K", None), out)
+
+    def test_a_route_through_a_runway_node_is_left_alone(self):
+        P = self.P
+        nodes = [P.latlon(0, 0), P.latlon(500, 0), P.latlon(1000, 0), P.latlon(500, -50), P.latlon(510, 50)]
+        edges = [(0, 1, "runway", "09/27", 0), (1, 2, "runway", "09/27", 0), (3, 1, "taxiway_E", "A", None),
+                 (1, 4, "taxiway_E", "A", None)]
+        self.assertEqual(apt_native._runway_crossings(list(edges), self.geo, nodes, P), edges)
+
+    def test_weld_keeps_the_runway_node(self):
+        """KMSP H: the crossing split made a runway node 1.85 m from the taxi route's end; welded, it stays on the runway."""
+        P = self.P
+        nodes = [P.latlon(500, -50), P.latlon(500, 0.5), P.latlon(0, 0), P.latlon(1000, 0), P.latlon(500, -1.35)]
+        edges = [(0, 1, "taxiway_E", "H", None), (2, 4, "runway", "09/27", 0), (4, 3, "runway", "09/27", 0),
+                 (1, 4, "taxiway_E", "H", None)]
+        out = apt_native._join_near_misses(edges, nodes, P)
+        self.assertIn((0, 4, "taxiway_E", "H", None), out)
+        self.assertEqual(sorted(e[:2] for e in out if e[2] == "runway"), [(2, 4), (4, 3)])
+
+    def test_one_edge_per_pair(self):
+        edges = [(1, 2, "taxiway_E", "", None), (2, 1, "runway", "09/27", 0), (3, 3, "taxiway_E", "", None)]
+        self.assertEqual(apt_native._one_edge_per_pair(edges), [(2, 1, "runway", "09/27", 0)])
+
+    def test_split_after_bridging_joins_once(self):
+        """CYYC: a link that overshoots a route by 0.5 m becomes a T, with no second edge between the same nodes."""
+        P = self.P
+        nodes = [P.latlon(-50, 0), P.latlon(50, 0), P.latlon(0, -20), P.latlon(0, 0.5)]
+        edges = [(0, 1, "taxiway_E", "", None), (2, 3, "taxiway_E", "", None), (3, 1, "taxiway_E", "", None)]
+        out = apt_native._split_crossings(edges, nodes, P)
+        self.assertEqual(len({(min(e[:2]), max(e[:2])) for e in out}), len(out))
+
+
 if __name__ == "__main__":
     unittest.main()
