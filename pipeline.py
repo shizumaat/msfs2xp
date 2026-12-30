@@ -4494,8 +4494,14 @@ def _run_pipeline(opts, hooks):
                             jetway_instances, jetway_mounts.corridor_headings(dsf_tiles, obj_dir)), "jetway rotundas")
                     except Exception as e:
                         hooks.log(f"Jetway rotundas skipped ({e}).", "warning")
-            note = f"native {native_airport_layout.ident}" + (f", flows/metadata from {matched_apt_ident}"
+            _made = getattr(native_airport_layout, "generated_flows", "")
+            note = f"native {native_airport_layout.ident}" + (f", {'metadata' if _made else 'flows/metadata'} from {matched_apt_ident}"
                                                               if matched_apt_block else "")
+            if _made:
+                # X-Plane's own airport has no flows (ESSA, NZAA, CYXY, LIRF): apt_native.default_flows made them
+                _n = _made.count("; ") + 1
+                note += f", ATC flows: {_n} made from the runways"
+                hooks.log(f"ATC flows: none in X-Plane's airport, {_n} made from the runways: {_made}.", "info")
             apt_dat.write_airport_lines(apt_path, rows, source_note=note)
             hooks.log(f"Wrote apt.dat for {native_airport_layout.ident} from the package's own airport "
                       f"record: " + ", ".join(f"{v} {k}" for k, v in sorted(apt_report.items())), "success")

@@ -1255,12 +1255,19 @@ def _frequency_rows(layout, stock_block, ident):
     return rows
 
 
+def _stock_flow_rows(stock_block):
+    """the flow rows of X-Plane's own airport, as they are"""
+    return _stock_rows(stock_block, {"1000", "1001", "1002", "1003", "1004", "1100", "1101", "1110"})
+
+
 def _flow_rows(layout, stock_block):
-    """ATC runway-use flows from the stock block (MSFS has no flows at all).
-    A flow (a 1000 row and the rule rows under it) is dropped when one of
-    its runway rules names a runway this airport doesn't have; the other
-    flows are kept."""
-    rows = _stock_rows(stock_block, {"1000", "1001", "1002", "1003", "1004", "1100", "1101", "1110"})
+    """ATC runway-use flows. MSFS has no flows at all: they come from the stock block. A flow (a 1000 row and the rule
+    rows under it) is dropped when one of its runway rules names a runway this airport doesn't have; the other flows are
+    kept. When X-Plane's airport has no flows at all (ESSA, NZAA, CYXY, LIRF), they are made from the runways
+    (default_flows)."""
+    rows = _stock_flow_rows(stock_block)
+    if not rows:
+        return default_flows(layout, stock_block)[0]
     names = {_norm_rwy(e.name) for rw in layout.runways for e in (rw.primary, rw.secondary)}
     flows, cur = [], None
     for line in rows:
@@ -1276,6 +1283,148 @@ def _flow_rows(layout, stock_block):
             continue
         out += flow
     return out
+
+
+FLOW_TYPES = "heavy|jets|turboprops|props|helos|fighters"
+FLOW_PARALLEL_DEG = 15.0         # runways this close in heading are parallel
+FLOW_SPLIT_M = 760.0             # parallels at least this far apart land on one and depart from the other
+FLOW_CROSSWIND_KT = 20           # beyond this crosswind on the main runways, a crosswind runway takes over
+FLOW_CALM_KT = 5                 # calm: the preferred direction whatever the wind direction
+
+
+def _flow_frequency(freq_rows):
+    """kHz of the tower (else CTAF, approach, any) for 1110 rows; 1050-1056 rows are kHz, 50-56 10 kHz"""
+    found = {}
+    for r in freq_rows:
+        f = r.split()
+        try:
+            code, khz = int(f[0]), int(f[1])
+        except (IndexError, ValueError):
+            continue
+        khz = khz if code >= 1000 else khz * 10
+        found.setdefault(code % 50, khz)
+    for kind in (4, 1, 5, 6, 3):
+        if kind in found:
+            return found[kind]
+    return next(iter(found.values()), 122800)
+
+
+def _end_heading(rw, end):
+    """the end's heading as its number says (magnetic, as the flows' wind rules are), else from the geometry"""
+    if 1 <= end.number <= 36:
+        return end.number * 10 % 360
+    return round(rw.heading_true + (0.0 if end is rw.primary else 180.0)) % 360
+
+
+def _wind_range(h, half):
+    """'lo hi' degrees within `half` of heading h (lo from h - half + 1, so that two opposite halves share no degree)"""
+    return f"{(h - half + 1) % 360:03d} {(h + half) % 360:03d}"
+
+
+def default_flows(layout, stock_block):
+    """(rows, summary) of ATC flows made from the runways, for an airport X-Plane's own has none of. The main runway is
+    the longest, counting precision approach lights and ILS hold-short points for it; parallels within FLOW_PARALLEL_DEG
+    and at least 60% as long go with it. One flow per direction of the main runway(s), by wind (the direction with
+    the better approach lighting first, which also takes calm wind); parallels FLOW_SPLIT_M or more apart land on one
+    (the better lit) and depart from the other. A crosswind runway (another direction, at least 1000 m and 40% of the
+    main one) takes winds with more than FLOW_CROSSWIND_KT across the main runway. Last a flow without rules, so that no
+    wind closes the airport."""
+    rws = [rw for rw in layout.runways if rw.surface != _WATER and rw.length_m > 0]
+    if not rws:
+        return [], ""
+    ident = _header(layout, stock_block)[1]
+    freq = _flow_frequency(_frequency_rows(layout, stock_block, ident))
+    plane = _Plane(layout.lat, layout.lon)
+    ends = {id(rw): [plane.xy(*q) for q in runway_ends(rw)] for rw in rws}
+    ils = {id(rw): 0 for rw in rws}
+    for p in layout.taxi_points:
+        if p.is_ils_hold:
+            xy = plane.xy(p.lat, p.lon)
+            near = min(rws, key=lambda rw: _dist_to_segment(xy, *ends[id(rw)]))
+            if _dist_to_segment(xy, *ends[id(near)]) < 400.0:
+                ils[id(near)] += 1
+
+    def end_score(rw, end):
+        als = _ALS.get(end.approach_system, 0)
+        return (2 if als in _PRECISION_ALS else 1 if als else 0) + (1 if end.touchdown_lights else 0)
+
+    def score(rw):
+        precision = any(end_score(rw, e) >= 2 for e in (rw.primary, rw.secondary))
+        return rw.length_m * (1.0 + 0.15 * precision + (0.1 if ils[id(rw)] else 0.0))
+
+    def angle(a, b):
+        d = abs(a.heading_true - b.heading_true) % 180.0
+        return min(d, 180.0 - d)
+
+    def apart(a, b):
+        (x0, y0), (x1, y1) = ends[id(a)]
+        (u0, v0), (u1, v1) = ends[id(b)]
+        L = math.hypot(x1 - x0, y1 - y0) or 1.0
+        cx, cy = (u0 + u1) / 2.0, (v0 + v1) / 2.0
+        return abs((cx - x0) * (y1 - y0) - (cy - y0) * (x1 - x0)) / L
+
+    order = sorted(rws, key=score, reverse=True)
+    main = order[0]
+    partner = next((rw for rw in order[1:] if angle(rw, main) <= FLOW_PARALLEL_DEG
+                    and rw.length_m >= 0.6 * main.length_m and apart(main, rw) >= FLOW_SPLIT_M), None)
+    cross = next((rw for rw in order[1:] if angle(rw, main) > 2 * FLOW_PARALLEL_DEG
+                  and rw.length_m >= max(1000.0, 0.4 * main.length_m)), None)
+
+    def same_way(rw, h):
+        return min((rw.primary, rw.secondary), key=lambda e: abs((_end_heading(rw, e) - h + 180) % 360 - 180))
+
+    def use(end, ops, h, types=FLOW_TYPES):
+        return f"1110 {end.name} {freq} {ops} {types} 000359 {h:03d}{h:03d}"
+
+    def main_uses(end):
+        """(rows, words) for landing and taking off towards the main end `end`"""
+        h = _end_heading(main, end)
+        if partner is None:
+            return [use(end, "arrivals|departures", h)], f"lands and departs {end.name}"
+        other = same_way(partner, h)
+        land, dep = (end, other) if (end_score(main, end), main.length_m) >= (end_score(partner, other), partner.length_m) \
+            else (other, end)
+        land_rw, dep_rw = (main, partner) if land is end else (partner, main)
+        rows = [use(land, "arrivals", h), use(dep, "departures", h)]
+        words = f"lands {land.name}, departs {dep.name}"
+        if dep_rw.length_m < 0.8 * land_rw.length_m:
+            rows.append(use(land, "departures", h, "heavy"))
+            words += f" (heavies also depart {land.name})"
+        return rows, words
+
+    first, second = sorted((main.primary, main.secondary), key=lambda e: -end_score(main, e))
+    rows, said = [], []
+    for k, end in enumerate((first, second)):
+        h = _end_heading(main, end)
+        uses, words = main_uses(end)
+        names = [end.name] + ([same_way(partner, h).name] if partner else [])
+        rows.append(f"1000 {'/'.join(names)} flow")
+        winds = []
+        if k == 0:
+            rows.append(f"1001 {ident} 000 359 {FLOW_CALM_KT}")
+            winds.append(f"calm (to {FLOW_CALM_KT} kt)")
+        if cross is None:
+            rows.append(f"1001 {ident} {_wind_range(h, 90)} 999")
+            winds.append(f"winds from {_wind_range(h, 90).replace(' ', '-')}")
+        else:
+            rows.append(f"1001 {ident} {_wind_range(h, 90)} {FLOW_CROSSWIND_KT}")
+            rows.append(f"1001 {ident} {_wind_range(h, 45)} 999")
+            winds.append(f"winds from {_wind_range(h, 90).replace(' ', '-')} up to {FLOW_CROSSWIND_KT} kt, "
+                         f"from {_wind_range(h, 45).replace(' ', '-')} at any speed")
+        rows += uses
+        said.append(f"{'/'.join(names)} flow ({', '.join(winds)}): {words}")
+    if cross is not None:
+        for end in sorted((cross.primary, cross.secondary), key=lambda e: -end_score(cross, e)):
+            h = _end_heading(cross, end)
+            rows += [f"1000 {end.name} crosswind flow", f"1001 {ident} {_wind_range(h, 90)} 999",
+                     use(end, "arrivals|departures", h)]
+            said.append(f"{end.name} crosswind flow (winds from {_wind_range(h, 90).replace(' ', '-')} too strong "
+                        f"across the main runway): lands and departs {end.name}")
+    uses, words = main_uses(first)
+    names = [first.name] + ([same_way(partner, _end_heading(main, first)).name] if partner else [])
+    rows += [f"1000 {'/'.join(names)} catch-all"] + uses
+    said.append(f"catch-all without rules (any other weather): {words}")
+    return rows, "; ".join(said)
 
 
 def _norm_rwy(name):
@@ -2009,6 +2158,11 @@ def build_native_airport(layout, stock_block=None, runway_surface="transparent",
     rows += light_objects
     rows += _frequency_rows(layout, stock_block, ident)
     rows += _flow_rows(layout, stock_block)
+    layout.generated_flows = ""
+    if not _stock_flow_rows(stock_block):
+        flows, layout.generated_flows = default_flows(layout, stock_block)
+        if flows:
+            report["ATC flows made from the runways (X-Plane's airport has none)"] = sum(r.startswith("1000 ") for r in flows)
     rows += _network_rows(layout, plane, stock_block, _airport_name(layout, stock_block, ident), report)
     rows += _ramp_rows(layout, report, stock_block)
     return rows, report

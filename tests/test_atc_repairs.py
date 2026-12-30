@@ -1,0 +1,103 @@
+"""ATC flows made from the runways when X-Plane's airport has none, and the taxi network repairs that keep runway
+crossings and runway routes the way X-Plane's ATC needs them (KMSP H, CYXY 02/20, CYYC, LIRF 25, NZWN 16/34)."""
+import math
+import unittest
+
+import airport_layout as al
+import apt_native
+from test_apt_native import _layout, _rows
+
+
+def _runway(lat, lon, heading, length, n1, n2, d1=0, d2=0, als1=0, als2=0):
+    return al.Runway(lat=lat, lon=lon, alt_m=151.0, length_m=length, width_m=45.0, heading_true=heading,
+                     surface=0x04, marking_flags=0, light_flags=0, pattern_flags=0,
+                     primary=al.RunwayEnd(n1, d1, approach_system=als1), secondary=al.RunwayEnd(n2, d2, approach_system=als2))
+
+
+def _flows(rows):
+    """[(name, [(lo, hi, kt)], [(runway, ops, types)])] of 1000/1001/1110 rows"""
+    out = []
+    for r in rows:
+        f = r.split()
+        if f[0] == "1000":
+            out.append((" ".join(f[1:]), [], []))
+        elif f[0] == "1001":
+            out[-1][1].append((int(f[2]), int(f[3]), int(f[4])))
+        elif f[0] == "1110":
+            out[-1][2].append((f[1], f[3], f[4]))
+    return out
+
+
+def _picked(flows, wind_from, kt):
+    """the flow X-Plane picks: the first whose wind rules pass (one without rules passes any wind)"""
+    for fl in flows:
+        if not fl[1] or any((lo <= wind_from <= hi if lo <= hi else wind_from >= lo or wind_from <= hi) and kt <= mx
+                            for lo, hi, mx in fl[1]):
+            return fl
+    return None
+
+
+class DefaultFlows(unittest.TestCase):
+    def _check_every_wind(self, flows):
+        for kt in (3, 15, 40):
+            for d in range(360):
+                fl = _picked(flows, d, kt)
+                self.assertIsNotNone(fl, f"no flow for {d:03d} at {kt} kt")
+                if kt == 15:
+                    for rwy, _ops, _types in fl[2]:
+                        h = int(rwy.rstrip("LCR")) * 10
+                        self.assertLessEqual(abs((d - h + 180) % 360 - 180), 90, f"tailwind on {rwy} for {d:03d}")
+        self.assertFalse(flows[-1][1], "the last flow has no rules: no wind closes the airport")
+        self.assertTrue(all(fl[1] for fl in flows[:-1]), "only the last flow is without rules")
+
+    def test_one_runway(self):
+        rows, report = apt_native.build_native_airport(_layout())
+        flows = _flows(rows)
+        self.assertEqual([f[0] for f in flows], ["09L flow", "27R flow", "09L catch-all"],
+                         "09L has the approach lights: it is the calm-wind direction")
+        self.assertIn((0, 359, 5), flows[0][1])
+        self.assertEqual(flows[0][2], [("09L", "arrivals|departures", apt_native.FLOW_TYPES)])
+        self.assertIn("1110 09L 118100 arrivals|departures", next(r for r in rows if r.startswith("1110 ")),
+                      "the tower's frequency")
+        self.assertEqual(report["ATC flows made from the runways (X-Plane's airport has none)"], 3)
+        self._check_every_wind(flows)
+
+    def test_stock_flows_are_kept(self):
+        stock = ["1000 West", "1001 LHBP 000 359 999", "1110 27R 118100 arrivals|departures jets 000359 270270"]
+        rows, report = apt_native.build_native_airport(_layout(), stock_block=stock)
+        self.assertEqual([f[0] for f in _flows(rows)], ["West"])
+        self.assertFalse(any("ATC flows" in k for k in report))
+
+    def test_parallels_far_apart_land_on_one_and_depart_from_the_other(self):
+        lay = _layout()
+        m_lat = 111132.0
+        lay.runways.append(_runway(47.4369 - 1500.0 / m_lat, 19.2556, 90.0, 2800.0, 9, 27, 2, 1))
+        flows = _flows(apt_native.default_flows(lay, None)[0])
+        self.assertEqual(flows[0][0], "09L/09R flow")
+        self.assertEqual(flows[0][2], [("09L", "arrivals", apt_native.FLOW_TYPES), ("09R", "departures", apt_native.FLOW_TYPES)])
+        self._check_every_wind(flows)
+
+    def test_close_parallels_are_not_split(self):
+        lay = _layout()
+        lay.runways.append(_runway(47.4369 - 200.0 / 111132.0, 19.2556, 90.0, 2800.0, 9, 27, 2, 1))
+        flows = _flows(apt_native.default_flows(lay, None)[0])
+        self.assertEqual(flows[0][2], [("09L", "arrivals|departures", apt_native.FLOW_TYPES)])
+
+    def test_crosswind_runway_takes_strong_crosswinds(self):
+        lay = _layout()
+        lay.runways.append(_runway(47.44, 19.26, 0.0, 2000.0, 36, 18))
+        flows = _flows(apt_native.default_flows(lay, None)[0])
+        self.assertEqual([f[0] for f in flows], ["09L flow", "27R flow", "36 crosswind flow", "18 crosswind flow", "09L catch-all"])
+        self.assertEqual(_picked(flows, 10, 15)[0], "09L flow", "15 kt across: the main runway still")
+        self.assertEqual(_picked(flows, 10, 30)[0], "36 crosswind flow", "30 kt across: the crosswind runway")
+        self.assertEqual(_picked(flows, 100, 30)[0], "09L flow", "30 kt along: the main runway")
+        self._check_every_wind(flows)
+
+    def test_a_short_runway_is_no_crosswind_runway(self):
+        lay = _layout()
+        lay.runways.append(_runway(47.44, 19.26, 0.0, 600.0, 36, 18))
+        self.assertEqual(len(_flows(apt_native.default_flows(lay, None)[0])), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
