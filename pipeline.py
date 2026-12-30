@@ -3685,6 +3685,8 @@ def _run_pipeline(opts, hooks):
         traced_pavement = getattr(apron_surface, "pavement", None)
         material_lines = apron_surface is None          # the package paints no mesh ground: its lines go in apt.dat
         _aprons = list(getattr(native_airport_layout, "aprons", None) or [])
+        if apt_native.is_usable(native_airport_layout):
+            apt_native.full_length_runways(native_airport_layout, matched_apt_block, log=hooks.log)
         _mats = None
         if dsf_tiles and opts.ground_mode == "overlay" and any(getattr(a, "material", "") for a in _aprons):
             try:

@@ -146,6 +146,54 @@ def runway_ends(rw):
     return _move(rw.lat, rw.lon, rw.heading_true + 180.0, half), _move(rw.lat, rw.lon, rw.heading_true, half)
 
 
+FULL_LENGTH_MIN_M = 30.0
+FULL_LENGTH_TOL_M = 15.0
+
+
+def full_length_runways(layout, stock_block, log=lambda *_a: None):
+    """Some packages record a runway only from landing threshold to landing threshold, and the pavement before it as overrun (KMSP
+    04/22: 678 and 430 m) or not at all (NZAA 05R), though they paint the arrows of a displaced threshold there. X-Plane's row 100
+    takes the full length with the thresholds displaced (owner 2026-12-29). An end moves out to X-Plane's own runway end where that
+    runway's landing threshold lies on the package's end; the landing threshold stays the package's. A taxi path or an overrun past
+    the end alone says nothing (NZWN, LIRF 25, KMSP 12R). Returns [(end name, metres)]."""
+    plane, out, stock = _Plane(layout.lat, layout.lon), [], {}
+    for line in _stock_rows(stock_block, {"100"}):
+        f = line.split()
+        try:
+            ends = {_norm_rwy(f[k]): (plane.xy(float(f[k + 1]), float(f[k + 2])), float(f[k + 3])) for k in (8, 17)}
+        except (IndexError, ValueError):
+            continue
+        stock[frozenset(ends)] = ends
+    for rw in layout.runways:
+        ends = stock.get(frozenset(_norm_rwy(e.name) for e in (rw.primary, rw.secondary)))
+        if not ends or rw.surface == _WATER or not rw.length_m > 1.0:
+            continue
+        p, s = (plane.xy(*q) for q in runway_ends(rw))
+        more = []
+        for end, own, far in ((rw.primary, p, s), (rw.secondary, s, p)):
+            (x, y), displaced = ends[_norm_rwy(end.name)]
+            length = math.dist(own, far)
+            ux, uy = (own[0] - far[0]) / length, (own[1] - far[1]) / length
+            ext, aside = (x - own[0]) * ux + (y - own[1]) * uy, abs((x - own[0]) * uy - (y - own[1]) * ux)
+            more.append(ext if not end.displaced_m and ext >= FULL_LENGTH_MIN_M and aside <= FULL_LENGTH_TOL_M
+                        and abs(displaced - ext) <= FULL_LENGTH_TOL_M else 0.0)
+        if not any(more):
+            continue
+        shift = (more[1] - more[0]) / 2.0                                          # of the middle, towards the secondary end
+        rw.lat, rw.lon = _move(rw.lat, rw.lon, rw.heading_true, shift)
+        rw.length_m += sum(more)
+        for end, ext, towards in ((rw.primary, more[0], -shift), (rw.secondary, more[1], shift)):
+            for v in end.vasi:
+                v.bias_z -= towards                                                # measured from the middle, which has moved
+            if ext:
+                end.displaced_m = ext
+                end.overrun_m, end.blast_pad_m = max(end.overrun_m - ext, 0.0), max(end.blast_pad_m - ext, 0.0)
+                out.append((end.name, ext))
+                log(f"Runway {end.name}: {ext:.0f} m longer than the package records, with that much displaced threshold, as X-Plane's own "
+                    "airport has it.", "info")
+    return out
+
+
 def _dist_to_segment(p, a, b):
     dx, dy = b[0] - a[0], b[1] - a[1]
     l2 = dx * dx + dy * dy

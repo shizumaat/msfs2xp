@@ -2,6 +2,7 @@
 decoded MSFS layout."""
 import math
 import unittest
+from types import SimpleNamespace
 
 import airport_layout as al
 import apt_native
@@ -272,6 +273,52 @@ class AirportNameTest(unittest.TestCase):
     def test_the_package_name_still_wins(self):
         self.assertEqual(self._names("Portland", self.STOCK)[0], "Portland")
         self.assertEqual(self._names("", self.STOCK)[0], "Portland Intl")
+
+
+class FullLengthRunways(unittest.TestCase):
+    """X-Plane's row 100: the full length, thresholds displaced (KMSP 04/22, NZAA 05R)"""
+
+    def _run(self, stock_ends, first=(0.0, 0.0), length=2578.0):
+        """a runway 04/22 along north, landing threshold to landing threshold; stock_ends: (metres longer, displaced) at each end"""
+        rw = al.Runway(lat=45.0, lon=-93.0, alt_m=0.0, length_m=length, width_m=45.0, heading_true=0.0, surface=4, marking_flags=0,
+                       light_flags=0, pattern_flags=0,
+                       primary=al.RunwayEnd(4, 0, displaced_m=first[0], overrun_m=first[1], vasi=[al.Vasi(8, "L", 3.0, 30.0, 900.0)]),
+                       secondary=al.RunwayEnd(22, 0, overrun_m=430.0, vasi=[al.Vasi(8, "L", 3.0, 30.0, 950.0)]))
+        lay = SimpleNamespace(lat=45.0, lon=-93.0, runways=[rw], helipads=[])
+        p, s = apt_native.runway_ends(rw)
+        (a, da), (b, db) = stock_ends
+        p, s = apt_native._move(*p, 180.0, a), apt_native._move(*s, 0.0, b)
+        row = f"100 45.72 2 0 0.25 1 3 1 4 {p[0]:.8f} {p[1]:.8f} {da} 103 3 1 0 1 22 {s[0]:.8f} {s[1]:.8f} {db} 126 3 0 0 1"
+        was = apt_native.runway_ends(rw), [r for r in self._papi(lay)]
+        return rw, apt_native.full_length_runways(lay, [row]), was, lay
+
+    def _papi(self, lay):
+        rows = apt_native._runway_rows(lay, True, {})
+        return [[float(x) for x in r.split()[1:3]] for part in rows for r in (part if isinstance(part, list) else [part]) if r.startswith("21 ")]
+
+    def test_both_ends_move_out_and_the_thresholds_stay(self):
+        rw, got, (ends, papi), lay = self._run(((472, 482), (305, 306)), first=(0.0, 678.0))
+        self.assertEqual([n for n, _m in got], ["04", "22"])
+        self.assertAlmostEqual(rw.length_m, 2578 + 472 + 305, delta=1)
+        self.assertAlmostEqual(rw.primary.overrun_m, 206, delta=1); self.assertAlmostEqual(rw.secondary.overrun_m, 125, delta=1)
+        for end, pos, old, way in zip((rw.primary, rw.secondary), apt_native.runway_ends(rw), ends, (0.0, 180.0)):
+            at = apt_native._move(*pos, way, end.displaced_m)
+            self.assertAlmostEqual(at[0], old[0], places=6); self.assertAlmostEqual(at[1], old[1], places=6)
+        self.assertEqual(len(papi), 2)
+        for new, old in zip(self._papi(lay), papi):
+            self.assertAlmostEqual(new[0], old[0], places=6); self.assertAlmostEqual(new[1], old[1], places=6)
+
+    def test_one_end(self):
+        rw, got, (ends, _papi), _lay = self._run(((251, 252), (2, 0)))
+        self.assertEqual([n for n, _m in got], ["04"])
+        self.assertAlmostEqual(apt_native.runway_ends(rw)[1][0], ends[1][0], places=6); self.assertEqual(rw.secondary.displaced_m, 0.0)
+
+    def test_ends_that_stay(self):
+        for why, stock, first in (("same runway, long overrun", ((0, 0), (0, 0)), (0.0, 678.0)),
+                                  ("the package states its displaced threshold", ((472, 482), (0, 0)), (100.0, 0.0)),
+                                  ("X-Plane's threshold lies elsewhere", ((200, 0), (150, 60)), (0.0, 0.0))):
+            rw, got, _was, _lay = self._run(stock, first)
+            self.assertEqual((got, rw.length_m), ([], 2578.0), why)
 
 
 if __name__ == "__main__":
