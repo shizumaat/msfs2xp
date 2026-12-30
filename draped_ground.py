@@ -76,8 +76,8 @@ def _drawn(tex, uv, area, n=4000):
     rng = np.random.default_rng(0)
     t = rng.choice(len(area), n, p=area / area.sum()); r = rng.random((n, 2)); s = np.sqrt(r[:, :1])
     q = (np.concatenate([1 - s, s * (1 - r[:, 1:]), s * r[:, 1:]], 1)[:, :, None] * uv[t]).sum(1) % 1
-    k = len(tex)
-    return tex[(q[:, 1] * k).astype(int) % k, (q[:, 0] * k).astype(int) % k].astype(float)
+    k = len(tex)                                                                      # v counts from the bottom of the picture (OBJ8)
+    return tex[((1 - q[:, 1]) * k).astype(int) % k, (q[:, 0] * k).astype(int) % k].astype(float)
 
 
 def is_photo(name, ir, tex, uv, area):
@@ -194,7 +194,7 @@ def _grid(models, obj_dir, rw, cache):
             if not ok.any():
                 continue
             uvs = (w[ok, :, None] * uv[t[ok]]).sum(1) % 1
-            k = tex.shape[0]; px = tex[np.minimum((uvs[:, 1] * k).astype(int), k - 1), np.minimum((uvs[:, 0] * k).astype(int), k - 1)]
+            k = tex.shape[0]; px = tex[np.minimum(((1 - uvs[:, 1]) * k).astype(int), k - 1), np.minimum((uvs[:, 0] * k).astype(int), k - 1)]
             white = px[:, :3].min(1) / 255.0 * (px[:, 3] / 255.0); cell = i[ok] * n_ac + j[ok]
             total += np.bincount(cell, white, n_al * n_ac); hits += np.bincount(cell, minlength=n_al * n_ac)
         if hits.any():

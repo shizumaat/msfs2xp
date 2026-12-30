@@ -29,13 +29,14 @@ class DrapedGround(unittest.TestCase):
     def _png(self, name, a):
         Image.fromarray(a).resize((512, 512), Image.NEAREST).save(self.dir / 'textures' / f'{name}.png')
 
-    def _model(self, name, rects, tex, rep=None, mode='BLEND'):
-        """rects: (east, north, width, height) metres; rep: metres one texture spans, None = the first rect once"""
+    def _model(self, name, rects, tex, rep=None, mode='BLEND', upper=False):
+        """rects: (east, north, width, height) metres; rep: metres one texture spans, None = the first rect once; upper: from the
+        picture's upper half alone"""
         P, U, I = [], [], []
         for x, y, w, h in rects:
             k = len(P); r = rep or max(w, h)
             for a, b in ((x, y), (x + w, y), (x + w, y + h), (x, y + h)):
-                P.append((a, 0, -b)); U.append(((a - x) / r, (b - y) / r))
+                P.append((a, 0, -b)); v = (b - y) / r; U.append(((a - x) / r, .55 + .4 * v if upper else v))
             I += [k, k + 1, k + 2, k, k + 2, k + 3]
         P = np.array(P, float)
         ir = mesh_ir.MeshIR(name=name, positions=P, normals=np.tile([0., 1., 0.], (len(P), 1)), uvs=np.array(U), indices=np.array(I),
@@ -83,14 +84,14 @@ class DrapedGround(unittest.TestCase):
               self._model('in', [(-400, -400, 800, 800)], 'photo')]
         self.assertEqual(self._clip(*ms), ((0, 0.0), ['tile', 'plain', 'in']))
 
-    def _runway(self, tex, ends=(5, 5), split=False, stated=0.0, zone=False):
+    def _runway(self, tex, ends=(5, 5), split=False, stated=0.0, zone=False, upper=False):
         # runway of 1000 x 46 m along north: edge lines, dashes, and stripes that far from both ends
         rects = [(-23, -500, 1, 1000), (22, -500, 1, 1000), (-.5, -300, 1, 600)]
         across = [x for k in range(6) for x in (1.75 + 3.5 * k, -3.5 - 3.5 * k)] if not zone else [9, 12, 15, -10.75, -13.75, -16.75]
         bars = [(x, y, 1.75, 45) for x in across for y in ((-500 + ends[0], 455 - ends[1]) if ends else ())]
         rw = SimpleNamespace(lat=LAT, lon=LON, heading_true=0.0, length_m=1000.0, width_m=46.0, painted=False,
                              primary=SimpleNamespace(name='36', displaced_m=stated), secondary=SimpleNamespace(name='18', displaced_m=0.0))
-        models = [self._model('rw', rects, tex), self._model('bars', bars, tex)] if split else [self._model('rw', rects + bars, tex)]
+        models = [self._model('rw', rects, tex), self._model('bars', bars, tex)] if split else [self._model('rw', rects + bars, tex, upper=upper)]
         draped_ground.mark_painted_runways({(40, -112): models}, self.dir / 'objects', [rw], log=lambda *a: None)
         self.rw = rw
         return rw.painted
@@ -98,6 +99,12 @@ class DrapedGround(unittest.TestCase):
     def test_a_runway_the_package_paints(self):
         self.assertTrue(self._runway('white'))
         self.assertFalse(self._runway('dark'), 'tyre marks are no paint')
+
+    def test_a_picture_with_the_paint_in_its_upper_half(self):                    # ESSA, LFPO: v counts from the bottom, as in OBJ8
+        a = np.zeros((64, 64, 4), np.uint8); a[:32] = 255
+        self._png('upper', a); self._png('lower', a[::-1])
+        self.assertTrue(self._runway('upper', upper=True))
+        self.assertFalse(self._runway('lower', upper=True))
 
     def test_that_paint_lies_over_the_runway(self):
         import draped_merge
