@@ -36,6 +36,8 @@ import dsf_compiler
 import apt_dat
 import apt_native
 import obj_scale
+import own_plants
+import stock_fences
 import texture_budget
 import mesh_convert
 import app_paths
@@ -2770,6 +2772,16 @@ def _run_pipeline(opts, hooks):
             except Exception as e:
                 hooks.log(f"Distance models skipped ({e}).", "warning")
 
+        # fork: stock plants X-Plane has nothing like become our own trees and planters, stock fence pieces X-Plane's fence, unless the user
+        # picked something for them. Trees and fences are DSF polygons, laid with the package's forests below.
+        _picks = load_object_replacements(pkg, _SCRIPT_DIR); _laid, _panels = [], []
+        if all_placements:
+            _mid = tuple(sorted(p[k] for p in all_placements)[len(all_placements) // 2] for k in ("lat", "lon"))
+            all_placements, _fences, _panels = stock_fences.take(all_placements, _SCRIPT_DIR / "data" / "stock_fences.json", _picks, _mid, hooks.log)
+            all_placements, _laid = own_plants.plant(all_placements, _SCRIPT_DIR / "data" / "plants", out, _picks, hooks.log); _laid += _fences
+        own_plants.register(all_placements, _SCRIPT_DIR / "data" / "plants", obj_dir, tex_dir, converted_stems_map, guid_map,
+                            _resolve_original_stem, picks=_picks, log=hooks.log)
+
         # Scaled placements: a DSF placement can't scale an object, so every
         # (model, scale) actually placed gets its own copy with the scale
         # baked in, registered like a converted model of its own. Its
@@ -4097,6 +4109,9 @@ def _run_pipeline(opts, hooks):
             except Exception as e:
                 hooks.log(f"Mapped trees skipped ({e}); X-Plane's own forests stay.", "warning")
 
+        for _l in _laid:                                          # fork: our own trees and the stock fences
+            tile_forests.setdefault((math.floor(_l[2][0][0]), math.floor(_l[2][0][1])), []).append(_l)
+
         tile_exclusions = {}
         for ex in all_exclusions:
             tile_rect = {
@@ -4322,8 +4337,8 @@ def _run_pipeline(opts, hooks):
                 if tile_forests.get((t_lat, t_lon)):
                     try:
                         import gateway_fences
-                        if not gateway_fences.append_polygons(dsf_dest, tile_forests[(t_lat, t_lon)], hooks.log, what="Forests"):
-                            hooks.log("The package's trees were not added: DSFTool is missing or failed.", "warning")
+                        if not gateway_fences.append_polygons(dsf_dest, tile_forests[(t_lat, t_lon)], hooks.log, what="Trees and fences"):
+                            hooks.log("The package's trees and stock fences were not added: DSFTool is missing or failed.", "warning")
                     except Exception as e:
                         hooks.log(f"The package's trees skipped ({e}).", "warning")
 
@@ -4341,7 +4356,8 @@ def _run_pipeline(opts, hooks):
                                 min(p[1] for p in _pts) - 0.013, max(p[1] for p in _pts) + 0.013)
                         _signs, _feet = gateway_fences.features(dsf_tiles, obj_dir)
                         gateway_fences.add(dsf_dest, xplane_root, _box, hooks.log, signs=_signs, feet=_feet,
-                                           own=[(p["lat"], p["lon"]) for p in all_placements if p.get("source") == "LineObject"])
+                                           own=[(p["lat"], p["lon"]) for p in all_placements if p.get("source") == "LineObject"] + _panels
+                                           + gateway_fences.own_models(dsf_tiles, obj_dir))
                         import ground_bake as _gb
                         _own = _gb.paints_markings(model_files)
                         if _own >= _gb.MARKS_MIN_M2:

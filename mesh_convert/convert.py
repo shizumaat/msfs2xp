@@ -33,7 +33,7 @@ except ImportError:
 import gpu_accel
 from .draped_ranking import draped_layer_offset, rank_draped_layer_offsets
 from . import mesh_ir as mesh_ir_module
-from . import autoplay, detail_bake, lod_sheet, mullions, rooms, skin_pose, stand_ins, vertex_shade
+from . import autoplay, detail_bake, lod_sheet, mullions, rooms, skin_pose, stand_ins, vertex_shade, wall_stains
 
 # zlib level for written PNGs: 3 writes ~30% faster than the default 6 for ~3% more bytes (level 1: +46% bytes)
 PNG_LEVEL = 3
@@ -4146,6 +4146,9 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
     # ahead of the write loop (which DOES have side effects -- lazy
     # texture assignment) is safe.
     # _split_raised_ground_paint(builders, model_name)  -- replaced by ground_bake.bridge_decks (owner: paint belongs to the bridge)
+    stained = wall_stains.lay(builders, sheet=file_flat_fraction >= 0.9)      # fork: before what is draped is decided, and projector quads left out
+    if stained:
+        logger.info(f"{glb_path.name}: {stained} decal material(s) lying on the model's own walls and roofs kept.")
     draped_areas = {}
     builder_is_draped_map = {}
     for builder_key, builder in builders.items():

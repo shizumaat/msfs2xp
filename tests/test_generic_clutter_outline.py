@@ -19,6 +19,19 @@ class Outline(unittest.TestCase):
         self.assertGreater(len(blocks), 2)
         self.assertFalse(any(b[0] > 25 and b[2] > 25 for b in blocks))
 
+    def test_dumpsters_keep_apart_along_a_building_of_many_models(self):
+        from types import SimpleNamespace as N
+        d = Path(tempfile.mkdtemp())
+        V = [(x, y, z) for y in (0, 9) for x, z in ((-7, -7), (7, -7), (7, 7), (-7, 7))]
+        (d / 'b.obj').write_text('I\n800\nOBJ\n\nTEXTURE a.png\nPOINT_COUNTS 8 0 0 6\n' + ''.join('VT %d %d %d 0 1 0 0 0\n' % v for v in V)
+                                 + ''.join('IDX %d\n' % i for i in (0, 1, 2, 4, 5, 6)) + 'TRIS 0 6\n')
+        layout = N(lat=0.0, lon=0.0, ident='TEST', aprons=[], taxi_nodes=[], taxi_paths=[], runways=[], parkings=[])
+        objs = [{'name': 'b', 'lat': 0.0002 * (i // 20) + .001, 'lon': 0.0002 * (i % 20) + .001, 'hdg': 0.0} for i in range(400)]
+        got = [o for v in g.plan(layout, {(0, 0): objs}, d, log=lambda *a: None).values() for o in v if 'Miscellaneous' in o['library_path']]
+        self.assertGreater(len(got), 3)
+        xy = [(o['lon'] * 111320, o['lat'] * 111320) for o in got]
+        self.assertGreater(min(g.math.dist(a, b) for i, a in enumerate(xy) for b in xy[:i]), g.BIN_APART_M - 1)
+
 
 if __name__ == '__main__':
     unittest.main()
