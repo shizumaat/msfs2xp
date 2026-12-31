@@ -28,7 +28,8 @@ def clear_cache():
     _POL_CACHE.clear()
 
 
-def write_pol_for_texture(polygons_dir: Path, texture_name: str, layer_group: str = "markings", layer_offset: int = 0) -> str:
+def write_pol_for_texture(polygons_dir: Path, texture_name: str, layer_group: str = "markings", layer_offset: int = 0,
+                          size_m: float = 0.0, px: int = 0, centre=None) -> str:
     """Writes (once) a minimal .pol file referencing texture_name, under
     polygons_dir (a sibling of the run's objects/ and textures/ folders).
     Returns the .pol's own path relative to the output package root (e.g.
@@ -59,11 +60,14 @@ def write_pol_for_texture(polygons_dir: Path, texture_name: str, layer_group: st
             "",
             f"TEXTURE ../textures/{texture_name}",
             f"LAYER_GROUP {layer_group} {layer_offset}",
+            # fork: a texture laid once over a known square says so: its real size, and where it is so X-Plane can load a smaller
+            # one from afar (as orthophoto packs do)
+            *([f"LOAD_CENTER {centre[0]:.6f} {centre[1]:.6f} {size_m:.1f} {px}"] if centre and size_m and px else []),
             # SCALE is spec-ignored whenever a polygon instance's own param
             # is 65535 (this module's whole reason for existing), but real
             # .pol files still declare it -- 1 1 is an inert placeholder,
             # never actually read for content this project writes.
-            "SCALE 1 1",
+            f"SCALE {size_m:g} {size_m:g}" if size_m else "SCALE 1 1",
             "",
         ]
         pol_path.write_text("\n".join(lines), encoding="utf-8")

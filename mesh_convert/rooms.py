@@ -10,7 +10,7 @@ from .lod_sheet import _add, _prims
 EXT, NAME = "ASOBO_material_parallax_window", "parallax_interior_rooms"
 BACK = 0.5                         # the far wall's size in these pictures
 STEPS = (0.0, 0.15, 0.4, 1.0)      # rings the side walls are cut at: the picture bends inside a longer piece
-RECESS_M, MAX_DEPTH_M, LEAST_DEPTH_M, LEAST_SIDE_M, SAME_CELL_M, BACKING_M, MAX_ROOMS = 0.05, 4.0, 0.2, 0.6, 0.5, 0.12, 4000
+RECESS_M, MAX_DEPTH_M, LEAST_DEPTH_M, LEAST_SIDE_M, SAME_CELL_M, BACKING_M, MAX_ROOMS, SLIVER_M = 0.05, 4.0, 0.2, 0.6, 0.5, 0.12, 4000, 0.02
 
 
 def _half(gltf, buffers, read, i):
@@ -103,7 +103,8 @@ def backing(T, glass):
 
 
 def box(points, n, depth, cell, of):
-    """(vertices, normals, uvs, triangles) of the room behind the glass at points; cell of an of x of sheet"""
+    """(vertices, normals, uvs, triangles) of the room behind the glass at points; cell of an of x of sheet. depth 0: only its
+    picture, flat behind the glass"""
     P = np.asarray(points); up = np.array([0, 1.0, 0]); n = np.array([n[0], 0, n[2]]); n /= np.linalg.norm(n); right = np.cross(-n, up)
     s = P @ right; d = float(np.median(P @ n)) - RECESS_M; x0, x1, y0, y1 = s.min(), s.max(), P[:, 1].min(), P[:, 1].max()
     at = lambda fx, fy, t: right * (x0 + fx * (x1 - x0)) + up * (y0 + fy * (y1 - y0)) + n * (d - t * depth)
@@ -119,6 +120,9 @@ def box(points, n, depth, cell, of):
         if np.cross(V[b + 1] - V[b], V[b + 2] - V[b]) @ nn > 0:                     # clockwise, as MSFS has them
             f = f[::-1]
         I.extend(f)
+    if depth <= 0:
+        quad([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], n)
+        return V, N, U, I
     quad([(0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)], n)
     for a, b in zip(STEPS, STEPS[1:]):
         quad([(0, 0, a), (0, 0, b), (0, 1, b), (0, 1, a)], right); quad([(1, 0, a), (1, 0, b), (1, 1, b), (1, 1, a)], -right)
@@ -164,11 +168,15 @@ def add(gltf, buffers, world, read):
             for (az, off, i, j, n_th), (n, pts, _) in cells(T, uv, size).items():
                 P = np.array(pts); c = (P.min(0) + P.max(0)) / 2; flat = np.array([n[0], 0, n[2]]); flat /= np.linalg.norm(flat)
                 w = np.ptp(P @ np.cross(-flat, [0, 1.0, 0])); h = np.ptp(P[:, 1])
-                if min(w, h) < LEAST_SIDE_M or total >= MAX_ROOMS:
+                if min(w, h) < SLIVER_M:
                     continue
-                depth = min(MAX_DEPTH_M, 0.6 * max(w, h), _free(c - flat * RECESS_M, -flat, A, E1, E2) * 0.9)
-                if depth < LEAST_DEPTH_M:
-                    continue
+                # the glass turns see-through wherever this material is: a cell too small or too shallow for a room keeps the flat
+                # picture right behind it, or one looks through the building (owner 2026-12-30, EFHK)
+                depth = 0.0
+                if min(w, h) >= LEAST_SIDE_M and total < MAX_ROOMS:
+                    depth = min(MAX_DEPTH_M, 0.6 * max(w, h), _free(c - flat * RECESS_M, -flat, A, E1, E2) * 0.9)
+                    if depth < LEAST_DEPTH_M:
+                        depth = 0.0
                 r = ((i * 73856093) ^ (j * 19349663) ^ (az * 83492791) ^ off ^ (n_th * 15485863)) & 0x7fffffff
                 v, nn, u, f = box(P, flat, depth, (r % of, (r // of) % of), of); b = len(V)
                 V += v; N += nn; U += u; I += [b + k for k in f]; total += 1

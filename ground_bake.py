@@ -137,6 +137,9 @@ CONCRETE_RE = re.compile(r'concrete ?(tile|base)|cement|pmdetail2|^concrete ?\d*
 ASPHALT_RE = re.compile(r'^as?h?phalt( (dark|light|mid|medium))?(\.\d+)?$|asphalt ?detail(dark)?(?!.*crack)|tarmac', re.I)
 GROUND_RE = re.compile(r'groundbase|gravel|dirt|sand|soil|grass', re.I)
 ROAD_RE = re.compile(r'road', re.I)
+# MK-STUDIOS' concrete slabs of the stands ('MK_EFHK_AZ_GP_Tiles_01', LIRF the same): opaque, so they are the pavement there. Baked at
+# 15 cm they were a pale blur without joints under the parked aircraft (owner 2026-12-30, EFHK: "missing ground layers").
+SLAB_RE = re.compile(r'(^|[ _])(gp|ground|apron|stands?)[ _](.*[ _])?tiles?([ _]|\d|$)', re.I)
 PAVE_ASPHALT_RE = re.compile(r'as?h?phalt|tarmac|bitumen', re.I)
 PAVE_CONCRETE_RE = re.compile(r'concrete|cement', re.I)
 # A photo of the whole airfield (FSimStudios CYYC 'SAT_DIRT_Layer': opaque 4096 px satellite tiles under everything) and the
@@ -163,7 +166,7 @@ def material_class(mi):
         if rx.search(n) or rx.search(t): return cls
     if mi['mode'] == 'OPAQUE' or mi.get('solid'):   # an opaque pavement material is the pavement (KDFW 'ini_GEN_GP_4x4_Asphalt_01')
         if PAVE_ASPHALT_RE.search(n) or PAVE_ASPHALT_RE.search(t): return 'asphalt'
-        if PAVE_CONCRETE_RE.search(n) or PAVE_CONCRETE_RE.search(t): return 'concrete'
+        if PAVE_CONCRETE_RE.search(n) or PAVE_CONCRETE_RE.search(t) or SLAB_RE.search(n): return 'concrete'
     return 'detail'
 
 
@@ -194,6 +197,30 @@ def ground_model(glb):
     if Y.max() - Y.min() > max(FLAT_M, 0.01 * float(np.ptp(XZ, 0).max())): return None   # flat (MSFS ground follows a gentle grade)
     lossy = [mi for mi, P, UV, C, T in prims if not is_paint(mi) and np.abs(C[np.unique(T)] - 1).max() > 0.02]
     return prims if lossy else None
+
+
+STAIN_SPAN_M = 800.0
+
+
+def stain_sheet(glb):
+    """the model's primitives, lowest first, if it is an airfield's stains and wear in one model of blended decals alone, stacked metres
+    apart in height, else None. MK-STUDIOS orders its layers that way (EFHK: 2.3, 6.5, 12.3 and 13.9 m over the same aprons); the
+    converter took them for decals floating over roofs and left all of them out (owner 2026-12-30). They lie on the ground."""
+    try:
+        js, _ = _load_glb(glb); ms = js.get('materials') or []
+        if not ms or not all('decal' in (m.get('name') or '').lower() and m.get('alphaMode') == 'BLEND' for m in ms): return None
+        prims = primitives(glb)
+    except Exception:
+        return None
+    if not prims or any(is_paint(mi) for mi, *_ in prims): return None
+    P = np.concatenate([P[np.unique(T)] for _, P, _, _, T in prims])
+    if np.ptp(P[:, [0, 2]], 0).max() < STAIN_SPAN_M or np.ptp(P[:, 1]) <= max(FLAT_M, LAYER_GRADE * float(np.ptp(P[:, [0, 2]], 0).max())): return None
+    up = total = 0.0; out = []
+    for mi, P, UV, C, T in prims:
+        n = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]); a = np.linalg.norm(n, axis=1)
+        total += a.sum(); up += a[np.abs(n[:, 1]) > .95 * a].sum(); h = np.round(P[T][:, :, 1].mean(1))
+        out += [(float(v), (mi, P, UV, C, T[h == v])) for v in np.unique(h)]
+    return [x for _, x in sorted(out, key=lambda q: q[0])] if total and up >= .95 * total else None
 
 
 def layer_model(glb):
@@ -395,12 +422,12 @@ def _bake_square(tile_file, qe0, qn0, res, px, out):
     return True
 
 
-def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15, px=2048, log=print, skip=None):
-    """ground: {model stem: primitives}; placements: [(stem, lat, lon, hdg)].
+def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15, px=2048, log=print, skip=None, last=()):
+    """last: stems drawn over all others. ground: {model stem: primitives}; placements: [(stem, lat, lon, hdg)].
     Writes textures and .pol files; returns {(tile_lat, tile_lon): [DSF polygon dicts]}"""
     tex_dir, polygons_dir = Path(tex_dir), Path(polygons_dir)
     texs = _Tex(tex_roots, scratch); S = res * px; out = {}
-    order = sorted(ground, key=lambda s: (int(m.group(1)) if (m := re.search(r'LAYER(\d+)', s, re.I)) else 0, s))
+    order = sorted(ground, key=lambda s: (s in last, int(m.group(1)) if (m := re.search(r'LAYER(\d+)', s, re.I)) else 0, s))
     # every (layer, material) that gets baked, placed in world terms
     items = []
     for stem in order:
@@ -441,7 +468,8 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
         for (kx, kn), name, there in zip(squares, names, drawn):
             if not there: continue
             qe0, qn0 = kx * S, kn * S
-            pol = pol_writer.write_pol_for_texture(polygons_dir, name, layer_group='taxiways')
+            pol = pol_writer.write_pol_for_texture(polygons_dir, name, layer_group='taxiways', size_m=S, px=px,
+                                                    centre=(tl_lat + (qn0 + S / 2) / m_lat, tl_lon + (qe0 + S / 2) / m_lon))
             # the square, clipped to the tile (squares are aligned with it, so clipping is a rectangle)
             ce0, ce1 = max(qe0, 0.0), min(qe0 + S, m_lon); cn0, cn1 = max(qn0, 0.0), min(qn0 + S, m_lat)
             def pt(e, n):
@@ -509,6 +537,7 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
     W, H = int((e1 - e0) / res) + 2, int((n1 - n0) / res) + 2
     # the topmost material class per pixel: 0 none / open ground, 1 asphalt, 2 concrete
     cls = np.zeros((H, W), np.uint8)
+    lum = np.zeros((H, W), np.uint8)                       # how light the package's pavement is there
     segs = []                                              # the pavement mesh's own outline edges, for snapping traces
     sheet = np.zeros((H, W), bool)                         # pavement sheets (pavement_sheets)
     ang = np.full((H, W), 255, np.uint8)                   # which way the concrete's texture runs
@@ -530,7 +559,8 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         # a translucent asphalt detail wash (Jetbeam's ASPHALT at ~50 %) tints what is under it; it is no surface of its own
         # a pavement base model's materials are pavement wherever they lie (CYYC: a 40 % asphalt wash)
         th = .05 if is_base_layer(mi) else .75 if material_class(mi) == 'asphalt' else .5
-        cls[one[..., 3] > th] = {'asphalt': 1, 'concrete': 2}.get(material_class(mi), 3)
+        k = one[..., 3] > th; cls[k] = {'asphalt': 1, 'concrete': 2}.get(material_class(mi), 3)
+        lum[k] = np.clip(_lum(one[k, :3]) * 255, 0, 255)
         del one
         if material_class(mi) == 'concrete': _fill_angles(ang, (E - e0) / res, (n1 - N) / res, T, _tri_angles(E, N, UV, T))
     log(f'Ground bake: pavement type read from the package ground ({W} x {H} px at {res:g} m).', 'info')
@@ -612,6 +642,18 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
             ms = [_ring_mask(q) for q in quads]
             return all(m.any() and sheet[m].mean() >= .9 for m in ms)
         pavement.covers = covers
+    def runway_surface(quad):
+        """the X-Plane surface of the package's own mesh ground under a runway it covers (at least 90 %), else None"""
+        m = _ring_mask(quad)
+        if sheet.any() or not m.any(): return None
+        c = cls[m]; paved = (c == 1) | (c == 2)
+        x, y = np.array([(v[1] * m_lon, v[0] * m_lat) for v in quad]).T; x, y = x - x[0], y - y[0]
+        area = abs(np.dot(x, np.roll(y, 1)) - np.dot(y, np.roll(x, 1))) / 2 / res ** 2                # the runway may run on past the ground
+        if paved.sum() < .9 * max(len(c), area): return None
+        if (c == 2).sum() > (c == 1).sum(): return 2
+        import ground_materials
+        return ground_materials.asphalt_shade(float(lum[m][c == 1].mean()))
+    pavement.runway_surface = runway_surface
     classify.pavement = pavement
     return classify
 
@@ -861,7 +903,7 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
     mode 'overlay': base pavement materials left out (X-Plane pavement under it), 'full': everything baked.
     Returns ({(tile_lat, tile_lon): [polygons]} to add to the DSF, surface classifier or None)."""
     overlay = mode == 'overlay'
-    ground, layers, rest = {}, {}, {}
+    ground, layers, rest, stains = {}, {}, {}, {}
     for f in model_files:
         prims = ground_model(f)
         if prims and _plan_area(prims) < GROUND_MIN_M2:
@@ -870,6 +912,9 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
             ground[Path(f).stem] = prims
         elif overlay and (prims := layer_model(f)):
             (layers if any(is_base(mi) for mi, *_ in prims if not is_paint(mi)) else rest)[Path(f).stem] = prims
+        elif (prims := stain_sheet(f)):
+            stains[Path(f).stem] = prims
+    if ground or layers: ground.update(stains)             # with no mesh ground of the package there is no bake for them to join
     if not ground and not layers:
         sheets = pavement_sheets(model_files, _Tex(pkg_roots, scratch)) if overlay else {}
         if not sheets:
@@ -904,7 +949,7 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
         st = resolve_stem(p)
         if st in ground or st in layers: pl.append((st, p['lat'], p['lon'], p['hdg']))
     polys = bake(ground, [x for x in pl if x[0] in ground], pkg_roots, tex_dir, polygons_dir, scratch, res=res, log=log,
-                 skip=is_base if overlay else None) if ground else {}
+                 skip=is_base if overlay else None, last=stains) if ground else {}
     classify = surface_classifier({**ground, **layers}, pl, pkg_roots, scratch, log=log) if overlay else None
     # the converted OBJs of what the bake or X-Plane now draws come out of the DSF: every non-paint material of a blended
     # ground model (baked), the pavement and photo materials of a texture-blended layer (X-Plane pavement and terrain)

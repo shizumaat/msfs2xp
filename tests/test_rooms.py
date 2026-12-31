@@ -33,6 +33,16 @@ class Rooms(unittest.TestCase):
         top = V[back][:, 1] > 1.75; self.assertLess(U[back][top, 1].max(), U[back][~top, 1].min())          # picture upright
         self.assertEqual(len(I) // 3, 26)
 
+    def test_flat_picture(self):
+        n, pts, _ = next(iter(R.cells(self.T, self.U, np.array([.25, .25])).values()))
+        V, N, U, I = (np.array(x) for x in R.box(pts, n, 0, (1, 2), 4))
+        self.assertEqual((len(V), len(I)), (4, 6)); self.assertTrue(np.allclose(V[:, 2], -R.RECESS_M))
+
+    def test_materials_of_one_name_get_files_of_their_own(self):
+        import importlib
+        C = importlib.import_module("mesh_convert.convert"); g = {"materials": [{"name": R.NAME}, {"name": "Wall"}, {"name": R.NAME}, {"name": "wall"}]}
+        self.assertEqual([C.material_name(g, k) for k in range(4)], [R.NAME, "Wall", R.NAME + "_n2", "wall_n2"])
+
     def test_backing(self):
         near, far, side = self.T - [0, 0, .05], self.T - [0, 0, 1.0], self.T + [20, 0, -.05]
         self.assertEqual(R.backing(np.concatenate([near, far, side]), self.T).tolist(), [True] * 2 + [False] * 4)

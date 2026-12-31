@@ -39,6 +39,29 @@ class GlassOverlapTest(unittest.TestCase):
         files = {a: _obj([(0, 0, 10, 5, 0)]), b: _obj([(0, 0, 10, 5, 0)])}
         self.assertEqual(xp_rules._drop_glass_overlaps(files, print), 0)
 
+    def _one(self, *objs, solid=None):
+        d = Path(tempfile.mkdtemp()); files = {d / f'T_{H}_{n}.obj': _obj(q) for n, q in objs}
+        n = xp_rules._drop_glass_overlaps(files, print, {p: (solid or {}).get(p.name.split('_')[-1][:-4], 0) for p in files})
+        return n, [xp_rules._tris(L) for L in files.values()]
+
+    def test_wide_pane_with_a_small_one_on_its_middle_stays(self):
+        # EFHK's hotel: a facade went because its centre lay under one small pane; the small pane goes instead
+        n, (small, wide) = self._one(('GlassA', [(14, 14, 16, 16, 0)]), ('GlassB', [(0, 0, 30, 30, .03)]))
+        self.assertEqual((n, len(small[2]), len(wide[2])), (2, 0, 6))
+
+    def test_partly_covered_pane_moves_off_the_plane(self):
+        n, (a, b) = self._one(('GlassA', [(0, 0, 10, 5, 0)]), ('GlassB', [(5, 0, 15, 5, 0)]))
+        self.assertEqual((n, len(a[2]), len(b[2])), (0, 6, 6))
+        za, zb = (float(V[I][:, 2].mean()) for V, _, I in (a, b)); self.assertGreaterEqual(abs(za - zb), .039)
+
+    def test_neighbours_stay_where_they_are(self):
+        n, (a, b) = self._one(('GlassA', [(0, 0, 60, 5, 0)]), ('GlassB', [(60, 0, 60.3, 5, 0)]))
+        self.assertEqual(n, 0); self.assertEqual(float(abs(a[0][:, 2]).max() + abs(b[0][:, 2]).max()), 0)
+
+    def test_double_glazing_keeps_the_more_solid_sheet(self):
+        n, (a, b) = self._one(('GlassA', [(0, 0, 10, 5, 0)]), ('GlassB', [(0, 0, 10, 5, .1)]), solid={'GlassA': 80, 'GlassB': 128})
+        self.assertEqual((n, len(a[2]), len(b[2])), (2, 0, 6))
+
 
 if __name__ == '__main__':
     unittest.main()

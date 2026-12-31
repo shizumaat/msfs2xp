@@ -986,8 +986,13 @@ def material_name(gltf, material_index):
         return f"material_{material_index}"
     mat = materials[material_index]
     name = mat.get("name") or f"material_{material_index}"
-    keep = "".join(c if c.isalnum() or c in "-" else "_" for c in name)
-    return keep or "material"
+    clean = lambda n: "".join(c if c.isalnum() or c in "-" else "_" for c in n) or "material"
+    keep = clean(name)
+    # fork: each material is a file of its own. Two of one name wrote the same file, and only the last was left (owner 2026-12-30,
+    # EFHK: the rooms behind an office tower's windows come in one material per window shade; 3 in 4 rooms were gone and one saw
+    # through the building). Letter case makes no difference to the file on a Mac.
+    same = sum(clean(m.get("name") or f"material_{k}").lower() == keep.lower() for k, m in enumerate(materials[:material_index]))
+    return f"{keep}_n{same + 1}" if same else keep
 
 
 def _bc5_snorm_to_unorm_bytes(data):

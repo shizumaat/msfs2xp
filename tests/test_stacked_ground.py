@@ -1,0 +1,66 @@
+"""EFHK (MK-STUDIOS, owner 2026-12-30): slabs of the stands are pavement, stacked stain sheets lie on the ground, runways take the
+surface of the mesh ground over them."""
+import tempfile, types, unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+import apt_native
+import ground_bake as G
+import pol_writer
+
+
+def _mi(name, mode='OPAQUE'): return dict(name=name, mode=mode, cutoff=.5, albedo=None, factor=[1, 1, 1, 1], model='m')
+
+
+def _sheet(x0, z0, x1, z1, y, shade=1.0):
+    P = np.array([[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]], float)
+    return P, np.zeros((4, 2)), np.full((4, 4), shade, np.float32) * [1, 1, 1, 0] + [0, 0, 0, 1], np.array([[0, 2, 1], [0, 3, 2]])
+
+
+class StackedGround(unittest.TestCase):
+    def test_slabs_are_concrete(self):
+        self.assertEqual(G.material_class(_mi('MK_EFHK_AZ_GP_Tiles_01')), 'concrete')
+        for n, m in (('MK_EFHK_AZ_GP_Tiles_01', 'BLEND'), ('Roof_Tiles_01', 'OPAQUE'), ('GP_Textiles', 'OPAQUE')):
+            self.assertEqual(G.material_class(_mi(n, m)), 'detail', n)
+
+    def _stains(self, prims, names=('AZ_GP_Decal_01', 'AZ_GP_Decal_02'), mode='BLEND'):
+        js = {'materials': [{'name': n, 'alphaMode': mode} for n in names]}
+        with mock.patch.object(G, '_load_glb', lambda f: (js, b'')), mock.patch.object(G, 'primitives', lambda f: prims):
+            return G.stain_sheet('x.glb')
+
+    def test_stain_sheets(self):
+        a, b = (_mi('AZ_GP_Decal_01', 'BLEND'), *_sheet(0, 0, 2000, 900, 13.9)), (_mi('AZ_GP_Decal_02', 'BLEND'), *_sheet(0, 0, 2000, 900, 2.3))
+        got = self._stains([a, b]); self.assertEqual([x[0]['name'] for x in got], ['AZ_GP_Decal_02', 'AZ_GP_Decal_01'])       # lowest first
+        self.assertIsNone(self._stains([a, b], names=('AZ_GP_Decal_01', 'Wall')))
+        self.assertIsNone(self._stains([a]))                                                      # flat: handled as it was
+        c = (_mi('AZ_GP_Decal_01', 'BLEND'), *_sheet(0, 0, 90, 60, 13.9)); d = (_mi('AZ_GP_Decal_02', 'BLEND'), *_sheet(0, 0, 90, 60, 2.3))
+        self.assertIsNone(self._stains([c, d]))                                                   # one building's roof grime
+
+    def test_runway_takes_the_mesh_ground(self):
+        g = {'mesh': [(_mi('AZ_Asphalt_03'), *_sheet(-1000, -100, 1000, 100, 0, .35)), (_mi('AZ_Concrete_01'), *_sheet(-1000, 200, 1000, 300, 0))]}
+        f = G.surface_classifier(g, [('mesh', 60.0, 25.0, 0.0)], [], tempfile.mkdtemp(), res=4.0, log=lambda *a: None).pavement.runway_surface
+        m_lat, m_lon = G.geo_transform.metres_per_degree(60.0)
+        quad = lambda x0, x1, n0, n1: [(60 + n / m_lat, 25 + x / m_lon) for x, n in ((x0, n0), (x1, n0), (x1, n1), (x0, n1))]
+        self.assertNotIn(f(quad(-900, 900, -30, 30)), (None, 2)); self.assertIsNone(f(quad(-3000, 900, -30, 30)))
+        self.assertEqual({f(quad(-900, 900, 220, 280)), f(quad(-900, 900, -280, -220))}, {None, 2})
+
+    def test_runway_row(self):
+        end = lambda n: types.SimpleNamespace(name=n, displaced_m=0, blast_pad_m=0, overrun_m=0, approach_system=0, touchdown_lights=0, reil=0, vasi=[],
+                                              closed=False, marking=0)
+        rw = types.SimpleNamespace(length_m=3000, width_m=60, primary=end('04'), secondary=end('22'), surface=0, material='its-own', tint=(0, 0, 0, 0), lat=60.0,
+                                   lon=25.0, heading_true=40.0, marking_flags=0, centre_lights=0, edge_lights=0, painted=True)
+        row = lambda f: apt_native._runway_rows(types.SimpleNamespace(runways=[rw], helipads=[]), False, {}, mesh_surface=f)[0][0].split()[2]
+        self.assertEqual((row(None), row(lambda q: 27), row(lambda q: None)), ('2', '27', '2'))
+        with mock.patch.dict('ground_materials.STOCK_SURFACE', {'its-own': 1}): self.assertEqual(row(lambda q: 2), '1')
+
+    def test_pol_size(self):
+        d = Path(tempfile.mkdtemp())
+        a = (d / 'a' / Path(pol_writer.write_pol_for_texture(d / 'a', 'g.png', size_m=307.2, px=2048, centre=(60.1, 24.9))).name).read_text()
+        self.assertIn('SCALE 307.2 307.2', a); self.assertIn('LOAD_CENTER 60.100000 24.900000 307.2 2048', a)
+        b = (d / 'b' / Path(pol_writer.write_pol_for_texture(d / 'b', 'g.png')).name).read_text(); self.assertIn('SCALE 1 1', b); self.assertNotIn('LOAD_CENTER', b)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -409,7 +409,12 @@ def runway_paint_twice(layout, is_decal):
     return out
 
 
-def _runway_rows(layout, transparent, report, markings=True):
+def _stock_surface(rw):
+    import ground_materials
+    return ground_materials.STOCK_SURFACE.get(getattr(rw, "material", ""))
+
+
+def _runway_rows(layout, transparent, report, markings=True, mesh_surface=None):
     rows, lights = [], []
     for rw in layout.runways:
         if not (rw.length_m > 1.0 and rw.width_m > 0.0):
@@ -427,6 +432,10 @@ def _runway_rows(layout, transparent, report, markings=True):
             if surface == 1 and len(getattr(rw, "tint", ())) == 4 and rw.tint[3]:
                 b_, g_, r_ = rw.tint[:3]
                 surface = ground_materials.asphalt_shade(0.2126 * r_ + 0.7152 * g_ + 0.0722 * b_)
+        if not transparent and mesh_surface is not None and not _stock_surface(rw):
+            # fork: a material of the package's own says nothing here, and the record's surface is then often 0, "concrete"; the
+            # package's mesh ground lies over it in MSFS (EFHK: three asphalt runways came out pale, their paint hard to read)
+            surface = mesh_surface(_runway_quad(rw)) or surface
         bare = transparent or not markings or getattr(rw, "painted", False)
         shoulder = 0 if transparent or not (rw.marking_flags & (1 << 7)) else (2 if surface == 2 else 1)
         row = (f"100 {rw.width_m:.2f} {surface} {shoulder} 0.25 {1 if rw.centre_lights else 0} "
@@ -2300,7 +2309,7 @@ def build_native_airport(layout, stock_block=None, runway_surface="transparent",
     paved = getattr(traced_pavement, "covers", None)
     under = bool(paved and quads and paved(quads))
     runway_rows, light_objects = _runway_rows(layout, runway_surface != "native" and (apron_surface is None or under), report,
-                                              markings=True)
+                                              markings=True, mesh_surface=getattr(traced_pavement, "runway_surface", None))
     rows += runway_rows
     rows += _pavement_rows(layout, report, apron_surface)
     if traced_pavement is not None:

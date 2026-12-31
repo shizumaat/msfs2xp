@@ -396,6 +396,12 @@ def _look_of(p, L):
     return glass_look(p.parent / tex, uv)
 
 
+def _tex_alpha(name):
+    """the day pane's opacity in a glass texture _look_texture named"""
+    m = re.search(r'_[0-9a-f]{6}([0-9a-f]{2})\.png$', name)
+    return int(m.group(1), 16) if m else DAY_RGBA[3]
+
+
 def _look_texture(tex_dir, look):
     """the glass texture with the day pane in this look"""
     if look == DAY_RGBA: return GLASS_TEX
@@ -779,13 +785,65 @@ def _drop_tris(L, drop):
 
 
 SPLIT_RE = re.compile(r'(_b\d+)?\.obj$')
-OVERLAP_M = 0.05
+GLAZING_M = 0.25                       # the two panes of double glazing: one window
+COVER_STEP_M, COVER_STEPS_MAX, GLASS_CELL_M, EDGE_M, PARTLY = 1.0, 24, 2.0, 0.002, 0.2
 
 
-def _drop_glass_overlaps(files, log):
-    """Panes of one model drawn twice by two of its glass objects (FSimStudios CYYC: 'Glass_Main' and
-    'Glass_Main_Interior' coplanar over 13,000 m2) z-fight: the windows flicker. Keep each pane once, in the object
-    named first (exterior before interior, then larger); returns triangles dropped."""
+def _pane_points(T):
+    """points all over a triangle, just inside its edges, COVER_STEP_M apart (at most COVER_STEPS_MAX rows)"""
+    m = int(min(COVER_STEPS_MAX, max(3, np.ceil(np.linalg.norm(T - np.roll(T, 1, 0), axis=1).max() / COVER_STEP_M))))
+    i, j = np.meshgrid(np.arange(m + 1), np.arange(m + 1)); k = i + j <= m
+    w = np.stack([i[k], j[k], m - i[k] - j[k]], 1) / m
+    w = w * .97 + .01
+    return w @ T
+
+
+class _Panes:
+    """the glass triangles of one building piece, found by place"""
+    def __init__(self, T, N):
+        self.T, self.N = T, N; self.on = np.zeros(len(T), bool); self.grid, self.wide = {}, []
+        self.e, self.f = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+        d00, d01, d11 = (self.e ** 2).sum(1), (self.e * self.f).sum(1), (self.f ** 2).sum(1)
+        den = np.maximum(d00 * d11 - d01 * d01, 1e-12); self.d = d00, d01, d11, den
+        # metres inside each edge per barycentric unit
+        self.h = [np.sqrt(den / np.maximum(x, 1e-12)) for x in (d11, d00, ((self.f - self.e) ** 2).sum(1))]
+
+    def cells(self, k, pad=0.0):
+        lo = np.floor((self.T[k].min(0) - pad) / GLASS_CELL_M).astype(int); hi = np.floor((self.T[k].max(0) + pad) / GLASS_CELL_M).astype(int)
+        if np.prod(hi - lo + 1) > 4000: return None
+        return [(x, y, z) for x in range(lo[0], hi[0] + 1) for y in range(lo[1], hi[1] + 1) for z in range(lo[2], hi[2] + 1)]
+
+    def add(self, k):
+        self.on[k] = True; c = self.cells(k, GLAZING_M)
+        if c is None: self.wide.append(k)
+        else:
+            for q in c: self.grid.setdefault(q, []).append(k)
+
+    def cover(self, k):
+        """(share of triangle k under kept panes, the nearest such pane's distance behind it)"""
+        c = self.cells(k)
+        near = np.flatnonzero(self.on) if c is None else np.array(sorted({m for q in c for m in self.grid.get(q, ())} | set(self.wide)), int)
+        near = near[self.on[near] & (near != k)] if len(near) else near
+        if not len(near): return 0.0, 0.0
+        n = self.N[k]; near = near[(np.abs(self.N[near] @ n) >= .995)]
+        off = ((self.T[near, 0] - self.T[k].mean(0)) @ n) if len(near) else np.zeros(0)
+        keep = np.abs(off) <= GLAZING_M + .05; near, off = near[keep], off[keep]
+        if not len(near): return 0.0, 0.0
+        P = _pane_points(self.T[k])[:, None] - self.T[near][None, :, 0]
+        a, b = np.einsum('pti,ti->pt', P, self.e[near]), np.einsum('pti,ti->pt', P, self.f[near]); d00, d01, d11, den = (x[near] for x in self.d)
+        v, w = (d11 * a - d01 * b) / den, (d00 * b - d01 * a) / den
+        hv, hw, hu = (x[near] for x in self.h)
+        hit = (v * hv >= -EDGE_M) & (w * hw >= -EDGE_M) & ((1 - v - w) * hu >= -EDGE_M) & (np.abs(np.einsum('pti,ti->pt', P, self.N[near])) <= GLAZING_M)
+        used = hit.any(0)
+        return float(hit.any(1).mean()), float(off[used][np.abs(off[used]).argmin()]) if used.any() else 0.0
+
+
+def _drop_glass_overlaps(files, log, solid=None):
+    """Panes of one model drawn twice by its glass objects (FSimStudios CYYC: 'Glass_Main' and 'Glass_Main_Interior' coplanar over
+    13,000 m2; the two sheets of double glazing) z-fight or swap order: the windows flicker. Keep each pane once: exterior before
+    interior, then the more solid glass (solid: {path: opacity}), then the larger object. A pane goes only where the kept ones cover
+    all of it (its centre alone was asked once: EFHK's hotel lost facades of 900 m2 to one small pane, owner 2026-12-30). One partly
+    covered in the same plane is moved SEPARATE_M off it. Returns triangles dropped."""
     groups = {}
     for p, L in files.items():
         m = MODEL_RE.match(p.name)
@@ -793,60 +851,51 @@ def _drop_glass_overlaps(files, log):
             groups.setdefault((m.group(1), (SPLIT_RE.search(p.name).group(1) or '')), []).append(p)
     dropped = 0
     for key, ps in groups.items():
-        ps.sort(key=lambda q: ('interior' in q.name.lower(), -len(files[q])))
-        kept_T = []                           # (tri vertices, normal, centroid) of panes kept so far, gridded
-        grid = {}
+        ps.sort(key=lambda q: ('interior' in q.name.lower(), -(solid or {}).get(q, 0), -len(files[q])))
+        T, of = [], []
         for q in ps:
             V, spans, I = _tris(files[q])
-            drop = set()
-            mine = []
             for _, st, cnt in spans:
                 for t in range(st, st + cnt - 2, 3):
-                    if max(I[t:t + 3]) >= len(V):
-                        continue
-                    T = V[I[t:t + 3]]
-                    n = np.cross(T[1] - T[0], T[2] - T[0]); a = np.linalg.norm(n)
-                    if a < 1e-9:
-                        continue
-                    n = n / a; c = T.mean(0)
-                    cell = tuple((c // 2).astype(int))
-                    hit = False
-                    for dx in (0,):
-                        for dy in (0,):
-                            for dz in (0,):
-                                for (U, un) in grid.get(cell, ()):
-                                    if abs(un @ n) < 0.995 or abs(un @ (c - U[0])) > OVERLAP_M:
-                                        continue
-                                    v0, v1, v2 = U[1] - U[0], U[2] - U[0], c - U[0]
-                                    d00, d01, d11 = v0 @ v0, v0 @ v1, v1 @ v1
-                                    den = d00 * d11 - d01 * d01
-                                    if abs(den) < 1e-12:
-                                        continue
-                                    v = (d11 * (v2 @ v0) - d01 * (v2 @ v1)) / den
-                                    w = (d00 * (v2 @ v1) - d01 * (v2 @ v0)) / den
-                                    if v >= -0.01 and w >= -0.01 and v + w <= 1.01:
-                                        hit = True; break
-                                if hit: break
-                            if hit: break
-                        if hit: break
-                    if hit:
-                        drop.add(t)
-                    else:
-                        mine = [(cell, (T, n))]             # registered at once: one object's own twins count too
-                    for cell, (T, n) in (mine if not hit else ()):
-                        # register a kept pane in every 2 m cell its box touches (with a margin): CYYC's clerestory strips are
-                        # 1.4 m x 56 m slivers whose centroid sits cells away from an overlapping pane's (owner 2026-12-18: the
-                        # top row of windows still flickered)
-                        lo = np.floor((T.min(0) - OVERLAP_M) / 2).astype(int); hi = np.floor((T.max(0) + OVERLAP_M) / 2).astype(int)
-                        if np.prod(hi - lo + 1) > 4000:
-                            lo, hi = np.array(cell) - 1, np.array(cell) + 1
-                        for cx in range(lo[0], hi[0] + 1):
-                            for cy in range(lo[1], hi[1] + 1):
-                                for cz in range(lo[2], hi[2] + 1):
-                                    grid.setdefault((cx, cy, cz), []).append((T, n))
-            if drop:
-                files[q] = _drop_tris(files[q], drop); dropped += len(drop)
+                    if max(I[t:t + 3]) < len(V): T.append(V[I[t:t + 3]]); of.append((q, t))
+        if len(T) < 2: continue
+        T = np.array(T); N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); A = np.linalg.norm(N, axis=1); good = A > 1e-9
+        N = N / np.maximum(A, 1e-9)[:, None]; panes = _Panes(T, N); drop, move = {}, {}
+        for k in np.flatnonzero(good):
+            if panes.cover(k)[0] >= 1: drop.setdefault(of[k][0], set()).add(of[k][1])
+            else: panes.add(k)
+        # a small pane kept before a wide one that covers it
+        for k in sorted(np.flatnonzero(panes.on), key=lambda k: A[k]):
+            share, off = panes.cover(k)
+            if share >= 1: panes.on[k] = False; drop.setdefault(of[k][0], set()).add(of[k][1])
+            elif share > PARTLY and abs(off) < SEPARATE_M and k not in move:
+                move[k] = N[k] * (-SEPARATE_M if off >= 0 else SEPARATE_M); panes.T[k] += move[k]
+        for q in ps:
+            mine = {of[k][1]: d for k, d in move.items() if of[k][0] == q}
+            if mine: files[q] = _move_tris(files[q], mine)
+            if q in drop: files[q] = _drop_tris(files[q], drop[q]); dropped += len(drop[q])
     return dropped
+
+
+def _move_tris(L, by):
+    """L with the triangles whose first index position is in by {position: (x, y, z)} moved, on corners of their own"""
+    vt = [k for k, l in enumerate(L) if l.startswith('VT ')]; _, _, I = _tris(L); extra = []
+    for t, d in by.items():
+        for j in range(3):
+            w = L[vt[I[t + j]]].split(); extra.append('VT %.4f %.4f %.4f ' % tuple(float(w[1 + i]) + d[i] for i in range(3)) + ' '.join(w[4:]))
+            I[t + j] = len(vt) + len(extra) - 1
+    out, done = [], False
+    for k, l in enumerate(L):
+        if l.startswith('IDX'):
+            if not done:
+                m = len(I) - len(I) % 10; done = True
+                out += ['IDX10 ' + ' '.join(map(str, I[j:j + 10])) for j in range(0, m, 10)] + [f'IDX {i}' for i in I[m:]]
+            continue
+        if l.startswith('POINT_COUNTS'):
+            w = l.split(); w[1] = str(len(vt) + len(extra)); l = ' '.join(w)
+        out.append(l)
+        if k == vt[-1]: out += extra
+    return out
 
 
 COPLANAR_M, SEPARATE_M = 0.02, 0.04
@@ -2516,7 +2565,7 @@ def _glaze(todo):
     """The glass objects [(path, texture, painted room)] of one building piece: panes two of them both draw kept once, those in an
     opaque surface's plane moved off it, then the day and night glass. Returns (dropped, moved, objects, night panes, the piece's roofs)."""
     files = {p: p.read_text(errors='replace').splitlines() for p, _, _ in todo}; glass = set(files); inner = 0
-    dropped = _drop_glass_overlaps(files, None); moved = _separate_from_opaque(files, todo[0][0].parent)
+    dropped = _drop_glass_overlaps(files, None, {p: _tex_alpha(t) for p, t, _ in todo}); moved = _separate_from_opaque(files, todo[0][0].parent)
     if dropped or moved:                                  # the measuring below reads them from the folder
         for p, L in files.items():
             p.write_text('\n'.join(L) + '\n')
