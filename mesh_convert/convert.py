@@ -815,6 +815,60 @@ def compute_file_flatness_and_reference(gltf, buffers, world_transforms, flat_ep
     return flat_fraction, reference_height, max_radius, max_horizontal_radius, node_stats, material_stats, min_height
 
 
+BODY_MIN_M, BODY_MAX_M, BODY_SHARE = 0.3, 6.0, 0.5
+
+
+def lies_on_a_body(gltf, buffers, world_transforms, mat_idx):
+    """fork: True when a flat material is the top of something solid: the model has faces turned the other way (its underside),
+    BODY_MIN_M to BODY_MAX_M below it, under at least BODY_SHARE of it. Owner 2026-12-31, KPHX's 42nd Street bridge and three beside it: 2 m thick, so their road decks passed
+    for ground paint near the model's zero, were draped onto the ground below, and the bridges stood open. Paving has no underside."""
+    levels = []
+    for node_idx, node in enumerate((gltf.get("nodes") or [])):
+        if "mesh" not in node:
+            continue
+        world = world_transforms.get(node_idx, np.eye(4)); turned = np.linalg.det(world[:3, :3]) < 0      # a mirrored node's faces are wound the other way
+        for prim in gltf["meshes"][node["mesh"]].get("primitives", []):
+            pos_acc, idx_acc = prim.get("attributes", {}).get("POSITION"), prim.get("indices")
+            if pos_acc is None or idx_acc is None or _primitive_material_is_excluded(gltf, prim):
+                continue
+            P = np.asarray(read_accessor(gltf, buffers, pos_acc), np.float64) @ world[:3, :3].T + world[:3, 3]
+            idx = read_accessor(gltf, buffers, idx_acc).astype(np.int64).reshape(-1)
+            x = prim.get("extras", {}).get("ASOBO_primitive", {}); start = x.get("StartIndex", 0)
+            local = idx[start:start + (x["PrimitiveCount"] * 3 if "PrimitiveCount" in x else len(idx) - start)] + x.get("BaseVertexIndex", 0)
+            T = P[local[:len(local) // 3 * 3].reshape(-1, 3)]
+            if not len(T):
+                continue
+            n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); up = n[:, 1] / np.maximum(np.linalg.norm(n, axis=1), 1e-12) * (-1 if turned else 1)
+            k = np.abs(up) > .7; levels.append((T[k], up[k] > 0, np.full(int(k.sum()), prim.get("material") == mat_idx), np.abs(n[k, 1])))
+    if not levels:
+        return False
+    T, way, own, area = (np.concatenate(v) for v in zip(*levels))
+    face = area[own & way].sum() > area[own & ~way].sum()          # which way round its faces are wound (MSFS: clockwise): the way most of it is
+    tops, unders = T[own & (way == face)], T[way != face]
+    if not len(tops) or not len(unders):
+        return False
+    lo = tops[:, :, [0, 2]].min((0, 1)); size = tops[:, :, [0, 2]].max((0, 1)) - lo; cell = max(0.5, float(size.max()) / 400)
+    nx, nz = (int(v / cell) + 1 for v in size)
+
+    def heights(tris):
+        """the triangles' heights at the cells' centres: [(cell numbers, heights)]"""
+        for t in tris:
+            q = (t[:, [0, 2]] - lo) / cell - .5; (x0, z0), (x1, z1) = np.ceil(q.min(0)).astype(int), np.floor(q.max(0)).astype(int)
+            x0, z0, x1, z1 = max(x0, 0), max(z0, 0), min(x1, nx - 1), min(z1, nz - 1)
+            if x1 < x0 or z1 < z0: continue
+            gx, gz = np.meshgrid(np.arange(x0, x1 + 1), np.arange(z0, z1 + 1)); (ax, az), (bx, bz), (cx, cz) = q
+            d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz)
+            if abs(d) < 1e-9: continue
+            u = ((bz - cz) * (gx - cx) + (cx - bx) * (gz - cz)) / d; v = ((cz - az) * (gx - cx) + (ax - cx) * (gz - cz)) / d
+            k = (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6)
+            yield (gz * nx + gx)[k], (u * t[0, 1] + v * t[1, 1] + (1 - u - v) * t[2, 1])[k]
+    top = np.full(nx * nz, -np.inf); under = np.zeros(nx * nz, bool)
+    for c, y in heights(tops): top[c] = np.maximum(top[c], y)
+    for c, y in heights(unders): under[c] |= (y <= top[c] - BODY_MIN_M) & (y >= top[c] - BODY_MAX_M)
+    seen = np.isfinite(top)
+    return bool(seen.any()) and float(under[seen].mean()) >= BODY_SHARE
+
+
 def _cluster_height_bands(y_values, merge_gap=0.05):
     """1D-cluster an array of 'up-axis' (Y) coordinates into bands, merging
     values that are within `merge_gap` of their neighbor. Returns
@@ -2745,6 +2799,11 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
     _NEAR_GROUND_FLAT_FRACTION_THRESHOLD = 0.90
     file_flat_fraction, file_reference_height, file_max_radius, file_max_horizontal_radius, node_flatness_stats, material_flatness_stats, file_min_height = compute_file_flatness_and_reference(gltf, buffers, world_transforms)
     file_is_flat_only = file_flat_fraction >= flat_fraction_threshold and file_reference_height is not None
+    _on_bodies = {}
+
+    def _on_body(mat_idx):
+        if mat_idx not in _on_bodies: _on_bodies[mat_idx] = lies_on_a_body(gltf, buffers, world_transforms, mat_idx)
+        return _on_bodies[mat_idx]
 
     # TILTED rotates the WHOLE rigid object around its local origin to
     # match the terrain normal X-Plane samples at ITS SINGLE placement
@@ -3176,6 +3235,10 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                             # Ground-paint files (nearly all flat) follow MSFS's terrain metres above their origin: still draped
                             and (abs(_mat_ref_height) <= _NEAR_GROUND_FLAT_TOLERANCE_M or file_flat_fraction >= 0.9)
                         )
+                        # fork: the top of a slab or a thin bridge is no ground paint
+                        if (builder.is_near_ground_flat and mat.get("alphaMode", "OPAQUE") != "BLEND" and file_flat_fraction < 0.9
+                                and _on_body(mat_idx)):
+                            builder.is_near_ground_flat = False
                         # fork: a BLENDED flat sheet at the model's own ground is ground paint even when the model reaches
                         # far below it (FSimStudios CYYC 'Terminal_Processed' FSS_CYYC_BaseAO1: a 1.4 km ambient-occlusion
                         # sheet 5 cm up in a terminal that has parts metres underground). Left rigid it hovered and cast

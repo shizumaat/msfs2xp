@@ -205,6 +205,11 @@
    "commit": "1af25c1",
    "feature": "ground_stains",
    "text": "The package asphalt's own wear and stains show at their share over X-Plane's."
+  },
+  {
+   "seq": 30,
+   "feature": "objects",
+   "text": "Thin road bridges keep their road deck instead of losing it to the ground below."
   }
  ],
  "builds": {
