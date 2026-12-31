@@ -95,5 +95,12 @@ class HalfWindows(unittest.TestCase):
         self.assertEqual(day, 0); self.assertEqual(sum(n for _, _, n in spans), 72)
 
 
+class PaintedTint(unittest.TestCase):
+    def test_coloured_and_solid(self):
+        f = lambda n, t: xp_rules._painted(Path(n), f'xpab_day_glass_{t}.png')
+        self.assertEqual(f('T_GlassOut_shade507870cc.obj', '507870d0'), (True, True)); self.assertEqual(f('T_GlassInt_shade404040cc.obj', '404040d0'), (True, False))
+        self.assertEqual(f('T_GlassOut_shade40404066.obj', '40404068'), (False, False)); self.assertEqual(f('T_GlassOut.obj', '507870d0'), (False, False))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -78,6 +78,29 @@ class StackedGround(unittest.TestCase):
         self.assertIn('SCALE 307.2 307.2', a); self.assertIn('LOAD_CENTER 60.100000 24.900000 307.2 2048', a)
         b = (d / 'b' / Path(pol_writer.write_pol_for_texture(d / 'b', 'g.png')).name).read_text(); self.assertIn('SCALE 1 1', b); self.assertNotIn('LOAD_CENTER', b)
 
+    def test_asphalt_wear_and_stains_keep_their_share(self):
+        own = np.array([[.5, .4, .6, .5, 0]], np.float32); w = G._wear(own, np.array([[.5, .5, .5, 0, .5]], np.float32))
+        np.testing.assert_allclose(w[0, :, 3], [0, .2, .2, 0, 0], atol=1e-5); self.assertEqual(w[0, :3, 0].tolist(), [0, 0, 1])
+        def px(over):
+            cv = np.zeros((4, 4, 4), np.float32); mi = dict(_mi('Decal_01', 'BLEND'), factor=[.25, .25, .25, .8])
+            G._raster(cv, np.array([-9, 30, -9.]), np.array([-9, -9, 30.]), mi, None, np.zeros((3, 2)), np.ones((3, 4), np.float32), np.array([[0, 1, 2]]), over)
+            return cv[1, 1]
+        np.testing.assert_allclose(px(np.full((4, 4), .5)), [0, 0, 0, .4], atol=1e-3); np.testing.assert_allclose(px(None), [.25, .25, .25, .8], atol=1e-3)
+
+    def test_seams_are_left_out_of_the_wear(self):
+        t = np.full((1024, 1024, 4), .5, np.float32); t[..., 3] = 1; t[::128, :, :3] = 0; t[300:400, :, :3] = .4
+        v = G._smooth_asphalt(t, 30.0)[..., 0]; self.assertAlmostEqual(float(v.min()), .4, 2); self.assertAlmostEqual(float(v.max()), .5, 2)
+
+    def test_bake_lays_the_wear_of_the_pavement_it_leaves_out(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); Image.new('RGB', (64, 64), (110,) * 3).save(d / 'asphalt.png'); base = dict(_mi('AZ_Asphalt_01'), albedo='asphalt.png')
+            g = {'mesh': [(base, *_sheet(-100, -100, 100, 100, 0)), (base, *_sheet(-100, 20, 100, 30, 0, .6)), (dict(_mi('Road'), albedo='asphalt.png'), *_sheet(200, 0, 210, 9, 0))]}
+            pl = [('mesh', 60.5, 25.5, 0.0)]; tone = G.surface_classifier(g, pl, [d], d / 's', log=lambda *a: None).tone()
+            out = G.bake(g, pl, [d], d, d / 'polygons', d / 's', res=.6, px=512, log=lambda *a: None, skip=G.is_base, tone=tone); self.assertTrue(out)
+            a = np.concatenate([np.asarray(Image.open(f))[..., 3].ravel() for f in d.glob('ground_bake*.png')]); dark = 200 * 10 / .36
+            self.assertTrue(.8 * dark < ((a > 40) & (a < 70)).sum() < 1.2 * dark)
+
 
 class BakeOverPavement(unittest.TestCase):
     def test_lifted_over_runways_only_when_the_package_paints_them_all(self):

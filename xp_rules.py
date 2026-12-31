@@ -42,6 +42,10 @@ GLASS_RE = re.compile(r'_glass\d+\.png$', re.I)
 GLASS_NAME_RE = re.compile(r'_[^_]*(glass|glaz)[^/]*\.obj$', re.I)
 SOFT_SUFFIX = '_xpsoft.png'
 GLASS_TEX, GLASS_NML = 'xpab_day_glass.png', 'xpab_day_glass_nml.png'
+# Glass whose tint the author painted on the model (vertex_shade: '_shade' in the name). Owner 2026-12-31 (EFHK): the control tower's green
+# panes were white, all sky: a full metal mirrors it in place of its colour, so a coloured pane is TINT_F0 metal. And one wall was black
+# with four green columns, where steelwork stood behind it: a pane PAINTED_SOLID or more opaque needs no stand-in for an empty room.
+TINT_NML, TINT_F0, PAINTED, PAINTED_SOLID = 'xpab_day_glass_tint_nml.png', 0.3, '_shade', 144
 MARK = '# xp_rules'
 
 
@@ -150,6 +154,7 @@ def _write_glass_textures(tex_dir):
     nm = Image.new('RGBA', (GLASS_W, GLASS_H), (128, 128, int(DAY_F0 * 255), int(DAY_GLOSS * 255)))
     nm.paste((128, 128, int(INNER_N_F0 * 255), int(INNER_N_GLOSS * 255)), (32, 0, 64, GLASS_H))
     nm.paste((128, 128, int(INNER_N_F0 * 255), int(INNER_N_GLOSS * 255)), (NIGHT_X[0], 0, NIGHT_X[1], GLASS_H)); nm.save(tex_dir / GLASS_NML)
+    nm.paste((128, 128, int(TINT_F0 * 255), int(DAY_GLOSS * 255)), (0, 0, 32, GLASS_H)); nm.save(tex_dir / TINT_NML)
     lit = np.zeros((GLASS_H, GLASS_W, 3), np.uint8)
     for k in range(ROOM_TILES):
         lit[:, 64 + ROOM_TILE * k:64 + ROOM_TILE * (k + 1)] = _room_tile(k)
@@ -424,7 +429,15 @@ def _look_texture(tex_dir, look):
     return name
 
 
-def _glass_obj(lines, tex=GLASS_TEX):
+def _painted(p, tex):
+    """(the author painted this pane's tint and it hides most of what is behind it, that tint is a colour)"""
+    m = re.search(r'_([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})\.png$', tex)
+    if PAINTED not in p.name or not m: return False, False
+    *c, a = (int(x, 16) for x in m.groups())
+    return a >= PAINTED_SOLID, max(c) - min(c) >= .15 * max(c)
+
+
+def _glass_obj(lines, tex=GLASS_TEX, nml=GLASS_NML):
     out, n = [], 0
     for l in lines:
         w = l.split()
@@ -432,7 +445,7 @@ def _glass_obj(lines, tex=GLASS_TEX):
             out.append(l); continue
         if w[0] == 'TEXTURE':
             out += [f'TEXTURE ../textures/{tex}', f'TEXTURE_LIT ../textures/{GLASS_LIT}',
-                    f'TEXTURE_NORMAL ../textures/{GLASS_NML}', 'NORMAL_METALNESS', 'GLOBAL_specular 1.0',
+                    f'TEXTURE_NORMAL ../textures/{nml}', 'NORMAL_METALNESS', 'GLOBAL_specular 1.0',
                     f'GLOBAL_luminance {GLASS_LUMINANCE}']; continue
         if w[0] in ('TEXTURE_LIT', 'TEXTURE_NORMAL', 'NORMAL_METALNESS', 'ATTR_shiny_rat', 'GLOBAL_specular', 'BLEND_GLASS',
                     'GLOBAL_luminance'):
@@ -2604,8 +2617,8 @@ def _glaze(todo):
         for p, L in files.items():
             p.write_text('\n'.join(L) + '\n')
     for p, tex, parallax in todo:
-        L, _ = _glass_obj(files[p], tex)
-        L, k = _inner_panes(L, _model_centre(p), _model_cover(p, glass), _model_furnished(p, glass), _building_kind(p.name), shell=parallax)
+        filled, coloured = _painted(p, tex); L, _ = _glass_obj(files[p], tex, TINT_NML if coloured else GLASS_NML)
+        L, k = _inner_panes(L, _model_centre(p), _model_cover(p, glass), None if filled else _model_furnished(p, glass), _building_kind(p.name), shell=parallax)
         inner += k; L.insert(3, f'{MARK}: XPAirportBuilder glass/night rules'); p.write_text('\n'.join(L) + '\n')
     key = _piece(todo[0][0])
     return dropped, moved, len(todo), inner, {key: _covers[key]} if key in _covers else {}

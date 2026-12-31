@@ -352,8 +352,8 @@ def _sample(tex, u, v):
     return (at(y0, x0) * (1 - fx) + at(y0, x1) * fx) * (1 - fy) + (at(y1, x0) * (1 - fx) + at(y1, x1) * fx) * fy
 
 
-def _raster(cv, X, Y, mi, tex, UV, C, T):
-    """composite triangles (pixel coords X right, Y down) into cv (H, W, 4 straight alpha)"""
+def _raster(cv, X, Y, mi, tex, UV, C, T, over=None):
+    """composite triangles (pixel coords X right, Y down) into cv (H, W, 4 straight alpha); over: see _bake_square"""
     H, Wd = cv.shape[:2]
     fac = np.array(mi['factor'], np.float32)
     for a, b, c in T:
@@ -377,6 +377,9 @@ def _raster(cv, X, Y, mi, tex, UV, C, T):
         elif mi['mode'] == 'MASK': al = (s[:, 3] * col[:, 3] >= mi['cutoff']).astype(np.float32)
         else: al = np.clip(s[:, 3] * fac[3] * col[:, 3], 0, 1)
         yy, xx = np.nonzero(m); yy += y0; xx += x0
+        if over is not None:                               # darkens X-Plane's pavement by the share it darkens the package's own
+            v, l = over[yy, xx], _lum(rgb); k = (v > 0) & (l < v)
+            al = np.where(k, al * (1 - l / np.maximum(v, 1e-6)), al); rgb = np.where(k[:, None], 0, rgb)
         dst = cv[yy, xx]; al = al[:, None]
         oa = al + dst[:, 3:4] * (1 - al)
         cv[yy, xx, :3] = (rgb * al + dst[:, :3] * dst[:, 3:4] * (1 - al)) / np.maximum(oa, 1e-6)
@@ -400,9 +403,9 @@ def _store(tex, path):
 @functools.lru_cache(maxsize=1)
 def _load_tile(path):
     with open(path, 'rb') as f:
-        placed, files = pickle.load(f)
+        placed, files, tone = pickle.load(f)
     # each layer's triangles' boxes once, not for every square
-    return [(E, N, mi, files.get(mi['albedo']), UV, C, T, E[T].min(1), E[T].max(1), N[T].min(1), N[T].max(1)) for E, N, mi, UV, C, T in placed]
+    return [(E, N, mi, files.get(mi.get('smooth') or mi['albedo']), UV, C, T, E[T].min(1), E[T].max(1), N[T].min(1), N[T].max(1)) for E, N, mi, UV, C, T in placed], tone
 
 
 @functools.lru_cache(maxsize=None)
@@ -410,17 +413,64 @@ def _mapped(path):
     return np.load(path, mmap_mode='r')
 
 
+# The author's asphalt (owner 2026-12-31, EFHK: "dirt overlays ... much fainter than the msfs version, you can barely see the dark tire
+# wear"): much of that wear is in the asphalt itself, streaks along the way it was laid and strips painted lighter or darker, and it
+# went when X-Plane's asphalt took its place. What differs from the plain tone (surface_classifier's tone()) is laid over X-Plane's
+# asphalt, black or white. Its seams and grain are left out: X-Plane's asphalt has its own. A stain on MSFS's pale asphalt did little on
+# X-Plane's darker one: it now darkens it by the same share.
+WEAR_M_PX, WEAR_DARK_MAX, WEAR_LIGHT_MAX = .15, .8, .35
+
+
+def _smooth_asphalt(tex, repeat_m):
+    """the texture's brightness without its seams and grain, WEAR_M_PX a pixel, as an RGBA array (grey, solid)"""
+    from PIL import ImageFilter
+    n = int(np.clip(round(repeat_m / WEAR_M_PX), 32, 1024))
+    im = Image.fromarray((_lum(tex) * 255 + .5).astype(np.uint8), 'L').resize((n, n), Image.BOX)
+    a = np.asarray(Image.fromarray(np.pad(np.asarray(im), 4, mode='wrap'), 'L').filter(ImageFilter.MedianFilter(5)), np.float32)[4:-4, 4:-4] / 255
+    return np.dstack([a, a, a, np.ones_like(a)])
+
+
+def _repeat_m(P, UV, T):
+    """metres one repeat of the texture covers"""
+    a, b = P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]; u, v = UV[T[:, 1]] - UV[T[:, 0]], UV[T[:, 2]] - UV[T[:, 0]]
+    A = np.abs(a[:, 0] * b[:, 2] - a[:, 2] * b[:, 0]).sum(); U = np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]).sum()
+    return float(math.sqrt(A / U)) if A > 0 and U > 0 else 20.0
+
+
+def _wear(own, ref):
+    """(H, W, 4): what the package's asphalt (brightness own) adds to a plain one (ref); clear where either is 0"""
+    k = (own > 0) & (ref > 0); r = np.where(k, ref, .5); d = np.where(k, own - r, 0)
+    al = np.where(d < 0, np.minimum(-d / r, WEAR_DARK_MAX), np.minimum(d / (1 - r), WEAR_LIGHT_MAX))
+    return np.dstack([np.repeat((d > 0).astype(np.float32)[..., None], 3, 2), al]).astype(np.float32)
+
+
 def _bake_square(tile_file, qe0, qn0, res, px, out):
     """Paint one square of the ground (its south-west corner, m) into out; False when nothing is there"""
-    S = res * px; cv = None
-    for E, N, mi, tex, UV, C, T, e_lo, e_hi, n_lo, n_hi in _load_tile(tile_file):
+    S = res * px; cv = own = None; items, tone = _load_tile(tile_file)
+    for E, N, mi, tex, UV, C, T, e_lo, e_hi, n_lo, n_hi in items:       # the package's pavement comes first
         keep = (e_hi >= qe0) & (e_lo <= qe0 + S) & (n_hi >= qn0) & (n_lo <= qn0 + S)
-        if keep.any():
-            if cv is None: cv = np.zeros((px, px, 4), np.float32)
-            _raster(cv, (E - qe0) / res, (qn0 + S - N) / res, mi, _mapped(tex) if tex else None, UV, C, T[keep])
+        if not keep.any(): continue
+        X, Y, tx = (E - qe0) / res, (qn0 + S - N) / res, _mapped(tex) if tex else None
+        if mi.get('under'):
+            if own is None: own = np.zeros((px, px, 4), np.float32)
+            _raster(own, X, Y, mi, tx, UV, C, T[keep]); continue
+        if cv is None: cv, v = _wear_square(own, tone, qe0, qn0, res, px)
+        _raster(cv, X, Y, mi, tx, UV, C, T[keep], v if mi.get('stain') else None)
+    if cv is None and own is not None: cv, _ = _wear_square(own, tone, qe0, qn0, res, px)
     if cv is None or cv[..., 3].max() <= 0.004: return False
     Image.fromarray((np.clip(cv, 0, 1) * 255 + .5).astype(np.uint8), 'RGBA').save(out, compress_level=3)
     return True
+
+
+def _wear_square(own, tone, qe0, qn0, res, px):
+    """(the square's picture with the asphalt's own wear, the brightness of the package's pavement or None)"""
+    if own is None: return np.zeros((px, px, 4), np.float32), None
+    v = np.where(own[..., 3] > .5, _lum(own[..., :3]), 0)
+    m, (ax, bx), (ay, by) = _mapped(tone['map']), tone['x'], tone['y']
+    c = np.floor(ax * (qe0 + (np.arange(px) + .5) * res) + bx).astype(int); r = np.floor(ay * (qn0 + (px - np.arange(px) - .5) * res) + by).astype(int)
+    ref = np.zeros((px, px), np.float32); ci, ri = (c >= 0) & (c < m.shape[1]), (r >= 0) & (r < m.shape[0])
+    if ci.any() and ri.any(): ref[np.ix_(ri, ci)] = m[np.ix_(r[ri], c[ci])] / 255.0
+    return _wear(v, ref), v
 
 
 # X-Plane draws the pavement of apt.dat at 'taxiways 0', and layers at one level have no promised order: at 0 the baked stains lay under
@@ -440,20 +490,29 @@ def over_runways(polygons_dir, runways, log=print):
     return n
 
 
-def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15, px=2048, log=print, skip=None, last=()):
-    """last: stems drawn over all others. ground: {model stem: primitives}; placements: [(stem, lat, lon, hdg)].
+def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15, px=2048, log=print, skip=None, last=(), tone=None):
+    """last: stems drawn over all others (stains); tone: surface_classifier's tone(), for the wear in the pavement that is skipped. ground: {model stem: primitives}; placements: [(stem, lat, lon, hdg)].
     Writes textures and .pol files; returns {(tile_lat, tile_lon): [DSF polygon dicts]}"""
     tex_dir, polygons_dir = Path(tex_dir), Path(polygons_dir)
     texs = _Tex(tex_roots, scratch); S = res * px; out = {}
     order = sorted(ground, key=lambda s: (s in last, int(m.group(1)) if (m := re.search(r'LAYER(\d+)', s, re.I)) else 0, s))
     # every (layer, material) that gets baked, placed in world terms
-    items = []
+    items, under, smooth = [], [], {}
     for stem in order:
         for (st, lat, lon, hdg) in placements:
             if st != stem: continue
             for mi, P, UV, C, T in ground[stem]:
-                if is_paint(mi) or (skip is not None and skip(mi)): continue
-                items.append((lat, lon, hdg, mi, P, UV, C, T))
+                if is_paint(mi): continue
+                if skip is not None and skip(mi):
+                    kind = material_class(mi)
+                    if tone is None or mi['mode'] != 'OPAQUE' or kind not in ('asphalt', 'concrete') or not mi['albedo'] or texs.get(mi['albedo']) is None: continue
+                    name = f"{mi['albedo']}~{'flat' if kind == 'concrete' else round(_repeat_m(P, UV, T))}"
+                    if name not in smooth:
+                        t = texs.get(mi['albedo']); smooth[name] = _smooth_asphalt(t, _repeat_m(P, UV, T)) if kind == 'asphalt' else \
+                            np.dstack([np.full((8, 8), np.median(_lum(t[::8, ::8])), np.float32)] * 3 + [np.ones((8, 8), np.float32)])
+                    under.append((lat, lon, hdg, dict(mi, under=True, smooth=name), P, UV, C, T)); continue
+                items.append((lat, lon, hdg, dict(mi, stain=True) if stem in last else mi, P, UV, C, T))
+    items = under + items
     if not items: return out
     tiles = {}
     for it in items:
@@ -473,12 +532,16 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
         n0, n1 = max(0.0, min(p[1].min() for p in placed)), min(m_lat, max(p[1].max() for p in placed))
         polys = []
         Path(scratch).mkdir(parents=True, exist_ok=True)
-        for n in sorted({p[2]['albedo'] or '' for p in placed} - stored.keys()):
-            tex = texs.get(n or None)
+        for n in sorted({p[2].get('smooth') or p[2]['albedo'] or '' for p in placed} - stored.keys()):
+            tex = smooth[n] if n in smooth else texs.get(n or None)
             stored[n] = None if tex is None else _store(tex, Path(scratch) / f'bake_{len(stored)}.npy')
-        tile_file = Path(scratch) / f'bake_{tl_lat}_{tl_lon}.pkl'
+        tile_file = Path(scratch) / f'bake_{tl_lat}_{tl_lon}.pkl'; at = None
+        if under:                                              # where a place of this tile (m) lies in the tone map
+            np.save(Path(scratch) / 'bake_tone.npy', tone['map']); r0 = tone['res']
+            at = dict(map=str(Path(scratch) / 'bake_tone.npy'), x=(tone['m_lon'] / m_lon / r0, ((tl_lon - tone['lon0']) * tone['m_lon'] - tone['e0']) / r0),
+                      y=(-tone['m_lat'] / m_lat / r0, (tone['n1'] - (tl_lat - tone['lat0']) * tone['m_lat']) / r0))
         with open(tile_file, 'wb') as f:
-            pickle.dump((placed, {n or None: q for n, q in stored.items()}), f, pickle.HIGHEST_PROTOCOL)
+            pickle.dump((placed, {n or None: q for n, q in stored.items()}, at), f, pickle.HIGHEST_PROTOCOL)
         squares = [(kx, kn) for kx in range(int(e0 // S), int(e1 // S) + 1) for kn in range(int(n0 // S), int(n1 // S) + 1)]
         names = [f'ground_bake_{tl_lat:+03d}{tl_lon:+04d}_{kx}_{kn}.png' for kx, kn in squares]
         drawn = finish_pool.each(_bake_square, [(str(tile_file), kx * S, kn * S, res, px, str(tex_dir / name))
@@ -502,7 +565,10 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
     return out
 
 
-ANGLE_NEAR, ANGLE_OWN_M2 = 4, 5000.0      # degrees that count as one direction; concrete in a second direction this large gets its own piece
+ANGLE_NEAR, ANGLE_OWN_M2 = 4, 5000.0      # degrees that count as one direction; pavement in a second direction this large gets its own piece
+# Asphalt too (owner 2026-12-31, EFHK: "should have its heading aligned with the runways/taxiways"): X-Plane's has seams along its heading,
+# the package's along the strips it was laid in. A half turn is the same; for concrete, whose joints cross, a quarter turn is.
+LINES_CLEAR = 1.5
 
 
 def _tri_angles(E, N, UV, T):
@@ -513,6 +579,22 @@ def _tri_angles(E, N, UV, T):
     ge, gn = (e1[:, 0] * d2[:, 1] - e2[:, 0] * d1[:, 1]) / q, (e2[:, 0] * d1[:, 0] - e1[:, 0] * d2[:, 0]) / q
     ok &= np.hypot(ge, gn) > 1e-6
     return np.where(ok, np.round(np.degrees(np.arctan2(ge, gn))) % 90, 255).astype(np.uint8)
+
+
+def _runs_along(tex):
+    """0 or 1: the texture's lines (an asphalt's seams and streaks) run along u or v; None: neither way clearly"""
+    L = _lum(tex[..., :3]); r, c = float(L.mean(1).std()), float(L.mean(0).std())
+    return 0 if r > LINES_CLEAR * max(c, 1e-6) and r > .004 else 1 if c > LINES_CLEAR * max(r, 1e-6) and c > .004 else None
+
+
+def _line_angles(E, N, UV, T, along):
+    """whole degrees clockwise from north, 0-179, the texture's lines run on each triangle (255: no direction)"""
+    X, U = np.stack([E, N], 1)[T], UV[T]; w = 1 - along          # along u, v stays the same: square to v's slope
+    d1, d2, e1, e2 = X[:, 1] - X[:, 0], X[:, 2] - X[:, 0], U[:, 1, w] - U[:, 0, w], U[:, 2, w] - U[:, 0, w]
+    det = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]; ok = np.abs(det) > 1e-3; q = np.where(ok, det, 1)
+    ge, gn = (e1 * d2[:, 1] - e2 * d1[:, 1]) / q, (e2 * d1[:, 0] - e1 * d2[:, 0]) / q
+    ok &= np.hypot(ge, gn) > 1e-6
+    return np.where(ok, np.round(np.degrees(np.arctan2(ge, gn)) + 90) % 180, 255).astype(np.uint8)
 
 
 def _fill_angles(ang, X, Y, T, A):
@@ -529,14 +611,14 @@ def _fill_angles(ang, X, Y, T, A):
         ang[y0:y1 + 1, x0:x1 + 1][(l0 >= -1e-6) & (l1 >= -1e-6) & (l0 + l1 <= 1 + 1e-6)] = v
 
 
-def _directions(values, least):
-    """the directions (whole degrees, 0-89) the angles gather at, most first, each with at least this many values"""
-    h = np.bincount(values[values < 90], minlength=90).astype(float); out = []
+def _directions(values, least, turn=90):
+    """the directions (whole degrees under turn) the angles gather at, most first, each with at least this many values"""
+    h = np.bincount(values[values < turn], minlength=turn).astype(float); out = []
     while True:
         near = sum(np.roll(h, k) for k in range(-ANGLE_NEAR, ANGLE_NEAR + 1)); k = int(near.argmax())
         if near[k] < max(least, 1): return out
-        i = np.arange(k - ANGLE_NEAR, k + ANGLE_NEAR + 1); w = h[i % 90]; best = int(round(float((i * w).sum() / w.sum()))) % 90
-        out.append(best); h[i % 90] = 0
+        i = np.arange(k - ANGLE_NEAR, k + ANGLE_NEAR + 1); w = h[i % turn]; best = int(round(float((i * w).sum() / w.sum()))) % turn
+        out.append(best); h[i % turn] = 0
 
 
 SHADE_CODES, SHADE_M, SHADE_MIN_M2 = {3: 27, 4: 31, 5: 35}, 6.0, 3000.0        # labels of darker asphalt; the areas are smoothed this far and this large
@@ -573,6 +655,7 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
     segs = []                                              # the pavement mesh's own outline edges, for snapping traces
     sheet = np.zeros((H, W), bool)                         # pavement sheets (pavement_sheets)
     ang = np.full((H, W), 255, np.uint8)                   # which way the concrete's texture runs
+    lines = np.full((H, W), 255, np.uint8)                 # and the asphalt's
     for (E, N), mi, UV, C, T in placed:
         if mi.get('sheet') or material_class(mi) in ('asphalt', 'concrete'):
             import pave_trace
@@ -595,6 +678,8 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         lum[k] = np.clip(_lum(one[k, :3]) * 255, 0, 255)
         del one
         if material_class(mi) == 'concrete': _fill_angles(ang, (E - e0) / res, (n1 - N) / res, T, _tri_angles(E, N, UV, T))
+        elif material_class(mi) == 'asphalt' and (tex := texs.get(mi['albedo'])) is not None and (along := _runs_along(tex)) is not None:
+            _fill_angles(lines, (E - e0) / res, (n1 - N) / res, T, _line_angles(E, N, UV, T, along))
     log(f'Ground bake: pavement type read from the package ground ({W} x {H} px at {res:g} m).', 'info')
 
     def classify(verts):
@@ -635,15 +720,15 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
             m = kind == label; surface = SHADE_CODES.get(label, label)
             trace = lambda m: (pave_trace.polygons_snapped(m, index, tol=0.3 / res, max_d=1.6 / res, loose=1.25 / res) if index is not None
                                else pave_trace.polygons(m, tol=0.6 / res))
-            least = ANGLE_OWN_M2 / res ** 2; ways = _directions(ang[m], least) if surface == 2 else []; whole = []; laid = np.full((H, W), 255, np.uint8) if len(ways) > 1 else None
+            least = ANGLE_OWN_M2 / res ** 2; dirs, turn = (ang, 90) if surface == 2 else (lines, 180); ways = _directions(dirs[m], least, turn); whole = []; laid = np.full((H, W), 255, np.uint8) if len(ways) > 1 else None
             for outer, holes in pieces.get(label, ()):
                 ring = [_ll(p) for p in outer]; own = ways[:1]
                 if laid is not None:
-                    k = _ring_mask(ring) & m; own = _directions(ang[k], 1)[:1]; laid[k] = own[0] if own else 0
+                    k = _ring_mask(ring) & m; own = _directions(dirs[k], 1, turn)[:1]; laid[k] = own[0] if own else 0
                 whole.append((surface, ring, [[_ll(p) for p in h] for h in holes], own[0] if own else 0))
             for way in ways if len(ways) > 1 else ():
-                near = np.array([v < 90 and abs((v - way + 45) % 90 - 45) <= ANGLE_NEAR for v in range(256)])
-                part = m & near[ang] & ~near[laid]         # not where the piece under it is laid that way already
+                near = np.array([v < turn and abs((v - way + turn // 2) % turn - turn // 2) <= ANGLE_NEAR for v in range(256)])
+                part = m & near[dirs] & ~near[laid]         # not where the piece under it is laid that way already
                 part = pave_trace.clean(part, r=2, min_px=int(least))
                 if part.any():
                     out += [(surface, [_ll(p) for p in o], [[_ll(p) for p in h] for h in hs], way) for o, hs in trace(part)]
@@ -687,6 +772,13 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         return ground_materials.mesh_shade(float(lum[m][c == 1].mean()))
     pavement.runway_surface = runway_surface
     classify.pavement = pavement
+
+    def tone():
+        """the plain brightness of the package's asphalt around every pixel (0: none), one value for each X-Plane surface that stands for it"""
+        m = cls == 1; codes = _asphalt_codes(m, lum, res); ref = np.zeros((H, W), np.uint8)
+        for k in np.unique(codes[m]): q = m & (codes == k); ref[q] = int(np.median(lum[q]))
+        return dict(map=ref, lat0=lat0, lon0=lon0, m_lat=m_lat, m_lon=m_lon, e0=e0, n1=n1, res=res)
+    classify.tone = tone
     return classify
 
 
@@ -980,9 +1072,9 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
     for p in all_placements:
         st = resolve_stem(p)
         if st in ground or st in layers: pl.append((st, p['lat'], p['lon'], p['hdg']))
-    polys = bake(ground, [x for x in pl if x[0] in ground], pkg_roots, tex_dir, polygons_dir, scratch, res=res, log=log,
-                 skip=is_base if overlay else None, last=stains) if ground else {}
     classify = surface_classifier({**ground, **layers}, pl, pkg_roots, scratch, log=log) if overlay else None
+    polys = bake(ground, [x for x in pl if x[0] in ground], pkg_roots, tex_dir, polygons_dir, scratch, res=res, log=log,
+                 skip=is_base if overlay else None, last=stains, tone=classify.tone() if hasattr(classify, 'tone') else None) if ground else {}
     # the converted OBJs of what the bake or X-Plane now draws come out of the DSF: every non-paint material of a blended
     # ground model (baked), the pavement and photo materials of a texture-blended layer (X-Plane pavement and terrain)
     def tex_of(mi): return Path(mi['albedo']).name.split('.')[0].lower()

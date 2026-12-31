@@ -33,6 +33,21 @@ class TestDirection(unittest.TestCase):
     def test_directions_wrap(self):
         self.assertEqual(G._directions(np.array([89] * 50 + [0] * 50 + [1] * 50 + [255] * 900), 10), [0])
 
+    def test_asphalt_lines(self):
+        t = np.full((64, 64, 4), .5, np.float32); t[..., 3] = 1; self.assertIsNone(G._runs_along(t)); t[::16] = .2
+        self.assertEqual(G._runs_along(t), 0); self.assertEqual(G._runs_along(t.transpose(1, 0, 2)), 1)
+        mi, P, UV, C, T = square(0, 0, 100, 129)                       # u points 129 degrees from north
+        self.assertEqual(G._line_angles(-P[:, 0], P[:, 2], UV, T, 0).tolist(), [129, 129])
+        self.assertEqual(G._line_angles(-P[:, 0], P[:, 2], UV, T, 1).tolist(), [39, 39])
+
+    def test_asphalt_heading_follows_its_lines(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            a = np.full((64, 64, 3), 100, np.uint8); a[::16] = 40; Image.fromarray(a).save(Path(d) / 'asphalt.png'); q = square(0, 0, 100, 129, 'Asphalt')
+            q[0]['albedo'] = 'asphalt.png'
+            p = G.surface_classifier({'m': [q]}, [('m', 45.0, -122.0, 0.0)], [d], Path(d) / 's', log=lambda *a: None).pavement()
+        self.assertEqual([x[3] for x in p], [129])
+
 
 if __name__ == '__main__':
     unittest.main()
