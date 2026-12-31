@@ -24,7 +24,8 @@
   "objects": "converted models (objects/*.obj)",
   "glass": "window glass (textures/*_glass*.png)",
   "plants": "forests (*.for)",
-  "fences": "fences (*.fac)"
+  "fences": "fences (*.fac)",
+  "bridges": "thin road bridges (objects/*bridge*.obj no thicker than 3 m that reach below their zero)"
  },
  "changes": [
   {
@@ -208,7 +209,7 @@
   },
   {
    "seq": 30,
-   "feature": "objects",
+   "feature": "bridges",
    "text": "Thin road bridges keep their road deck instead of losing it to the ground below."
   }
  ],
