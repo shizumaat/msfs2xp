@@ -389,15 +389,47 @@ def _is_pavement_detail(texture, name=""):
                 and not _is_marking_model([n]))
 
 
-def _rank_markings(fam_area, fam_height):
+_SHEET_SPAN_M = 500.0
+
+
+def _sheet_levels(members):
+    """[(placement, authored height)] of the members that are airport-wide paint sheets."""
+    out = []
+    for e, ir in members:
+        h = getattr(ir, "authored_height", None)
+        if h is None or not len(ir.positions):
+            continue
+        if float(np.ptp(np.asarray(ir.positions)[:, [0, 2]], axis=0).max()) >= _SHEET_SPAN_M:
+            out.append(((round(e["lat"], 5), round(e["lon"], 5)), float(h)))
+    return out
+
+
+def _sheet_order(levels_by_fam, cutout=()):
+    """{family: (height step, see-through)} for airport-wide paint sheets placed at one common point. Their heights share an
+    origin, so they are a stacking order even metres apart (EFHK: yellow panels 1.94 m, their letters 4.00 m; by area the
+    letters went under the panels). At one height MSFS draws solid paint first, then blended. Empty unless two families share
+    the point."""
+    at = {}
+    for f, lv in levels_by_fam.items():
+        for place, h in lv:
+            at.setdefault(place, {}).setdefault(f, []).append(h)
+    best = max(at.values(), key=len, default={})
+    return {f: (round(max(hs) / 0.0005), f in cutout) for f, hs in best.items()} if len(best) > 1 else {}
+
+
+def _rank_markings(fam_area, fam_height, sheets=None):
     """Marking families, bottom first. Coplanar paint that the package stacks by millimetres keeps that stacking
     (LSGG: stand numbers authored 1 mm over their yellow boxes; by area alone the numbers went under the boxes and
     vanished), then the bigger goes under. Heights count in 0.5 mm steps and only within 5 cm of the ground: higher
-    ones are a model's own level, not a stacking order."""
+    ones are a model's own level, not a stacking order. sheets (_sheet_order) swap places among themselves only."""
     def key(f):
         h = fam_height.get(f)
         return (round(h / 0.0005) if h is not None and abs(h) <= 0.05 else 0, -fam_area[f])
-    return sorted(fam_area, key=key)
+    order = sorted(fam_area, key=key)
+    if sheets:
+        own = iter(sorted((f for f in order if f in sheets), key=lambda f: sheets[f]))
+        order = [next(own) if f in sheets else f for f in order]
+    return order
 
 
 def _band_start(band, families, see_through=False):
@@ -1549,6 +1581,7 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                 "opaque_frac": max((f for f in (getattr(ir, "texture_opaque_frac", None) for _, ir in members)
                                     if f is not None), default=None),
                 "markings_layer": markings_layer, "draw_order": merged_draw_order, "height": _median_height(members),
+                "sheet_levels": _sheet_levels(members),
                 "names": [ir.name for _, ir in members] + [e.get("name", "") for e, _ in members],
                 "role": next((r for r in (getattr(ir, "ground_role", None) for _, ir in members) if r), None),
             })
@@ -1701,7 +1734,12 @@ def merge_draped_layers_in_tile(obj_dir, tile_lat, tile_lon, entries, log_callba
                                   else getattr(single_ir.get(k), "authored_height", None) for k in ms) if h is not None]
                 if hs:
                     rest_fam_height[fam] = float(np.median(hs))
-            for i, fam in enumerate(_rank_markings(rest_fam_area, rest_fam_height)):
+            sheets = _sheet_order(
+                {fam: [x for k in ms for x in (merge_by_stem[k].get("sheet_levels") or [] if k in merge_by_stem
+                                               else _sheet_levels([singles[int(k.rsplit("_", 1)[1])]]))]
+                 for fam, ms in rest_fam_members.items()},
+                {fam for fam, ms in rest_fam_members.items() if all(k in cutout_stems for k in ms)})
+            for i, fam in enumerate(_rank_markings(rest_fam_area, rest_fam_height, sheets)):
                 off = min(4, base + 1 + i)
                 for k in rest_fam_members[fam]:
                     offsets_by_stem[k] = off

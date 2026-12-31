@@ -62,6 +62,16 @@ class TestMarkingStack(unittest.TestCase):
         self.assertEqual(D._rank_markings(area, {}), ['b', 'a'])
         self.assertEqual(D._rank_markings(area, {'a': 0.0, 'b': 12.0}), ['b', 'a'])
 
+    def test_airport_wide_sheets_keep_the_authors_heights(self):
+        at = (60.32052, 24.95669)
+        lv = {'panels': [(at, 1.936)], 'lines': [(at, 1.387), (at, 1.936)], 'letters': [(at, 3.999)], 'logo': []}
+        sheets = D._sheet_order(lv, {'lines', 'letters'})
+        area = {'letters': 9e5, 'panels': 8e5, 'lines': 1e5, 'logo': 5.0}
+        self.assertEqual(D._rank_markings(area, {}, sheets), ['panels', 'lines', 'letters', 'logo'])
+
+    def test_sheets_of_other_placements_are_not_compared(self):
+        self.assertEqual(D._sheet_order({'a': [((1, 1), 0.0)], 'b': [((2, 2), 4.0)]}), {})
+
 
 class TestBuriedHelper(unittest.TestCase):
     def test_only_deep_untextured_quads(self):
