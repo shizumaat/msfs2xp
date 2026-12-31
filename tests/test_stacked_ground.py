@@ -46,6 +46,23 @@ class StackedGround(unittest.TestCase):
         self.assertNotIn(f(quad(-900, 900, -30, 30)), (None, 2)); self.assertIsNone(f(quad(-3000, 900, -30, 30)))
         self.assertEqual({f(quad(-900, 900, 220, 280)), f(quad(-900, 900, -280, -220))}, {None, 2})
 
+    def test_painted_shade_darkens_grey_only(self):
+        def px(rgb, a=1.0):
+            cv = np.zeros((4, 4, 4), np.float32); mi = _mi('AZ_GP_Decal_01', 'BLEND')
+            G._raster(cv, np.array([-9, 30, -9.]), np.array([-9, -9, 30.]), mi, None, np.zeros((3, 2)), np.tile(np.array([*rgb, a], np.float32), (3, 1)), np.array([[0, 1, 2]]))
+            return cv[1, 1]
+        self.assertTrue((px((0, 0, 0), .5)[:3] < .02).all()); np.testing.assert_allclose(px((.68,) * 3)[:3], .68 ** (1 / 2.2), atol=.01)
+        self.assertLess(np.ptp(px((.1, .3, .9))[:3]), 1e-6)                                      # never a hue
+
+    def test_dark_and_light_asphalt_are_told_apart(self):
+        g = {'mesh': [(_mi('AZ_Asphalt_01'), *_sheet(-1000, -100, 1000, 100, 0, .4)), (_mi('AZ_Asphalt_02'), *_sheet(-1000, 100, 1000, 300, 0, .15)),
+                      (_mi('AZ_Concrete_01'), *_sheet(-1000, 300, 1000, 500, 0))]}
+        import ground_materials
+        got = {s for s, *_ in G.surface_classifier(g, [('mesh', 60.0, 25.0, 0.0)], [], tempfile.mkdtemp(), res=4.0, log=lambda *a: None).pavement()}
+        want = {ground_materials.mesh_shade(255 * v ** (1 / 2.2)) for v in (.4, .15)}
+        self.assertEqual(len(want), 2); self.assertEqual(got, want | {2})
+        self.assertEqual([ground_materials.mesh_shade(v) for v in (111, 122, 60, None)], [27, 1, 31, 27])
+
     def test_runway_row(self):
         end = lambda n: types.SimpleNamespace(name=n, displaced_m=0, blast_pad_m=0, overrun_m=0, approach_system=0, touchdown_lights=0, reil=0, vasi=[],
                                               closed=False, marking=0)

@@ -32,8 +32,9 @@ import pol_writer
 from mesh_convert import mesh_ir
 
 PAINT_RE = re.compile(r'mark|paint|stripe|redline|gr_lines|sign|number|letter|arrow', re.I)
-TINT = os.environ.get('MSFS2XP_GROUND_TINT', '0') == '1'   # vertex RGB as a tint: off -- KPHX aprons then turn blue,
-                                                           # unlike the MSFS shots; vertex ALPHA is the blend that matters
+# Vertex RGB darkens the texture, in linear light, as brightness alone: its hue turned KPHX's aprons blue, unlike the MSFS shots. Without
+# it EFHK's black dirt decals were baked in their texture's pale grey and its runways were as light as the taxiways (owner 2026-12-31).
+TINT = os.environ.get('MSFS2XP_GROUND_TINT', '1') == '1'
 FLAT_M = 0.6            # a ground model's vertical spread (m)
 LAYER_MIN_M2 = 50000.0  # a ground layer without vertex blend covers at least this (m2): CYYC 0.3-3.9 km2, KDFW 0.2-5.6 km2;
                         # vehicle clutter areas (CYYC 'Clutter_Area_*') and bridges stay under 40,000
@@ -371,7 +372,7 @@ def _raster(cv, X, Y, mi, tex, UV, C, T):
         w = np.stack([l0[m], l1[m], l2[m]], 1)
         uv = w @ UV[[a, b, c]]; col = w @ C[[a, b, c]]
         s = _sample(tex, uv[:, 0], uv[:, 1]) if tex is not None else np.tile(np.ones(4, np.float32), (len(uv), 1))
-        rgb = np.clip(s[:, :3] * fac[:3] * (col[:, :3] if TINT else 1.0), 0, 1)
+        rgb = np.clip(s[:, :3] * fac[:3] * (np.clip(_lum(col), 0, None)[:, None] ** (1 / 2.2) if TINT else 1.0), 0, 1)
         if mi['mode'] == 'OPAQUE': al = np.ones(len(uv), np.float32)
         elif mi['mode'] == 'MASK': al = (s[:, 3] * col[:, 3] >= mi['cutoff']).astype(np.float32)
         else: al = np.clip(s[:, 3] * fac[3] * col[:, 3], 0, 1)
@@ -521,6 +522,20 @@ def _directions(values, least):
         out.append(best); h[i % 90] = 0
 
 
+SHADE_CODES, SHADE_M, SHADE_MIN_M2 = {3: 27, 4: 31, 5: 35}, 6.0, 3000.0        # labels of darker asphalt; the areas are smoothed this far and this large
+
+
+def _asphalt_codes(m, lum, res):
+    """1 (plain Asphalt) or a label of SHADE_CODES for every pixel, by how light the package's asphalt (mask m) is around it"""
+    import ground_materials, pave_trace
+    out = np.ones(m.shape, np.uint8)
+    if not m.any(): return out
+    r = max(1, int(round(SHADE_M / res))); mean = pave_trace.box_blur(np.where(m, lum, 0), r) / np.maximum(pave_trace.box_blur(m, r), 1e-6)
+    v = np.clip(np.round(mean), 0, 255).astype(np.uint8); of = {c: k for k, c in SHADE_CODES.items()}
+    out[m] = np.array([of.get(ground_materials.mesh_shade(x), 1) for x in range(256)], np.uint8)[v[m]]
+    return np.where(m, pave_trace.settle(np.where(m, out, 0).astype(np.uint8), r=2, min_px=int(SHADE_MIN_M2 / res ** 2)), 1).clip(1).astype(np.uint8)
+
+
 def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=print):
     """A coarse top-down render of the ground's BASE materials; returns f(vertices [(lat, lon)]) -> X-Plane surface code
     (2 concrete, 1 asphalt) for the pavement those vertices enclose, or None where the package draws no pavement."""
@@ -593,18 +608,18 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         base = (cls == 1) | (cls == 2)
         for ring in exclude:
             base &= ~_ring_mask(ring)
-        conc = pave_trace.box_blur(cls == 2, 2) > .5
+        conc = pave_trace.box_blur(cls == 2, 2) > .5; codes = _asphalt_codes(base & (cls == 1), lum, res)
         index = pave_trace.EdgeIndex(np.vstack(segs)) if segs else None
         out = []
         # asphalt and concrete side by side: all of the pavement goes to one of them, and the edge between them is traced once
-        kind = pave_trace.settle(np.where(base, np.where(conc, 2, 1), 0).astype(np.uint8), r=2, min_px=int(150 / res ** 2))
+        kind = pave_trace.settle(np.where(base, np.where(conc, 2, codes), 0).astype(np.uint8), r=2, min_px=int(150 / res ** 2))
         pieces = pave_trace.polygons_shared(kind, index, **(dict(tol=0.3 / res, max_d=1.6 / res, loose=1.25 / res) if index is not None else dict(tol=0.6 / res)))
-        for surface in (1, 2):
-            m = kind == surface
+        for label in (1, *SHADE_CODES, 2):
+            m = kind == label; surface = SHADE_CODES.get(label, label)
             trace = lambda m: (pave_trace.polygons_snapped(m, index, tol=0.3 / res, max_d=1.6 / res, loose=1.25 / res) if index is not None
                                else pave_trace.polygons(m, tol=0.6 / res))
             least = ANGLE_OWN_M2 / res ** 2; ways = _directions(ang[m], least) if surface == 2 else []; whole = []; laid = np.full((H, W), 255, np.uint8) if len(ways) > 1 else None
-            for outer, holes in pieces.get(surface, ()):
+            for outer, holes in pieces.get(label, ()):
                 ring = [_ll(p) for p in outer]; own = ways[:1]
                 if laid is not None:
                     k = _ring_mask(ring) & m; own = _directions(ang[k], 1)[:1]; laid[k] = own[0] if own else 0
@@ -652,7 +667,7 @@ def surface_classifier(ground, placements, tex_roots, scratch, res=1.0, log=prin
         if paved.sum() < .9 * max(len(c), area): return None
         if (c == 2).sum() > (c == 1).sum(): return 2
         import ground_materials
-        return ground_materials.asphalt_shade(float(lum[m][c == 1].mean()))
+        return ground_materials.mesh_shade(float(lum[m][c == 1].mean()))
     pavement.runway_surface = runway_surface
     classify.pavement = pavement
     return classify

@@ -63,6 +63,25 @@ class GlassOverlapTest(unittest.TestCase):
         self.assertEqual((n, len(a[2]), len(b[2])), (2, 0, 6))
 
 
+class BarsInThePane(unittest.TestCase):
+    """EFHK (owner 2026-12-31): slim bars in the plane of a wide pane miss the pane's middle; solid dark panes were never looked at"""
+    def _pack(self, z):
+        d = Path(tempfile.mkdtemp()); g, s = d / f'T_{H}_GlassA.obj', d / f'T_{H}_Slats.obj'
+        g.write_text('\n'.join(_obj([(0, 0, 10, 5, 0)]))); s.write_text('\n'.join(l for l in _obj([(1, 0, 1.1, 5, z)]) if l != 'ATTR_blend'))
+        xp_rules._listing.cache_clear() if hasattr(xp_rules._listing, 'cache_clear') else None
+        return g
+
+    def z(self, L): return abs(xp_rules._tris(L)[0][:, 2]).max()
+
+    def test_see_through(self):
+        for z, moved in ((0, True), (.3, False)):
+            g = self._pack(z); files = {g: g.read_text().splitlines()}; n = xp_rules._separate_from_opaque(files, g.parent)
+            self.assertEqual(n > 0, moved); self.assertAlmostEqual(self.z(files[g]), .04 if moved else 0, 3)
+
+    def test_solid(self):
+        g = self._pack(0); self.assertGreater(xp_rules._set_back([g]), 0); self.assertAlmostEqual(self.z(g.read_text().splitlines()), .04, 3)
+
+
 class HalfWindows(unittest.TestCase):
     def test_both_halves_of_a_window_are_alike(self):
         # 12 windows of an empty shell; something stands behind one half of the first

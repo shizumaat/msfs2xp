@@ -67,10 +67,12 @@ class TestNormalMetalness(unittest.TestCase):
         self.assertEqual(px[:2], (100, 106))
 
     def test_indoor_metal_is_no_mirror(self):
-        """KPDX's polished steel posts: metal indoors gets at most the gloss of X-Plane's own terminals, the rest keeps its own"""
+        """KPDX's polished steel posts: metal indoors gets at most the gloss of X-Plane's own terminals, and the rest
+        (EFHK's ceilings, 2026-12-31) no more than X-Plane mirrors the screen in"""
         C = sys.modules["mesh_convert.convert"]
         self.assertEqual(C.metal_gloss_cap({"name": "kpdx_nxt_b_int04"}), 0.60)
         self.assertEqual(C.metal_gloss_cap({"name": "steel"}, "kpdx_terminal_int_c_LOD0"), 0.60)
+        self.assertEqual(C.metal_gloss_cap({"name": "MK_EFHK_VT_Ceiling_Terminal_01"}, "TERM_04_Structure"), 0.60)
         self.assertIsNone(C.metal_gloss_cap({"name": "painted_steel"}, "kpdx_hangar"))
         with tempfile.TemporaryDirectory() as td:
             Image.new("RGB", (2, 1), (128, 128, 255)).save(Path(td) / "n.png")
@@ -80,7 +82,7 @@ class TestNormalMetalness(unittest.TestCase):
             name = C.make_normal_metalness(td, "n.png", "c.png", 1.0, 1.0, metal_gloss=0.6)
             self.assertNotEqual(name, C.make_normal_metalness(td, "n.png", "c.png", 1.0, 1.0))
             im = Image.open(Path(td) / name)
-            self.assertEqual((im.getpixel((0, 0))[3], im.getpixel((1, 0))[3]), (153, 215))
+            self.assertEqual((im.getpixel((0, 0))[3], im.getpixel((1, 0))[3]), (153, 102))
 
     def test_window_frames_are_not_glass(self):
         C = sys.modules["mesh_convert.convert"]

@@ -87,6 +87,12 @@ def asphalt_shade(lum):
     return 1
 
 
+def mesh_shade(lum):
+    """asphalt_shade() for a pavement mesh's own texture times its tint (mean 0..255): plain Asphalt starts later, since it reads lighter
+    in the sim than its mean says. EFHK (owner 2026-12-31, "very light asphalt still"): runways 111, taxiways and shoulders 122."""
+    return 27 if lum is not None and 90 < lum <= 117 else asphalt_shade(lum)
+
+
 # X-Plane 12's own pavement textures: {mean luminance: apt.dat code}
 XP_ASPHALT = {129: 20, 110: 1, 91: 27, 64: 31, 47: 35}             # Asphalt L, Asphalt, D, D2, D3
 XP_CONCRETE = {180: 50, 145: 2, 125: 55, 101: 56}                  # Concrete L, Concrete, D, D Dirty

@@ -5,7 +5,8 @@ LPPT 23 % of all surface). X-Plane's OBJ has no vertex colour. Nearly every face
 covers 0.4 % of LIRF's surface and 0.2 % of LPPT's), so split() sorts a material's triangles into a few shades and gives each a
 copy of the material with the shade in its baseColorFactor, which the converter already bakes into a texture copy.
 
-Ground layers are left alone: ground_bake reads their colours per vertex. Blended materials too (glass, decals)."""
+Ground layers are left alone: ground_bake reads their colours per vertex. Blended materials too (decals), but for untextured glass,
+whose tint is painted there (_tinted_glass)."""
 import numpy as np
 
 from .lod_sheet import _add, _prims
@@ -55,18 +56,40 @@ def _shades(c, area):
     return out
 
 
+# Glass (owner 2026-12-31, EFHK: "most glass seems nearly completely transparent"): MSFS darkens what is behind a pane by its tint,
+# and MK-STUDIOS paints it on the vertices of one white 15 % material: (.08, .20, .20) is a wall of dark green glass. X-Plane only
+# has colour and opacity: the pane hides what the tint takes away, in the tint's own hue. Vertex alpha says how much of it counts.
+GLASS_TOP, GLASS_MOST, CLEAR = 64 / 255, 0.95, 0.9          # the pane's brightest channel (sRGB), most opaque, and the tint that is none
+LUMA = np.array([.2126, .7152, .0722])
+
+
+def _is_tinted_kind(m):
+    return (m.get("alphaMode") == "BLEND" and "baseColorTexture" not in (m.get("pbrMetallicRoughness") or {})
+            and any("glass" in k.lower() for k in (m.get("extensions") or {})))
+
+
+def _glass_shades(c, area):
+    """each triangle's glass (r, g, b linear, opacity) from its painted (r, g, b, a); opacity 0: as the material says"""
+    hide = np.clip(c[:, 3], 0, 1) * (1 - c[:, :3] @ LUMA); s = _seen(c[:, :3]); top = s.max(1, keepdims=True)
+    hue = np.where(top > 1e-3, s / np.maximum(top, 1e-3), 1.0)          # black glass has no hue: grey
+    out = np.c_[_linear((hue * 10).round() / 10 * GLASS_TOP), np.minimum((hide * 10).round() / 10, GLASS_MOST)]
+    out[hide < 1 - CLEAR] = [1, 1, 1, 0]
+    return out
+
+
 def split(gltf, buffers, world, read):
     """Give shaded triangles materials of their own, in place. Returns how many materials were added."""
     mats = gltf.get("materials") or []; jobs = {}; seen = set(); pos, col = {}, {}
     for W, p in _prims(gltf, world):
         i, m = p["attributes"].get("COLOR_0"), p.get("material")
-        if i is None or m is None or m >= len(mats) or id(p) in seen or mats[m].get("alphaMode") == "BLEND":
+        if i is None or m is None or m >= len(mats) or id(p) in seen or (
+                mats[m].get("alphaMode") == "BLEND" and not _is_tinted_kind(mats[m])):
             continue
         seen.add(id(p)); a = p["attributes"]["POSITION"]
         if a not in pos:
             pos[a] = read(gltf, buffers, a)
         if i not in col:
-            col[i] = np.clip(np.nan_to_num(_colours(gltf, buffers, read, i)[:, :3], nan=1.0), 0, 1)
+            col[i] = np.clip(np.nan_to_num(_colours(gltf, buffers, read, i), nan=1.0), 0, 1)
         e = (p.get("extras") or {}).get("ASOBO_primitive") or {}
         I = read(gltf, buffers, p["indices"]).astype(np.int64).reshape(-1); s = e.get("StartIndex", 0)
         I = I[s:s + e["PrimitiveCount"] * 3] if "PrimitiveCount" in e else I[s:]
@@ -74,25 +97,31 @@ def split(gltf, buffers, world, read):
         if not len(T) or T.max() + base >= min(len(pos[a]), len(col[i])):
             continue
         V = pos[a][T + base] @ W[:3, :3].T + W[:3, 3]
-        if np.ptp(V[:, :, 1]) < GROUND_M:
+        glass = _is_tinted_kind(mats[m])
+        if np.ptp(V[:, :, 1]) < GROUND_M and not glass:
             continue
         area = np.linalg.norm(np.cross(V[:, 1] - V[:, 0], V[:, 2] - V[:, 0]), axis=1) / 2
-        jobs.setdefault(m, []).append((p, T, base, col[i][T + base].mean(1), area))
+        c = col[i] if col[i].shape[1] > 3 else np.c_[col[i], np.ones(len(col[i]))]
+        jobs.setdefault(m, []).append((p, T, base, c[T + base].mean(1)[:, :4 if glass else 3], area))
     added = 0
     for m, parts in jobs.items():
-        A = np.concatenate([x[4] for x in parts]); S = _shades(np.vstack([s for *_, s, _ in parts]), A)
+        A = np.concatenate([x[4] for x in parts]); glass = _is_tinted_kind(mats[m])
+        S = (_glass_shades if glass else _shades)(np.vstack([s for *_, s, _ in parts]), A); plain = lambda u: (u[:3] == 1).all()
+        near = (lambda u: u[..., 3:] * 4) if glass else _seen          # glass: how much it hides comes first, not its hue
         U, inv = np.unique(S, axis=0, return_inverse=True); inv = inv.reshape(-1); w = np.bincount(inv, weights=A)
         big = [k for k in np.argsort(-w) if w[k] >= max(min(LEAST_M2, SMALL_SHARE * w.sum()), LEAST_SHARE * w.sum())][:MAX_SHADES]
-        if not big or (len(big) == 1 and (U[big[0]] == 1).all()):
+        if not big or (len(big) == 1 and plain(U[big[0]])):
             continue
-        to = np.array([big[int(np.abs(_seen(U[big]) - _seen(u)).sum(1).argmin())] for u in U]); lab = to[inv]; mat_of = {}
+        to = np.array([big[int(np.abs(near(U[big]) - near(u)).sum(-1).argmin())] for u in U]); lab = to[inv]; mat_of = {}
         for k in big:
-            if (U[k] == 1).all():
+            if plain(U[k]):
                 mat_of[k] = m; continue
             c = dict(mats[m]); pbr = dict(c.get("pbrMetallicRoughness") or {}); f = list(pbr.get("baseColorFactor") or [1, 1, 1, 1])
-            pbr["baseColorFactor"] = [float(f[j] * U[k][j]) for j in range(3)] + [f[3] if len(f) > 3 else 1.0]
+            alpha = f[3] if len(f) > 3 else 1.0
+            pbr["baseColorFactor"] = [float(f[j] * U[k][j]) for j in range(3)] + [float(max(alpha, U[k][3])) if glass else alpha]
             c["pbrMetallicRoughness"] = pbr; c["name"] = f"{c.get('name') or 'material'}{TAG}" + "".join(
                 f"{round(x * 100):02d}" for x in (U[k][:1] if np.ptp(U[k]) == 0 else U[k]))
+            if glass: c["name"] = f"{mats[m].get('name') or 'material'}{TAG}" + "".join(f"{round(x * 255):02x}" for x in [*_seen(U[k][:3]), U[k][3]])
             mats.append(c); mat_of[k] = len(mats) - 1; added += 1
         at = 0
         for p, T, base, s, _ in parts:

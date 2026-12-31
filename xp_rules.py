@@ -913,6 +913,19 @@ def _move_tris(L, by):
 COPLANAR_M, SEPARATE_M = 0.02, 0.04
 
 
+def _bar_in_pane(T, n, flat):
+    """does the middle of an opaque triangle lie on pane T (normal n), in its plane? Slim bars across a large pane miss the pane's own
+    middle (EFHK, owner 2026-12-31 "still flickering": 94 m2 of slats on one terminal)."""
+    C, N = flat; e, f = T[1] - T[0], T[2] - T[0]; lo, hi = T.min(0) - COPLANAR_M, T.max(0) + COPLANAR_M
+    k = np.flatnonzero(((C >= lo) & (C <= hi)).all(1))
+    if not len(k): return False
+    r = C[k] - T[0]; k = (np.abs(N[k] @ n) >= .995) & (np.abs(r @ n) <= COPLANAR_M); r = r[k]
+    ee, ef, ff, re, rf = e @ e, e @ f, f @ f, r @ e, r @ f; den = ee * ff - ef * ef
+    if not len(r) or abs(den) < 1e-12: return False
+    v, w = (ff * re - ef * rf) / den, (ee * rf - ef * re) / den
+    return bool(((v > .001) & (w > .001) & (v + w < .999)).any())
+
+
 def _separate_from_opaque(files, obj_dir):
     """Glass panes lying in the same plane as an opaque surface of their model (FSimStudios CYYC: 'Glass_Main' drawn exactly on
     the alpha-cut 'WindowFrames', 715 m2 of clerestory band) z-fight: the frames flicker through the glass. Such a pane's corners
@@ -945,6 +958,7 @@ def _separate_from_opaque(files, obj_dir):
         uk, inv = np.unique(K, axis=0, return_inverse=True); inv = inv.ravel()
         order = np.argsort(inv, kind='stable'); parts = np.split(order, np.flatnonzero(np.diff(inv[order])) + 1)
         packed = {tuple(int(x) for x in uk[inv[g[0]]]): (T[g], N[g]) for g in parts}
+        flat = T.mean(1), N
         for p in ps:
             L = files[p]
             V, spans, I = _tris(L)
@@ -955,10 +969,10 @@ def _separate_from_opaque(files, obj_dir):
                     if max(t) >= len(V): continue
                     T = V[t]; n = np.cross(T[1] - T[0], T[2] - T[0]); a = np.linalg.norm(n)
                     if a < 1e-9: continue
-                    n = n / a; c = T.mean(0); cell = tuple((c // 2).astype(int)); hit = False
+                    n = n / a; c = T.mean(0); cell = tuple((c // 2).astype(int)); hit = _bar_in_pane(T, n, flat)
                     near = [packed[k] for k in ((cell[0] + dx, cell[1] + dy, cell[2] + dz)
                                                 for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)) if k in packed]
-                    if near:
+                    if near and not hit:
                         UU = np.concatenate([u for u, _ in near]); UN = np.concatenate([un for _, un in near])
                         keep = (np.abs(UN @ n) >= 0.995 - 1e-6) & (np.abs(np.einsum('ij,ij->i', UN, c - UU[:, 0])) <= COPLANAR_M + 1e-6)
                         for U, un in zip(UU[keep], UN[keep]):
@@ -2567,6 +2581,14 @@ def _first_look(p):
     return int(solid), [l.split(None, 1)[1].split('/')[-1] for l in L if l.startswith('TEXTURE_LIT ')], found
 
 
+def _set_back(ps):
+    """The solid panes of one building piece (dark glass drawn as a solid sheet) moved off the bars in their plane, as see-through ones"""
+    files = {p: p.read_text(errors='replace').splitlines() for p in ps}; was = dict(files); n = _separate_from_opaque(files, ps[0].parent)
+    for p in ps:
+        if files[p] is not was[p]: p.write_text('\n'.join(files[p]) + '\n')
+    return n
+
+
 def _mark(p):
     L = p.read_text(errors='replace').splitlines()
     if not any(l.startswith(MARK) for l in L[:6]):
@@ -2726,10 +2748,11 @@ def _apply(pack, log):
     _write_glass_textures(tex_dir); _covers.clear(); _furnished.clear(); _centres.clear(); _looks.clear()
     shafts = _drop_light_shafts(obj_dir, tex_dir)
     if shafts: log(f'XP rules: {shafts} object(s) that paint light shafts in the air dropped.', 'info')
-    glass = inner = solid = 0; lit_used = {}; looks = {}; pieces = {}
+    glass = inner = solid = 0; lit_used = {}; looks = {}; pieces = {}; sheets = {}
     files = sorted(obj_dir.glob('*.obj'))
     for p, (is_solid, lits, look) in zip(files, finish_pool.each(_first_look, [(p,) for p in files])):
         solid += is_solid
+        if is_solid and _piece(p) and GLASS_NAME_RE.search(p.name) and not look: sheets.setdefault(_piece(p), []).append(p)
         for l in lits: lit_used.setdefault(l, []).append((p, 0))
         if look:
             looks[p] = look; pieces.setdefault(_piece(p) or p, []).append(p)
@@ -2738,6 +2761,7 @@ def _apply(pack, log):
     overlaps = separated = 0
     for key, (o, m, n, k, top) in zip(pieces, finish_pool.each(_glaze, jobs, least=4)):
         overlaps += o; separated += m; glass += n; inner += k; _covers.update(top)
+    separated += sum(finish_pool.each(_set_back, [(ps,) for ps in sheets.values()], least=4))
     finish_pool.each(_mark, [(p,) for p in files if p not in glass_files])
     decks = sum(finish_pool.each(_hard_decks, [(p,) for p in files if BRIDGE_RE.search(p.name)]))
     giants = _drop_giant_sheets_all(files)

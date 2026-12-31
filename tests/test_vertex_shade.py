@@ -64,5 +64,30 @@ class Shade(unittest.TestCase):
         self.assertEqual(run([(.4, .4, .4)], mode="BLEND")[0], 0); self.assertEqual(run([(.4, .4, .4)], flat=True)[0], 0)
 
 
+class TintedGlass(unittest.TestCase):
+    """EFHK (owner 2026-12-31): the glass tint is painted on the vertices of one white 15 % material"""
+    def run_(self, colours, a, textured=False):
+        g, b = model(colours, mode="BLEND"); m = g["materials"][0]
+        m["extensions"] = {"ASOBO_material_kitty_glass": {}}; m["pbrMetallicRoughness"] = {"baseColorFactor": [1, 1, 1, .15]}
+        if textured: m["pbrMetallicRoughness"]["baseColorTexture"] = {"index": 0}
+        c = np.repeat(np.array([[*x, y] for x, y in zip(colours, a)], "<f2"), 4, 0)
+        g["accessors"][2] = dict(lod_sheet._add(g, b, c, "VEC4"), componentType=5123)
+        n = vertex_shade.split(g, b, {0: np.eye(4)}, mc.read_accessor)
+        return n, [g["materials"][p["material"]]["pbrMetallicRoughness"]["baseColorFactor"] for p in g["meshes"][0]["primitives"]]
+
+    def test_dark_green_glass_hides_and_keeps_its_hue(self):
+        n, (f,) = self.run_([(.08, .2, .2)] * 2, [1, 1]); self.assertEqual(n, 1); self.assertAlmostEqual(f[3], .8, 1)
+        s = vertex_shade._seen(np.array(f[:3])) * 255; self.assertAlmostEqual(s.max(), 64, delta=1); self.assertLess(s[0], s[1] - 15)
+
+    def test_clear_panes_stay_as_they_are(self):
+        for c, a in (((.2, .47, .47), .01), ((1, 1, 1), 1)): self.assertEqual(self.run_([c] * 2, [a, a]), (0, [[1, 1, 1, .15]]))
+
+    def test_both_in_one_material(self):
+        n, f = self.run_([(.08, .2, .2), (.2, .47, .47)], [1, .01]); self.assertEqual(n, 1); self.assertEqual(sorted(round(x[3], 2) for x in f), [.15, .8])
+
+    def test_black_glass_is_grey_and_a_texture_speaks_for_itself(self):
+        _, (f,) = self.run_([(0, 0, 0)] * 2, [1, 1]); self.assertEqual(len(set(np.round(f[:3], 4))), 1); self.assertAlmostEqual(f[3], .95)
+        self.assertEqual(self.run_([(0, 0, 0)] * 2, [1, 1], True)[0], 0)
+
 if __name__ == "__main__":
     unittest.main()

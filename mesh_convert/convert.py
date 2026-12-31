@@ -1493,12 +1493,17 @@ def casts_no_shadow(mat, model_name=""):
 
 
 INDOOR_METAL_GLOSS = 0.60       # the gloss of the metal on X-Plane's own terminals (terminals_1_NML)
+INDOOR_GLOSS = 0.40             # ... and the most for everything else in there (its own: half of it under .18)
+_ROOM = re.compile(r"ceiling|floor", re.I)
 
 
 def metal_gloss_cap(mat, model_name=""):
     """fork: the most gloss a metal surface indoors gets, or None. An X-Plane room is lit by many spill lights, and each
-    draws its own highlight on smooth metal: KPDX's steel posts (metal 1, gloss 0.84) blinded at night (owner 2026-12-20)."""
-    return INDOOR_METAL_GLOSS if _INDOORS.search(f"{model_name} {mat.get('name') or ''}") else None
+    draws its own highlight on smooth metal: KPDX's steel posts (metal 1, gloss 0.84) blinded at night (owner 2026-12-20).
+    What is not metal gets INDOOR_GLOSS there: X-Plane mirrors the picture on the screen in anything smoother than some gloss, and
+    indoors, where most of the room is off the screen, that is a jagged flickering patch (EFHK's ceilings, .68; owner 2026-12-31)."""
+    name = mat.get("name") or ""
+    return INDOOR_METAL_GLOSS if _INDOORS.search(f"{model_name} {name}") or _ROOM.search(name) else None
 
 
 _SOLID_FRAME = re.compile(r"frame|mullion", re.I)
@@ -1550,7 +1555,7 @@ def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor,
     m8, r8 = int(round(metallic_factor * 255)), int(round(roughness_factor * 255))
     normal_scale = max(0.0, min(float(normal_scale), 4.0))
     scale_tag = "" if abs(normal_scale - 1.0) < 1e-3 else f"s{int(round(normal_scale * 100))}"
-    gloss_tag = "" if metal_gloss is None else f"g{int(round(metal_gloss * 100))}"
+    gloss_tag = "" if metal_gloss is None else f"g{int(round(metal_gloss * 100))}i{int(round(INDOOR_GLOSS * 100))}"
     new_name = f"{Path(normal_name).stem}{comp_tag}_m{m8}r{r8}{scale_tag}{gloss_tag}_nm.png"
     new_path = textures_dir / new_name
     with _TEXTURE_LOCK:
@@ -1586,7 +1591,7 @@ def make_normal_metalness(textures_dir, normal_name, comp_name, metallic_factor,
         out[..., 3] = 255 - r8
     if metal_gloss is not None:
         metal = out[..., 2] >= 128
-        out[..., 3][metal] = np.minimum(out[..., 3][metal], int(round(metal_gloss * 255)))
+        out[..., 3] = np.minimum(out[..., 3], np.where(metal, int(round(metal_gloss * 255)), int(round(INDOOR_GLOSS * 255))).astype(np.uint8))
     try:
         temp_path = new_path.with_name(f"{new_name}.tmp_{_unique_suffix()}")
         Image.fromarray(out, "RGBA").save(temp_path, "PNG", compress_level=PNG_LEVEL)
@@ -3446,6 +3451,8 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                                     _rough *= _mean_green(textures_dir / _comp)
                             if not builder.normal_texture_name:
                                 builder.shiny = max(0.0, min(1.0, 1.0 - _rough))
+                                if not builder.is_glass and metal_gloss_cap(mat, glb_path.stem) is not None:
+                                    builder.shiny = min(builder.shiny, INDOOR_GLOSS)
 
                         if not builder.texture_name:
                             guess_stem = clean_texture_stem(raw_mat_name)
