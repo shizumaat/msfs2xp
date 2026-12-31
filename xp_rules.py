@@ -716,9 +716,20 @@ def _drop_giant_sheets_all(paths):
 
 BRIDGE_RE = re.compile(r'(?<!jet)bridge(?!beam)', re.I)
 DECK_NY, DECK_Y = 0.85, 1.0      # an upward face (normal y) at least this high above the object's base is a deck
+THIN_BRIDGE_M, THIN_DECK_Y = 3.0, 0.5      # a bridge no thicker than this that reaches below its own zero: a deck is this far above its lowest point
 
 
-def _hard_decks(path):
+def _thin_bridges(paths):
+    """{file: height its decks lie above} for the parts of thin bridges placed at road level (KPHX 42nd Street, 2 m thick: every deck is
+    under DECK_Y, so none was hard)"""
+    span = {}
+    for p in paths:
+        with open(p, errors='replace') as f: y = [float(l.split()[2]) for l in f if l.startswith('VT')]
+        if y: lo, hi, ps = span.get(_piece(p) or p, (0, -9e9, [])); span[_piece(p) or p] = (min(lo, min(y)), max(hi, max(y)), ps + [p])
+    return {p: lo + THIN_DECK_Y for lo, hi, ps in span.values() if lo < -.3 and hi - lo <= THIN_BRIDGE_M for p in ps}
+
+
+def _hard_decks(path, above=DECK_Y):
     """Bridges: their up-facing faces above ground become hard concrete (ATTR_hard), so aircraft and vehicles roll on
     the deck instead of falling through to the terrain. Returns the number of deck triangles."""
     L = path.read_text(errors='replace').splitlines()
@@ -732,13 +743,13 @@ def _hard_decks(path):
         elif not V: head.append(l)
         else: body.append(l)
     if not V: return 0
-    V = np.array(V); y0 = 0.0; NI, out, n = [], [], 0    # msfs2xp objects keep their origin on the ground
+    V = np.array(V); NI, out, n = [], [], 0    # msfs2xp objects keep their origin on the ground
     for l in body:
         w = l.split()
         if w[:1] != ['TRIS']: out.append(l); continue
         st, cnt = int(w[1]), int(w[2]); T = np.array(I[st:st + cnt], np.int64).reshape(-1, 3)   # none left when the glass step dropped them all (LIRF)
-        ny = V[T, 4].mean(1); hy = V[T, 1].min(1) - y0
-        deck = (ny > DECK_NY) & (hy > DECK_Y)
+        ny = V[T, 4].mean(1); hy = V[T, 1].min(1)
+        deck = (ny > DECK_NY) & (hy > above)
         for grp, hard in ((T[~deck], False), (T[deck], True)):
             if not len(grp): continue
             a = len(NI); NI += grp.reshape(-1).tolist()
@@ -2776,7 +2787,8 @@ def _apply(pack, log):
         overlaps += o; separated += m; glass += n; inner += k; _covers.update(top)
     separated += sum(finish_pool.each(_set_back, [(ps,) for ps in sheets.values()], least=4))
     finish_pool.each(_mark, [(p,) for p in files if p not in glass_files])
-    decks = sum(finish_pool.each(_hard_decks, [(p,) for p in files if BRIDGE_RE.search(p.name)]))
+    bridges = [p for p in files if BRIDGE_RE.search(p.name)]; thin = _thin_bridges(bridges)
+    decks = sum(finish_pool.each(_hard_decks, [(p, thin.get(p, DECK_Y)) for p in bridges]))
     giants = _drop_giant_sheets_all(files)
     kept = dimmed = dropped = 0
     indoors = {n: [r for r in refs if INDOORS_RE.search(r[0].stem)] for n, refs in lit_used.items()}

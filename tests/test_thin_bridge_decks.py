@@ -1,5 +1,5 @@
 """KPHX (owner 2026-12-31): the road decks of thin bridges are solid; paving that lies on the ground is still draped"""
-import importlib, sys, unittest
+import importlib, sys, tempfile, unittest
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +37,19 @@ class LiesOnABody(unittest.TestCase):
         self.assertFalse(self.ask(paving, quad(0, 0, 80, 3, -.5, up=False)))              # a kerb's underside along one edge
         self.assertFalse(self.ask(paving, quad(0, 0, 80, 16, -.05, up=False)))            # a sheet of two sides
         self.assertFalse(self.ask(paving, quad(0, 0, 80, 16, -9, up=False)))              # something far below
+
+
+class HardDecks(unittest.TestCase):
+    def test_thin_bridge_at_road_level(self):
+        import xp_rules
+        def obj(d, name, *ys):
+            v = [f'VT {x} {y} {z} 0 1 0 0 0' for y in ys for x, z in ((0, 0), (0, 9), (9, 9))]
+            p = Path(d) / name; p.write_text('\n'.join(['I', '800', 'OBJ', '', f'POINT_COUNTS {len(v)} 0 0 {len(v)}', *v, *(f'IDX {i}' for i in range(len(v))), f'TRIS 0 {len(v)}']) + '\n'); return p
+        h, g = 'a' * 32, 'b' * 32
+        with tempfile.TemporaryDirectory() as d:
+            deck, body, high = obj(d, f'BridgeEast5_{h}_Deck.obj', .9), obj(d, f'BridgeEast5_{h}_Roads.obj', -.97), obj(d, f'BridgeHigh_{g}_Deck.obj', .5, 6)
+            thin = xp_rules._thin_bridges([deck, body, high]); self.assertEqual(set(thin), {deck, body})
+            self.assertEqual([xp_rules._hard_decks(p, thin.get(p, xp_rules.DECK_Y)) for p in (deck, body, high)], [1, 0, 1])
 
 
 if __name__ == '__main__':
