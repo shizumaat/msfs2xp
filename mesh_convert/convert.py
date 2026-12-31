@@ -2492,6 +2492,28 @@ def _vertex_positions_are_subset(small_verts, big_verts, eps=0.05):
     return True
 
 
+def _triangles_are_covered(small, big, eps=0.05):
+    """True iff the triangles of `big` (a builder) cover every triangle of `small`: its middle and the points halfway from there to its
+    corners lie on one of them, however the panes are cut into triangles. Shared corners alone say nothing: in a facade of windows of
+    two tints each pane's corners are its neighbours' too, and EFHK's Finnair hangar lost all its dark ones (owner 2026-12-30)."""
+    def tris(b):
+        T = np.asarray(b.vertices, float)[:, :3][np.asarray(b.indices, int).reshape(-1, 3)]
+        n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); a = np.linalg.norm(n, axis=1); k = a > 1e-6
+        return T[k], n[k] / a[k][:, None]
+    (S, _), (Q, n) = tris(small), tris(big)
+    if not len(S) or not len(Q):
+        return False
+    c = S.mean(1); P = np.concatenate([c[:, None], (c[:, None] + S) / 2], 1).reshape(-1, 3)
+    e1, e2 = Q[:, 1] - Q[:, 0], Q[:, 2] - Q[:, 0]
+    d11, d12, d22 = (e1 * e1).sum(1), (e1 * e2).sum(1), (e2 * e2).sum(1); den = d11 * d22 - d12 * d12
+    for i in range(0, len(P), 256):
+        w = P[i:i + 256, None] - Q[None, :, 0]; a, b = (w * e1).sum(2), (w * e2).sum(2)
+        u, v = (d22 * a - d12 * b) / den, (d11 * b - d12 * a) / den
+        if not ((np.abs((w * n).sum(2)) < eps) & (u > -.02) & (v > -.02) & (u + v < 1.02)).any(1).all():
+            return False
+    return True
+
+
 def draw_distance_m(builders):
     """How far away a model stays drawn, from its size: 400 radii (it spans
     a few pixels there), 300 m to 20 km. Models 50 m and larger (half
@@ -3962,7 +3984,7 @@ def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.
                 _dup_small_key, _dup_small, _dup_big = _dup_key_b, _dup_b, _dup_a
             else:
                 _dup_small_key, _dup_small, _dup_big = _dup_key_a, _dup_a, _dup_b
-            if _vertex_positions_are_subset(_dup_small.vertices, _dup_big.vertices):
+            if _vertex_positions_are_subset(_dup_small.vertices, _dup_big.vertices) and _triangles_are_covered(_dup_small, _dup_big):
                 _dup_big.double_sided = True
                 _dup_dropped.add(_dup_small_key)
     for _dup_key in _dup_dropped:

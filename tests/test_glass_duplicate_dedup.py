@@ -123,6 +123,17 @@ class TestGlassDuplicateDedup(unittest.TestCase):
         objs = self._convert_two_blend_panes(span_a=(0, 4), span_b=(3, 7))
         self.assertEqual(len(objs), 2, f"expected both panes kept, got: {list(objs.keys())}")
 
+    def test_a_pane_with_its_neighbours_corners_is_kept(self):
+        """a window of another tint between two others: every corner of it is one of theirs, none of its glass is"""
+        import types
+        from mesh_convert.convert import _triangles_are_covered
+        q = lambda x: [(x, 0, 0), (x + 1, 0, 0), (x + 1, 2, 0), (x, 2, 0)]
+        b = lambda v, i: types.SimpleNamespace(vertices=v, indices=i)
+        two = b(q(0) + q(2), [(0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7)])
+        self.assertTrue(_vertex_positions_are_subset(q(1), two.vertices))
+        self.assertFalse(_triangles_are_covered(b(q(1), [(0, 1, 2), (0, 2, 3)]), two))
+        self.assertTrue(_triangles_are_covered(b(q(2), [(3, 1, 0), (3, 2, 1)]), two))      # reversed, cut along the other diagonal
+
     def test_opaque_duplicate_is_not_dropped(self):
         """This is scoped to BLEND materials only -- an OPAQUE duplicate
         (a different real-world situation, e.g. two coplanar opaque
