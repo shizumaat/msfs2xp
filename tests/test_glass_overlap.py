@@ -63,5 +63,18 @@ class GlassOverlapTest(unittest.TestCase):
         self.assertEqual((n, len(a[2]), len(b[2])), (2, 0, 6))
 
 
+class HalfWindows(unittest.TestCase):
+    def test_both_halves_of_a_window_are_alike(self):
+        # 12 windows of an empty shell; something stands behind one half of the first
+        L, _ = xp_rules._glass_obj(_obj([(k, 0, k + .9, 2, 0) for k in range(12)]))
+        out, _ = xp_rules._inner_panes(L, (6.0, -5.0), furnished=lambda c, way, y: c[0] < .4)
+        V, spans, I = xp_rules._tris(out); hide, day = None, 0
+        for l in out:
+            if l.startswith('ANIM_hide'): hide = l.split()[1]
+            elif l.startswith('ANIM_end'): hide = None
+            elif l.startswith('TRIS') and hide == '-90': day += int(l.split()[2])
+        self.assertEqual(day, 0); self.assertEqual(sum(n for _, _, n in spans), 72)
+
+
 if __name__ == '__main__':
     unittest.main()

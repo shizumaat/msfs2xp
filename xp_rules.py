@@ -291,6 +291,19 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None, kind='hotel', s
             cell = (int(np.floor(c[0] / SHELL_CELL_M)), int(np.floor(c[2] / SHELL_CELL_M)))
             a, b = tally.get(cell, (0, 0)); tally[cell] = (a + bool(f), b + 1)
         shell_cells = {cl for cl, (a, b) in tally.items() if b >= SHELL_MIN_PANES and a <= SHELL_MAX_FURNISHED * b}
+
+    def bare(t):
+        """nothing is modelled behind this triangle, in a cell of the facade that is an empty shell"""
+        nx, ny, nz = (sum(V[i][3 + j] for i in t) / 3 for j in range(3)); c = [sum(V[i][j] for i in t) / 3 for j in range(3)]
+        return (int(np.floor(c[0] / SHELL_CELL_M)), int(np.floor(c[2] / SHELL_CELL_M))) in shell_cells and abs(ny) <= 0.5 and \
+            furnished(c, (nx, nz) if inward_of(t) else (-nx, -nz), c[1]) is False
+
+    def long_edge(t):
+        q = [tuple(round(c, 2) for c in V[i][:3]) for i in t]
+        return tuple(sorted(max(((q[j], q[(j + 1) % 3]) for j in range(3)), key=lambda e: sum((a - b) ** 2 for a, b in zip(*e)))))
+
+    # both halves of a window alike: each was asked for itself, and EFHK's skylights were half solid, half see-through (2026-12-30)
+    solid_edges = {long_edge(I[k:k + 3]) for k in range(0, len(I) - 2, 3) if max(I[k:k + 3]) < nv and bare(I[k:k + 3])} if shell_cells else set()
     NI, out, n, no_cull, skip_end, seen = [], [], 0, False, False, set()
     for l in body:
         w = l.split()
@@ -315,8 +328,7 @@ def _inner_panes(lines, centre=None, cover=None, furnished=None, kind='hotel', s
             if shell and abs(ny) <= 0.5:
                 solid_t.append(t)
                 continue
-            if (int(np.floor(c[0] / SHELL_CELL_M)), int(np.floor(c[2] / SHELL_CELL_M))) in shell_cells and abs(ny) <= 0.5 and \
-                    furnished(c, (nx, nz) if inward else (-nx, -nz), c[1]) is False:
+            if abs(ny) <= 0.5 and solid_edges and long_edge(t) in solid_edges:
                 solid_t.append(t)
                 continue
             keep += t
