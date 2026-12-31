@@ -423,6 +423,23 @@ def _bake_square(tile_file, qe0, qn0, res, px, out):
     return True
 
 
+# X-Plane draws the pavement of apt.dat at 'taxiways 0', and layers at one level have no promised order: at 0 the baked stains lay under
+# EFHK's traced aprons, which looked freshly laid (owner 2026-12-31: "almost no dirt or staining at all"). ground_wash uses 2 and 3.
+OVER_PAVEMENT = 3
+
+
+def over_runways(polygons_dir, runways, log=print):
+    """Lift the bake over the runways too when the package paints every one itself: rubber and stains then show there. Where X-Plane
+    paints a runway its paint is part of the surface, and a layer over it would cover it. Returns the number of .pol files changed."""
+    if not runways or not all(getattr(r, 'painted', False) for r in runways): return 0
+    n, old = 0, f'LAYER_GROUP taxiways {OVER_PAVEMENT}\n'
+    for f in sorted(Path(polygons_dir).glob('ground_bake_*.pol')):
+        s = f.read_text(encoding='utf-8')
+        if old in s: f.write_text(s.replace(old, f'LAYER_GROUP runways {OVER_PAVEMENT}\n'), encoding='utf-8'); n += 1
+    if n: log(f'Ground bake: {n} texture(s) lifted over the runways, which the package paints itself.', 'info')
+    return n
+
+
 def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15, px=2048, log=print, skip=None, last=()):
     """last: stems drawn over all others. ground: {model stem: primitives}; placements: [(stem, lat, lon, hdg)].
     Writes textures and .pol files; returns {(tile_lat, tile_lon): [DSF polygon dicts]}"""
@@ -469,7 +486,7 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
         for (kx, kn), name, there in zip(squares, names, drawn):
             if not there: continue
             qe0, qn0 = kx * S, kn * S
-            pol = pol_writer.write_pol_for_texture(polygons_dir, name, layer_group='taxiways', size_m=S, px=px,
+            pol = pol_writer.write_pol_for_texture(polygons_dir, name, layer_group='taxiways', layer_offset=OVER_PAVEMENT, size_m=S, px=px,
                                                     centre=(tl_lat + (qn0 + S / 2) / m_lat, tl_lon + (qe0 + S / 2) / m_lon))
             # the square, clipped to the tile (squares are aligned with it, so clipping is a rectangle)
             ce0, ce1 = max(qe0, 0.0), min(qe0 + S, m_lon); cn0, cn1 = max(qn0, 0.0), min(qn0 + S, m_lat)

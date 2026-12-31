@@ -58,7 +58,10 @@ def _shades(c, area):
 
 # Glass (owner 2026-12-31, EFHK: "most glass seems nearly completely transparent"): MSFS darkens what is behind a pane by its tint,
 # and MK-STUDIOS paints it on the vertices of one white 15 % material: (.08, .20, .20) is a wall of dark green glass. X-Plane only
-# has colour and opacity: the pane hides what the tint takes away, in the tint's own hue. Vertex alpha says how much of it counts.
+# has colour and opacity: the pane hides what the tint takes away. Vertex alpha says how much of it counts. A painted colour is shown at
+# its own strength, as warm room light comes through it (ROOM): at a fixed dark level the panes read black (owner 2026-12-31: "not
+# nearly as green as in MSFS"), and X-Plane's panes mirror a blue sky where MSFS's show the room. Grey tints stay at GLASS_TOP.
+ROOM = np.array([1.0, .93, .78])
 GLASS_TOP, GLASS_MOST, CLEAR = 64 / 255, 0.95, 0.9          # the pane's brightest channel (sRGB), most opaque, and the tint that is none
 LUMA = np.array([.2126, .7152, .0722])
 
@@ -72,7 +75,9 @@ def _glass_shades(c, area):
     """each triangle's glass (r, g, b linear, opacity) from its painted (r, g, b, a); opacity 0: as the material says"""
     hide = np.clip(c[:, 3], 0, 1) * (1 - c[:, :3] @ LUMA); s = _seen(c[:, :3]); top = s.max(1, keepdims=True)
     hue = np.where(top > 1e-3, s / np.maximum(top, 1e-3), 1.0)          # black glass has no hue: grey
-    out = np.c_[_linear((hue * 10).round() / 10 * GLASS_TOP), np.minimum((hide * 10).round() / 10, GLASS_MOST)]
+    grey = (np.ptp(hue, axis=1) < .1)[:, None]
+    rgb = np.where(grey, (hue * 10).round() / 10 * GLASS_TOP, (_seen(c[:, :3] * ROOM) * 32).round() / 32)
+    out = np.c_[_linear(rgb), np.minimum((hide * 10).round() / 10, GLASS_MOST)]
     out[hide < 1 - CLEAR] = [1, 1, 1, 0]
     return out
 
@@ -107,7 +112,7 @@ def split(gltf, buffers, world, read):
     for m, parts in jobs.items():
         A = np.concatenate([x[4] for x in parts]); glass = _is_tinted_kind(mats[m])
         S = (_glass_shades if glass else _shades)(np.vstack([s for *_, s, _ in parts]), A); plain = lambda u: (u[:3] == 1).all()
-        near = (lambda u: u[..., 3:] * 4) if glass else _seen          # glass: how much it hides comes first, not its hue
+        near = (lambda u: np.concatenate([_seen(u[..., :3]), u[..., 3:] * 4], -1)) if glass else _seen          # glass: how much it hides comes first
         U, inv = np.unique(S, axis=0, return_inverse=True); inv = inv.reshape(-1); w = np.bincount(inv, weights=A)
         big = [k for k in np.argsort(-w) if w[k] >= max(min(LEAST_M2, SMALL_SHARE * w.sum()), LEAST_SHARE * w.sum())][:MAX_SHADES]
         if not big or (len(big) == 1 and plain(U[big[0]])):

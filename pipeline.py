@@ -3743,6 +3743,9 @@ def _run_pipeline(opts, hooks):
                 import draped_ground
                 if not any(r.painted for r in native_airport_layout.runways):          # not marked with the material ground above
                     draped_ground.mark_painted_runways(dsf_tiles, obj_dir, native_airport_layout.runways, log=hooks.log)
+                if opts.ground_bake:
+                    import ground_bake
+                    ground_bake.over_runways(obj_dir.parent / "polygons", native_airport_layout.runways, log=hooks.log)
                 if opts.exclude_outside_photos:
                     draped_ground.clip_outside_photos(
                         dsf_tiles, obj_dir, apt_native.written_boundary(native_airport_layout, airport_boundary_points), log=hooks.log)

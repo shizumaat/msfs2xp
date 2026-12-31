@@ -77,7 +77,7 @@ class TintedGlass(unittest.TestCase):
 
     def test_dark_green_glass_hides_and_keeps_its_hue(self):
         n, (f,) = self.run_([(.08, .2, .2)] * 2, [1, 1]); self.assertEqual(n, 1); self.assertAlmostEqual(f[3], .8, 1)
-        s = vertex_shade._seen(np.array(f[:3])) * 255; self.assertAlmostEqual(s.max(), 64, delta=1); self.assertLess(s[0], s[1] - 15)
+        s = vertex_shade._seen(np.array(f[:3])) * 255; self.assertAlmostEqual(s[1], 120, delta=8); self.assertLess(s[0], s[1] - 30); self.assertLess(s[2], s[1])
 
     def test_clear_panes_stay_as_they_are(self):
         for c, a in (((.2, .47, .47), .01), ((1, 1, 1), 1)): self.assertEqual(self.run_([c] * 2, [a, a]), (0, [[1, 1, 1, .15]]))

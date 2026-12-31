@@ -79,5 +79,18 @@ class StackedGround(unittest.TestCase):
         b = (d / 'b' / Path(pol_writer.write_pol_for_texture(d / 'b', 'g.png')).name).read_text(); self.assertIn('SCALE 1 1', b); self.assertNotIn('LOAD_CENTER', b)
 
 
+class BakeOverPavement(unittest.TestCase):
+    def test_lifted_over_runways_only_when_the_package_paints_them_all(self):
+        import tempfile, types
+        from pathlib import Path
+        import ground_bake as G
+        rw = lambda p: types.SimpleNamespace(painted=p)
+        for runways, group in (([rw(True), rw(True)], 'runways'), ([rw(True), rw(False)], 'taxiways'), ([], 'taxiways')):
+            with tempfile.TemporaryDirectory() as d:
+                f = Path(d) / 'ground_bake_x.pol'; f.write_text(f'A\nLAYER_GROUP taxiways {G.OVER_PAVEMENT}\nSCALE 1 1\n')
+                G.over_runways(d, runways, log=lambda *a: None)
+                self.assertIn(f'LAYER_GROUP {group} {G.OVER_PAVEMENT}\n', f.read_text())
+
+
 if __name__ == '__main__':
     unittest.main()
