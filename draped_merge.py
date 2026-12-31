@@ -389,7 +389,7 @@ def _is_pavement_detail(texture, name=""):
                 and not _is_marking_model([n]))
 
 
-_SHEET_SPAN_M = 500.0
+_SHEET_SPAN_M, _SHEET_SAME_DEG = 500.0, 2e-5      # one placement: within about 2 m
 
 
 def _sheet_levels(members):
@@ -400,7 +400,7 @@ def _sheet_levels(members):
         if h is None or not len(ir.positions):
             continue
         if float(np.ptp(np.asarray(ir.positions)[:, [0, 2]], axis=0).max()) >= _SHEET_SPAN_M:
-            out.append(((round(e["lat"], 5), round(e["lon"], 5)), float(h)))
+            out.append(((float(e["lat"]), float(e["lon"])), float(h)))
     return out
 
 
@@ -412,7 +412,8 @@ def _sheet_order(levels_by_fam, cutout=()):
     at = {}
     for f, lv in levels_by_fam.items():
         for place, h in lv:
-            at.setdefault(place, {}).setdefault(f, []).append(h)
+            key = next((q for q in at if max(abs(q[0] - place[0]), abs(q[1] - place[1])) <= _SHEET_SAME_DEG), place)
+            at.setdefault(key, {}).setdefault(f, []).append(h)
     best = max(at.values(), key=len, default={})
     return {f: (round(max(hs) / 0.0005), f in cutout) for f, hs in best.items()} if len(best) > 1 else {}
 

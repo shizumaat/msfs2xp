@@ -63,8 +63,8 @@ class TestMarkingStack(unittest.TestCase):
         self.assertEqual(D._rank_markings(area, {'a': 0.0, 'b': 12.0}), ['b', 'a'])
 
     def test_airport_wide_sheets_keep_the_authors_heights(self):
-        at = (60.32052, 24.95669)
-        lv = {'panels': [(at, 1.936)], 'lines': [(at, 1.387), (at, 1.936)], 'letters': [(at, 3.999)], 'logo': []}
+        at, near = (60.3205150, 24.9566871), (60.3205147, 24.9566866)      # EFHK's own points, 4 cm apart
+        lv = {'panels': [(near, 1.936)], 'lines': [(at, 1.387), (near, 1.936)], 'letters': [(at, 3.999)], 'logo': []}
         sheets = D._sheet_order(lv, {'lines', 'letters'})
         area = {'letters': 9e5, 'panels': 8e5, 'lines': 1e5, 'logo': 5.0}
         self.assertEqual(D._rank_markings(area, {}, sheets), ['panels', 'lines', 'letters', 'logo'])
