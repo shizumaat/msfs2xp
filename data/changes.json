@@ -216,7 +216,8 @@
   {
    "seq": 31,
    "feature": "far_models",
-   "text": "Floors, ceilings and walls inside buildings no longer flicker between their picture and a plain copy meant for far away."
+   "text": "Floors, ceilings and walls inside buildings no longer flicker between their picture and a plain copy meant for far away.",
+   "maybe": true
   },
   {
    "seq": 32,
