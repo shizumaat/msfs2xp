@@ -233,6 +233,11 @@
    "seq": 34,
    "feature": "far_models",
    "text": "Floodlights on buildings keep shining when the building switches to its lighter version."
+  },
+  {
+   "seq": 35,
+   "feature": "far_models",
+   "text": "Buildings and vehicles switch to lighter versions only where the change is hardly seen, in the colours of the close-up model."
   }
  ],
  "builds": {

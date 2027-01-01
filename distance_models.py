@@ -25,7 +25,6 @@ MIN_M, MIN_RADII = 50.0, 3.0      # never nearer than this
 MAX_RADIUS_M = 800.0      # larger ones are ground or line work (EFHK: 3,500 m); its terminals reach 575 m
 LEAST_TRIS, LEAST_GAIN = 600, 0.55       # worth an object of its own: the near level this heavy, the far one this much lighter
 USUAL_SIZES = (40.0, 20.0, 10.0, 5.0, 2.0)      # where a package names none (iniBuilds leaves them all 0)
-LEAST_SAVED, NEXT = 1000, 1.25          # a further level, this many times farther out than the one before, saves this many triangles: it may cost a draw call
 LEAST_SHARE = 0.02        # a level with less than this is a placeholder
 _SKIP = ("KHR_animation", "animations", "skins")
 
@@ -82,9 +81,9 @@ def sizes(min_sizes, levels):
 
 
 def plan(st, min_sizes, near=0):
-    """[(level, metres)], nearest first: every coarser level worth drawing and where it takes over from the one before. st: stats()
-    per level; near: the level converted for close up. One level alone left EFHK's tractors at 6,576 triangles to the horizon, where
-    the package has 420 (owner 2027-01-01: 20 frames a second)."""
+    """[(level, metres)], nearest first: every coarser level worth drawing and the nearest place it may take over from the one
+    before; level_look moves it out to where that is not seen. st: stats() per level; near: the level converted for close up. One
+    level alone left EFHK's tractors at 6,576 triangles to the horizon, where the package has 420 (owner 2027-01-01)."""
     a = st[near]
     if a is None or a[4] or a[0] < LEAST_TRIS or not 0 < a[1] <= MAX_RADIUS_M:
         return []
@@ -94,12 +93,7 @@ def plan(st, min_sizes, near=0):
         if s is None or not m or m <= 0 or s[4] or s[3] & a[2] or not s[0] or s[0] > LEAST_GAIN * last \
                 or (not out and s[0] < LEAST_SHARE * a[0]):
             continue
-        far = round(max(FARTHER * 2 * a[1] * SCREEN_M / m, MIN_RADII * a[1], MIN_M))
-        if out and far <= out[-1][1] * NEXT:                   # both would change at about one place: the coarser one alone
-            out.pop()
-        elif out and last - s[0] < LEAST_SAVED:
-            continue
-        out.append((k, far)); last = s[0]
+        out.append((k, round(max(FARTHER * 2 * a[1] * SCREEN_M / m, MIN_RADII * a[1], MIN_M)))); last = s[0]
     return out
 
 
@@ -175,9 +169,10 @@ def _set_range(obj_dir, stem, near, far, shift=None):
     return True
 
 
-def attach(models_dir, obj_dir, stems, offsets, placements, resolve, convert, skip=(), log=print):
+def attach(models_dir, obj_dir, stems, offsets, placements, resolve, convert, skip=(), log=print, look=None):
     """Convert the saved coarser levels and place each with its near model. stems, offsets: the converted models' parts and
-    recentring offsets (extended); convert(path) -> OBJ paths. A near model keeps its range when its far one fails."""
+    recentring offsets (extended); convert(path) -> OBJ paths; look(level_look.levels jobs) -> its results, None where one failed:
+    without it, at the distances in the files' names. A near model keeps its range when its far one fails."""
     obj_dir = Path(obj_dir); jobs = {}
     for f in sorted(Path(models_dir).rglob(f"*{FAR_EXT}")):
         m = re.fullmatch(r"(.+)\.L(\d+)D(\d+)", f.stem)
@@ -215,6 +210,14 @@ def attach(models_dir, obj_dir, stems, offsets, placements, resolve, convert, sk
         a = json.loads(side.read_text(encoding="utf-8")) if side.exists() else {}; a = [a.get(k, 0.0) for k in "xyz"]
         b = offsets.get(near.lower(), (0.0, 0.0, 0.0))
         levels.setdefault(near, []).append((dist, far, parts, [x - y for x, y in zip(a, b)]))
+    if look is not None:
+        jobs_of = {near: (str(obj_dir), {s: _reach(jobs[near][1][s]) for s in jobs[near][0]}, [(d, far, parts, shift) for d, far, parts, shift in got]) for near, got in levels.items()}
+        for near, seen in zip(list(levels), look(list(jobs_of.values()))):
+            kept = [(round(at), far, parts, shift) for (at, parts), (_, far, _, shift) in zip(seen or (), levels[near]) if at]
+            if kept:
+                levels[near] = kept
+            else:
+                del levels[near]                           # every change would be seen, or it could not be told
     made, n = {}, 0
     for near, got in levels.items():
         solid, texts, _ = jobs[near]; until = max(_reach(texts[s]) for s in solid)

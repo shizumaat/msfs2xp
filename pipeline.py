@@ -2755,6 +2755,7 @@ def _run_pipeline(opts, hooks):
         if opts.distance_models and total_models:
             try:
                 import distance_models
+                import level_look
 
                 def _convert_far(paths):
                     with ProcessPoolExecutor(max_workers=pool_worker_count()) as ex:
@@ -2767,8 +2768,17 @@ def _run_pipeline(opts, hooks):
                             except Exception as e:
                                 hooks.log(f"Distance model {g.stem} not converted ({e}).", "warning")
                                 yield None
+
+                def _look(jobs):
+                    with ProcessPoolExecutor(max_workers=pool_worker_count()) as ex:
+                        for job in [ex.submit(level_look.levels, j) for j in jobs]:
+                            try:
+                                yield job.result(timeout=600.0)
+                            except Exception as e:
+                                hooks.log(f"A model keeps its close-up version at every distance ({e!r}).", "warning")
+                                yield None
                 distance_models.attach(temp_dir, obj_dir, converted_stems_map, offsets, all_placements, _resolve_original_stem,
-                                       _convert_far, log=hooks.log)
+                                       _convert_far, log=hooks.log, look=_look)
             except Exception as e:
                 hooks.log(f"Distance models skipped ({e}).", "warning")
 

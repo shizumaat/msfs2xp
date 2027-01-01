@@ -1,0 +1,206 @@
+"""Where a package's lighter version of a model may take over without being seen to (shizumaat fork, owner 2027-01-01, EFHK:
+"swapping to a simpler model should be nearly invisible").
+
+MSFS's own distances are no guide to that. Of EFHK's 732 changes 190 altered a plainly visible area: lighter versions leave whole
+walls out, and MK-STUDIOS paints them in plain vertex colours that do not match the textured walls they stand for. So the painted
+triangles take the colours of the nearer model where they lie (repaint), and both are drawn as they look from a distance, from four
+sides, culled as X-Plane culls: a version takes over only where next to nothing of the picture changes, or never (settle)."""
+import math
+from pathlib import Path
+
+import numpy as np
+
+from mesh_convert import mesh_ir
+
+PIXEL = 0.0004            # radians: 2,560 pixels across 59 degrees
+LOOKS = ((5, .09), (15, .05))        # (pixels averaged over, change of a colour channel that is seen): edges and details, whole walls
+SEEN_PX, SEEN_SHARE = 150, .005      # so many changed pixels, or this share of the model's, pass
+FARTHEST_M, NEXT = 12_000.0, 1.5     # a version is not worth keeping for beyond this; the next one this many times farther out at least
+LEAST_GAIN, LEAST_SAVED = 0.8, 1000  # ... and with at most this share of the triangles drawn before it; a second one saves so many
+WIDEST = 1400             # pixels across: larger models are drawn coarser
+AZIMUTHS, ELEVATION = (0.5, 2.07, 3.64, 5.21), math.radians(8)
+SKY, CELL, MAX_COLOURS, BLOCK = np.array([.62, .68, .74], np.float32), 4, 1024, 2_000_000
+_LUM = np.array([.4, .8, .45])
+
+_linear = lambda s: np.where(s <= .04045, s / 12.92, ((s + .055) / 1.055) ** 2.4)
+_srgb = lambda l: np.where(l <= .0031308, l * 12.92, 1.055 * np.clip(l, 0, None) ** (1 / 2.4) - .055)
+
+
+class Part:
+    """One object's triangles: T (n, 3, 8: position, normal, uv), its picture (h, w, 4) and whether both sides are drawn"""
+
+    def __init__(self, T, picture, both, until=math.inf):
+        self.T, self.picture, self.both, self.until = T, picture, both, until
+
+
+def picture(path, cache):
+    path = str(path)
+    if path not in cache:
+        from PIL import Image
+        try:
+            with Image.open(path) as im:
+                im = im.convert("RGBA"); k = max(1, max(im.size) // 512); cache[path] = np.asarray(im.reduce(k) if k > 1 else im, np.float32) / 255
+        except Exception:
+            cache[path] = np.full((1, 1, 4), (.5, .5, .5, 1), np.float32)
+    return cache[path]
+
+
+def part(ir, obj_dir, cache, shift=(0, 0, 0), until=math.inf):
+    """a Part of a MeshIR, or None when it has nothing standing"""
+    if ir.draped or len(ir.indices) < 3 or not len(ir.positions):
+        return None
+    n = min(len(ir.positions), len(ir.normals), len(ir.uvs)); I = np.asarray(ir.indices, np.int64); I = I[:len(I) // 3 * 3]
+    if not n or I.max() >= n:
+        return None
+    V = np.c_[np.asarray(ir.positions, float)[:n] + np.asarray(shift, float), np.asarray(ir.normals, float)[:n], np.asarray(ir.uvs, float)[:n]]
+    return Part(V[I].reshape(-1, 3, 8), picture(Path(obj_dir) / (ir.texture or ""), cache), ir.double_sided, until)
+
+
+def _texel(im, uv):
+    h, w = im.shape[:2]
+    c = im[((1 - uv[:, 1] % 1) * h).astype(int) % h, (uv[:, 0] % 1 * w).astype(int) % w]
+    return c[:, :3], (c[:, 3] > .5) | (im[..., 3].mean() < .5)           # holes are cut out; a pane counts as a surface
+
+
+def _spread(counts, seed):
+    """(triangle, barycentric weights) of so many points on each triangle"""
+    i = np.repeat(np.arange(len(counts)), counts); r = np.random.default_rng(seed).random((len(i), 2)); m = r.sum(1) > 1; r[m] = 1 - r[m]
+    return i, np.stack([1 - r.sum(1), r[:, 0], r[:, 1]], 1)
+
+
+def _front(T):
+    """twice the area times the normal of the side X-Plane draws (clockwise)"""
+    return np.cross(T[:, 2, :3] - T[:, 0, :3], T[:, 1, :3] - T[:, 0, :3])
+
+
+def draw(parts, lo, hi, azimuth, px):
+    """(covered, colours) of the model seen from afar, a pixel px metres wide"""
+    c, s, ce, se = math.cos(azimuth), math.sin(azimuth), math.cos(ELEVATION), math.sin(ELEVATION)
+    right, into = np.array([c, 0, s]), np.array([-s * ce, -se, c * ce]); up = np.cross(into, right); up = up if up[1] > 0 else -up
+    box = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]); u, v = box @ right, box @ up
+    W, H = int(np.ptp(u) / px) + 3, int(np.ptp(v) / px) + 3; Z = np.full(W * H, np.inf); out = np.tile(SKY, (W * H, 1))
+    for p in parts:
+        n = _front(p.T); a = n @ into; k = np.abs(a) > 1e-9 if p.both else a < -1e-9; T, n = p.T[k], n[k]
+        x = (T[:, :, :3] @ right - u.min()) / px + 1; y = (T[:, :, :3] @ up - v.min()) / px + 1; z = T[:, :, :3] @ into        # pixel centres lie on whole numbers
+        x0, y0 = np.ceil(x.min(1)).astype(int), np.ceil(y.min(1)).astype(int); w, h = np.floor(x.max(1)).astype(int) - x0 + 1, np.floor(y.max(1)).astype(int) - y0 + 1
+        size = np.maximum(w, 0) * np.maximum(h, 0); light = .55 + .45 * np.abs(n @ _LUM / np.maximum(np.linalg.norm(n, axis=1), 1e-12)); some = np.nonzero(size)[0]
+        blocks = np.cumsum(size[some]) // BLOCK            # triangles at a time, as many as their boxes of pixels allow
+        for t in (some[blocks == b] for b in np.unique(blocks)):
+            i = np.repeat(t, size[t]); at = np.arange(len(i)) - np.repeat(np.cumsum(size[t]) - size[t], size[t]); X, Y = x0[i] + at % w[i], y0[i] + at // w[i]
+            dx, dy = x - x[:, :1], y - y[:, :1]; D = dx[i, 1] * dy[i, 2] - dx[i, 2] * dy[i, 1]; D = np.where(np.abs(D) < 1e-12, np.inf, D); ex, ey = X - x[i, 0], Y - y[i, 0]
+            b = (ex * dy[i, 2] - ey * dx[i, 2]) / D; c_ = (ey * dx[i, 1] - ex * dy[i, 1]) / D; inside = (b >= -1e-6) & (c_ >= -1e-6) & (b + c_ <= 1 + 1e-6) & np.isfinite(D)
+            i, X, Y, W3 = i[inside], X[inside], Y[inside], np.stack([1 - b - c_, b, c_], 1)[inside]
+            depth = (W3 * z[i]).sum(1); rgb, solid = _texel(p.picture, np.einsum("ij,ijk->ik", W3, T[i][:, :, 6:8])); at = (Y * W + X)[solid]; depth = depth[solid]
+            order = np.argsort(-depth); best = np.full(W * H, -1); best[at[order]] = order             # the nearest comes last
+            f = np.nonzero(best >= 0)[0]; f = f[depth[best[f]] < Z[f]]; Z[f] = depth[best[f]]; out[f] = (rgb * light[i][:, None])[solid][best[f]]
+    return np.isfinite(Z).reshape(H, W), out.reshape(H, W, 3)
+
+
+def changed(a, b, metres):
+    """(pixels that change when parts b take over from a this far away, pixels the model covers), from the worst side"""
+    from scipy.ndimage import uniform_filter
+    P = np.concatenate([p.T[:, :, :3].reshape(-1, 3) for p in a + b]); lo, hi = P.min(0) - 1, P.max(0) + 1; true = metres * PIXEL
+    px = max(true, float(np.ptp(P, 0).max()) / WIDEST); k = (px / true) ** 2; worst = (0.0, 1.0)
+    for az in AZIMUTHS:
+        (ma, ca), (_, cb) = draw(a, lo, hi, az, px), draw(b, lo, hi, az, px); d = ca - cb
+        n = max(float((np.abs(uniform_filter(d, (w, w, 0), mode="nearest")).max(2) > t).sum()) for w, t in LOOKS) * k
+        worst = max(worst, (n, float(ma.sum()) * k))
+    return worst
+
+
+def settle(a, b, metres):
+    """The distance from which b may stand in for a: metres, or farther out as the picture needs, or None"""
+    for _ in range(6):
+        if metres > FARTHEST_M:
+            return None
+        n, all_of_it = changed(a, b, metres); most = max(SEEN_PX, SEEN_SHARE * all_of_it)
+        if n <= most:
+            return metres
+        metres *= min(4.0, max(1.15, math.sqrt(n / most)))
+    return None
+
+
+def is_painted(ir, obj_dir, cache):
+    """no picture of its own: one plain colour"""
+    return bool(ir.texture) and not ir.texture_lit and ir.alpha_mode != "BLEND" and not ir.is_glass and not ir.draped \
+        and max(picture(Path(obj_dir) / ir.texture, cache).shape[:2]) <= 4
+
+
+def colours_from(near, T, most=250_000):
+    """sRGB colour of each triangle of T: what the nearer model shows where it lies, facing the same way"""
+    from scipy.spatial import cKDTree
+    A = [np.linalg.norm(_front(p.T), axis=1) / 2 for p in near]; step = sum(a.sum() for a in A) / most; P, N, C = [], [], []
+    if not step > 0:
+        return None
+    for p, a in zip(near, A):
+        i, w = _spread(np.floor(a / step + np.random.default_rng(2).random(len(a))).astype(int), 3)
+        if len(i):
+            q = np.einsum("ij,ijk->ik", w, p.T[i]); rgb, solid = _texel(p.picture, q[:, 6:8]); n = _front(p.T)[i]
+            P.append(q[solid, :3]); N.append((n / np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None])[solid]); C.append(_linear(rgb[solid]))
+    P, N, C = np.concatenate(P), np.concatenate(N), np.concatenate(C)
+    if not len(P):
+        return None
+    k = float(np.clip(np.ptp(P, 0).max() * .015, 1.0, 4.0))             # metres that facing the other way counts as
+    n = _front(T); area = np.linalg.norm(n, axis=1) / 2; i, w = _spread(np.clip(np.ceil(area / 2), 6, 200).astype(int), 4); n /= np.maximum(2 * area, 1e-12)[:, None]
+    _, j = cKDTree(np.c_[P, N * k]).query(np.c_[np.einsum("ij,ijk->ik", w, T[i][:, :, :3]), n[i] * k]); count = np.bincount(i, minlength=len(T))
+    return _srgb(np.stack([np.bincount(i, weights=C[j][:, c], minlength=len(T)) / count for c in range(3)], 1))
+
+
+def repaint(near, irs, obj_dir, name, cache):
+    """The painted ones of a lighter version's {stem: MeshIR} become one object with a palette of the near model's colours, in place.
+    irs stand on the near model's origin. Returns (the stems to write, the stems that went)"""
+    from PIL import Image
+    obj_dir = Path(obj_dir); groups = {}
+    for s, ir in irs.items():
+        if is_painted(ir, obj_dir, cache):
+            groups.setdefault((ir.double_sided, ir.alpha_mode, ir.texture_normal, ir.normal_metalness, ir.shiny, ir.no_shadow), []).append(s)
+    made, gone = [], []
+    for g, stems in enumerate(groups.values()):
+        new = irs[stems[0]]; V = []
+        for s in stems:
+            p = part(irs[s], obj_dir, cache)
+            if p is None:
+                V = None; break
+            V.append(p.T)
+        rgb = colours_from(near, np.concatenate(V)) if V else None
+        if rgb is None:
+            continue
+        V = np.concatenate(V)
+        for steps in (48, 32, 16, 10):
+            U, which = np.unique((np.clip(rgb, 0, 1) * steps).round().astype(int), axis=0, return_inverse=True)
+            if len(U) <= MAX_COLOURS:
+                break
+        which = which.reshape(-1); across = 1 << math.ceil(math.log2(max(1, math.sqrt(len(U))))); down = 1 << math.ceil(math.log2(max(1, math.ceil(len(U) / across))))
+        im = np.zeros((down, across, 3), np.uint8); im.reshape(-1, 3)[:len(U)] = (U / steps * 255).round()
+        old = Path(new.texture); tex = str(old.with_name(f"{name}_colours{g or ''}.png")); f = (obj_dir / tex).resolve()
+        Image.fromarray(im.repeat(CELL, 0).repeat(CELL, 1)).save(f)
+        V[:, :, 6] = ((which % across + .5) / across)[:, None]; V[:, :, 7] = 1 - ((which // across + .5) / down)[:, None]
+        rows, back = np.unique(V.reshape(-1, 8).round(5), axis=0, return_inverse=True)
+        new.positions, new.normals, new.uvs, new.indices, new.texture = rows[:, :3], rows[:, 3:6], rows[:, 6:], back.reshape(-1).astype(np.int64), tex
+        cache.pop(str(obj_dir / tex), None); made.append(stems[0])
+        for s in stems[1:]:
+            (obj_dir / f"{s}.obj").unlink(missing_ok=True); mesh_ir.sidecar_path_for(obj_dir / f"{s}.obj").unlink(missing_ok=True); irs.pop(s); gone.append(s)
+    return made, gone
+
+
+def levels(job):
+    """One model. job: (obj_dir, {near stem: metres it is drawn to}, [(metres, name, [part stems], shift onto the near model's origin)]
+    nearest first). Repaints the versions; returns [(metres or None, [part stems])] in the same order."""
+    obj_dir, near, versions = job; obj_dir = Path(obj_dir); cache = {}; load = lambda s: mesh_ir.load(mesh_ir.sidecar_path_for(obj_dir / f"{s}.obj"))
+    now = [q for s, until in near.items() if (q := part(load(s), obj_dir, cache, until=until))]; close, out, last = now, [], 0.0
+    count = lambda parts: sum(len(p.T) for p in parts)
+    for metres, name, stems, shift in versions:
+        irs = {s: load(s) for s in stems}
+        for ir in irs.values():
+            ir.positions = np.asarray(ir.positions, float) + np.asarray(shift, float)
+        before = [p for p in now if p.until > metres]
+        had, has = count(before), sum(len(ir.indices) // 3 for ir in irs.values())
+        if not before or has > LEAST_GAIN * had or last and had - has < LEAST_SAVED:
+            out.append((None, stems)); continue
+        made, _ = repaint(close, irs, obj_dir, name, cache); far = [q for ir in irs.values() if (q := part(ir, obj_dir, cache))]
+        at = settle(before, far, max(metres, last * NEXT)) if far else None; out.append((at, list(irs)))
+        if at:
+            now, last = far, at
+        for s in made:                                     # back on its own origin: attach moves it
+            ir = irs[s]; ir.positions = np.asarray(ir.positions, float) - np.asarray(shift, float); mesh_ir.write_obj8(ir, obj_dir / f"{s}.obj"); mesh_ir.save(ir, mesh_ir.sidecar_path_for(obj_dir / f"{s}.obj"))
+    return out
