@@ -16,17 +16,29 @@ BODY = re.compile(r'^(ATTR_\w+|ANIM_\w+|LIGHT_\w+|LIGHTS|LINES|TRIS|EMITTER|MAGN
 
 def rewrite(lines):
     """the object's lines with its one material in the header; None when parts of it differ or it has more than a mesh"""
-    tris = [i for i, l in enumerate(lines) if l.startswith('TRIS') and not ''.join(lines[i + 1:i + 2]).startswith('ATTR_LOD')]   # not a far model's nothing_near
     head = next((i for i, l in enumerate(lines) if l.startswith('POINT_COUNTS')), None)
-    if len(tris) != 1 or head is None:
+    if head is None:
         return None
+    parts = [[]]                                            # what each distance range draws
+    for i, l in enumerate(lines[head + 1:], head + 1):
+        if l.startswith('ATTR_LOD'):
+            parts.append([])
+        elif BODY.match(l) and BODY.match(l)[1] not in PLAIN:
+            parts[-1].append(i)
+    parts = [p for p in parts if p and not (len(p) == 1 and lines[p[0]].split()[::2] == ['TRIS', '3'])]                 # not a far model's nothing_near
+    if not parts or any(not lines[p[-1]].startswith('TRIS') or sorted(lines[i] for i in p[:-1]) != sorted(lines[i] for i in parts[0][:-1]) for p in parts):
+        return None
+    ends = {p[-1] for p in parts}; told = {i for p in parts[1:] for i in p[:-1]}              # the same lines again in a further range
+    fill = {i for i, l in enumerate(lines) if l.startswith('TRIS') and i not in ends and not any(i in p for p in parts)}
     new, drop = [], set()
     for i, l in enumerate(lines):
         m = BODY.match(l)
-        if not m or m[1] in PLAIN or i == tris[0]:
+        if not m or m[1] in PLAIN or i in ends or i in fill:
             continue
+        if i in told:
+            drop.add(i); continue
         g = SAME.get(m[1])
-        if not g or i > tris[0] or any(n.split()[0] == g for n in new):
+        if not g or any(n.split()[0] == g for n in new):
             return None
         drop.add(i)
         if not any(h.split()[:1] == [g] for h in lines[:head]):

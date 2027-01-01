@@ -25,7 +25,7 @@ MIN_M, MIN_RADII = 50.0, 3.0      # never nearer than this
 MAX_RADIUS_M = 800.0      # larger ones are ground or line work (EFHK: 3,500 m); its terminals reach 575 m
 LEAST_TRIS, LEAST_GAIN = 600, 0.55       # worth an object of its own: the near level this heavy, the far one this much lighter
 USUAL_SIZES = (40.0, 20.0, 10.0, 5.0, 2.0)      # where a package names none (iniBuilds leaves them all 0)
-LEAST_SAVED, NEXT = 150, 1.25           # a further level saves this many triangles, this many times farther out than the one before
+LEAST_SAVED, NEXT = 1000, 1.25          # a further level, this many times farther out than the one before, saves this many triangles: it may cost a draw call
 LEAST_SHARE = 0.02        # a level with less than this is a placeholder
 _SKIP = ("KHR_animation", "animations", "skins")
 
@@ -91,12 +91,14 @@ def plan(st, min_sizes, near=0):
     out, last = [], a[0]; min_sizes = sizes(min_sizes, len(st))
     for k in range(near + 1, min(len(st), len(min_sizes) + 1)):
         s, m = st[k], min_sizes[k - 1]
-        if s is None or not m or m <= 0 or s[4] or s[3] & a[2] or not s[0] or s[0] > LEAST_GAIN * last or last - s[0] < LEAST_SAVED \
+        if s is None or not m or m <= 0 or s[4] or s[3] & a[2] or not s[0] or s[0] > LEAST_GAIN * last \
                 or (not out and s[0] < LEAST_SHARE * a[0]):
             continue
         far = round(max(FARTHER * 2 * a[1] * SCREEN_M / m, MIN_RADII * a[1], MIN_M))
         if out and far <= out[-1][1] * NEXT:                   # both would change at about one place: the coarser one alone
             out.pop()
+        elif out and last - s[0] < LEAST_SAVED:
+            continue
         out.append((k, far)); last = s[0]
     return out
 
@@ -253,27 +255,28 @@ def keep_floods(obj_dir):
     reach, n = {}, 0
     files = {p: p.name.split(FAR_TAG)[0] for p in Path(obj_dir).glob("*.obj")}
     for p in files:
-        if is_far(p.stem):
-            m = re.findall(r"^ATTR_LOD \S+ (\S+)", p.read_text(encoding="utf-8", errors="replace"), re.M)
+        m = re.findall(r"^ATTR_LOD \S+ (\S+)", p.read_text(encoding="utf-8", errors="replace"), re.M)
+        if is_far(p.stem) or len(m) > 1:
+            k = re.split(r"_[0-9a-f]{32}", files[p])[0]
             if m:
-                reach[files[p]] = max(reach.get(files[p], 0.0), float(m[-1]))
+                reach[k] = max(reach.get(k, 0.0), float(m[-1]))
     for p in files:
         base = None if is_far(p.stem) else re.match(r"(.+?)_[0-9a-f]{32}", p.stem)
         far = reach.get(base.group(1)) if base else None
         if not far:
             continue
-        L = p.read_text(encoding="utf-8", errors="replace").split("\n")
-        lamps = [l for l in L if _FLOOD.match(l)]; lod = [l.split() for l in L if l.startswith("ATTR_LOD ")]
-        if not lamps or len(lod) != 1 or float(lod[0][2]) >= far or any(l.startswith("ANIM_trans") or l.startswith("ANIM_rotate") for l in L):
+        L = [l for l in p.read_text(encoding="utf-8", errors="replace").split("\n") if l.strip()]
+        lod = [i for i, l in enumerate(L) if l.startswith("ATTR_LOD ")]
+        if not lod or any(l.startswith(("ANIM_trans", "ANIM_rotate")) for l in L) or not any(l.startswith("VT ") for l in L):
             continue
-        pc = next(i for i, l in enumerate(L) if l.startswith("POINT_COUNTS ")); w = L[pc].split(); v, idx = int(w[1]), int(w[4])
-        vt = max((i for i, l in enumerate(L) if l.startswith("VT ")), default=None)
-        if vt is None:
+        cut = lod + [len(L)]; body = [L[a:b] for a, b in zip(cut, cut[1:])]; lamps = [l for l in L[:lod[0]] + body[0] if _FLOOD.match(l)]; last = L[lod[-1]].split()[2]
+        if not lamps or len(body) == 1 and float(last) >= far or any(_FLOOD.match(l) for b in body[1:] for l in b):
             continue
-        L[pc] = f"POINT_COUNTS {v + 3} {w[2]} {w[3]} {idx + 3}"; L[vt + 1:vt + 1] = [l.rstrip("\n") for l in mesh_ir.nothing_near(L[vt].split()[1:4])]
-        at = max(i for i, l in enumerate(L) if l.startswith(("IDX", "VT "))); L[at + 1:at + 1] = [f"IDX {v + k}" for k in range(3)]
-        while L and not L[-1].strip():
-            L.pop()
-        L += [f"ATTR_LOD {lod[0][2]} {far:.0f}", f"TRIS {idx} 3"] + lamps
-        p.write_text("\n".join(L) + "\n", encoding="utf-8"); n += len(lamps)
+        L = L[:lod[0]]; body = [body[0]] + [b + lamps for b in body[1:]]
+        if float(last) < far:
+            pc = next(i for i, l in enumerate(L) if l.startswith("POINT_COUNTS ")); w = L[pc].split(); v, idx = int(w[1]), int(w[4]); vt = max(i for i, l in enumerate(L) if l.startswith("VT "))
+            L[pc] = f"POINT_COUNTS {v + 3} {w[2]} {w[3]} {idx + 3}"; L[vt + 1:vt + 1] = [l.rstrip("\n") for l in mesh_ir.nothing_near(L[vt].split()[1:4])]
+            at = max(i for i, l in enumerate(L) if l.startswith(("IDX", "VT "))); L[at + 1:at + 1] = [f"IDX {v + k}" for k in range(3)]
+            body.append([f"ATTR_LOD {last} {far:.0f}", f"TRIS {idx} 3"] + lamps)
+        p.write_text("\n".join(L + [l for b in body for l in b]) + "\n", encoding="utf-8"); n += len(lamps)
     return n

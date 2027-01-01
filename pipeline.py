@@ -4614,6 +4614,13 @@ def _run_pipeline(opts, hooks):
             except Exception as e:
                 hooks.log(f"Close-up detail pass skipped ({e}).", "warning")
 
+        if opts.distance_models and not WORK_OUT_STRUCTURES:
+            try:                                   # before repeat_draw: a part and its lighter versions then share one material
+                import lod_fold
+                lod_fold.apply(out, _shaped.get("doc"), log=hooks.log)
+            except Exception as e:
+                hooks.log(f"Distance models stay objects of their own ({e}).", "warning")
+
         try:                                       # after the passes above: they read the per-part lines
             import repeat_draw
             repeat_draw.apply(out, repeat_draw.placed(out), log=hooks.log)
