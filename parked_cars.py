@@ -10,7 +10,9 @@ from pathlib import Path
 
 import numpy as np
 
+import distance_models
 import geo_transform
+import lod_fold
 from mesh_convert import mesh_ir
 
 XPLANE_CAR = 'lib/cars/car_static.obj'         # X-Plane picks one of its static cars per place
@@ -94,9 +96,13 @@ def _box(q):
 
 def replace(dsf_tiles, obj_dir, height=None, log=print):
     """Cut the block cars out of every placed mesh and add X-Plane's cars to dsf_tiles. height(lat, lon): the terrain
-    in metres, or None where unknown. Returns the number of cars placed."""
+    in metres, or None where unknown. Returns the number of cars placed. A model's lighter version for far away shows the cars of
+    the near one: they go with those, and none is placed for them (EFHK: 1,175 cars stood inside its detailed ones, Noah 2027-01-01)."""
     obj_dir = Path(obj_dir)
     found, n = {}, 0
+    for name in {e['name'] for v in dsf_tiles.values() for e in v if e.get('name') and not distance_models.is_far(e['name'])}:
+        found[name] = _cut(obj_dir, name)
+    swapped = {lod_fold.model_of(name) for name, (cars, _) in found.items() if cars}
     for key, entries in list(dsf_tiles.items()):
         out = []
         for e in entries:
@@ -105,7 +111,7 @@ def replace(dsf_tiles, obj_dir, height=None, log=print):
                 out.append(e)
                 continue
             if name not in found:
-                found[name] = _cut(obj_dir, name)
+                found[name] = ([], _cut(obj_dir, name)[1] if lod_fold.model_of(name) in swapped else False)          # a lighter version
             cars, empty = found[name]
             if not empty:
                 out.append(e)

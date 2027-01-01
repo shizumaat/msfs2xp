@@ -67,6 +67,19 @@ class ParkedCars(unittest.TestCase):
         self.assertEqual(out[1]['agl'], 0.0)
 
 
+    def test_a_lighter_version_adds_no_cars(self):
+        """EFHK: its car park's far version was cut up into 1,175 cars that stood inside the detailed ones of the near one"""
+        A, B = "0" * 32, "1" * 32
+        for near_boxes, cars, left in (([box((20, 3, 30), (50, 0, 0))], 0, 2), ([car((0, 0, 0))], 1, 0)):       # detailed near cars stay; block ones go, and the far ones too
+            with tempfile.TemporaryDirectory() as d:
+                names = [f"Lot_cars_{A}_x", f"Lot_cars_FAR_1_{B}_y"]
+                for name, boxes in zip(names, (near_boxes, [car((0, 0, 0))])):
+                    pos, idx = mesh(*boxes); ir = mesh_ir.MeshIR(name=name, positions=pos, normals=np.zeros_like(pos), uvs=np.zeros((len(pos), 2)), indices=idx, texture='../textures/a.png')
+                    f = Path(d) / f'{name}.obj'; mesh_ir.write_obj8(ir, f); mesh_ir.save(ir, mesh_ir.sidecar_path_for(f))
+                tiles = {(45, -123): [dict(name=m, lat=45.5, lon=-122.5, hdg=0.0, agl=0.0) for m in names[::-1]]}
+                self.assertEqual(P.replace(tiles, d), cars); self.assertEqual(sum(bool(e.get('name')) for e in tiles[(45, -123)]), left)
+
+
 class Materials(unittest.TestCase):
     def mat(self, d, rgba, surface='ASPHALT'):
         f = Path(d) / 't.png'

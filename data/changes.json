@@ -238,6 +238,11 @@
    "seq": 35,
    "feature": "far_models",
    "text": "Buildings and vehicles switch to lighter versions only where the change is hardly seen, in the colours of the close-up model."
+  },
+  {
+   "seq": 36,
+   "feature": "far_models",
+   "text": "X-Plane's own parked cars no longer stand inside the package's detailed ones."
   }
  ],
  "builds": {
