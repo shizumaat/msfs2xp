@@ -2574,9 +2574,11 @@ def _triangles_are_covered(small, big, eps=0.05):
 
 
 def draw_distance_m(builders):
-    """How far away a model stays drawn, from its size: 400 radii (it spans
-    a few pixels there), 300 m to 20 km. Models 50 m and larger (half
-    diagonal) are always drawn -- returns None for them."""
+    """How far away a model stays drawn, from its size: 1000 radii (about 4
+    pixels), 300 m to 20 km. At 400 (10 pixels) EFHK's rows of de-icing trucks
+    vanished visibly (owner 2027-01-01). People (half diagonal under 1 m) and
+    thin sheets such as fences keep 400: there are hundreds of them. Models
+    50 m and larger (half diagonal) are always drawn -- returns None for them."""
     lo, hi = [math.inf] * 3, [-math.inf] * 3
     for b in builders:
         for v in getattr(b, "vertices", ()) or ():
@@ -2590,7 +2592,8 @@ def draw_distance_m(builders):
     radius = math.dist(lo, hi) / 2.0
     if radius >= 50.0:
         return None
-    return round(min(max(radius * 400.0, 300.0), 20000.0))
+    radii = 400.0 if radius < 1.0 or min(b - a for a, b in zip(lo, hi)) < 0.3 else 1000.0
+    return round(min(max(radius * radii, 300.0), 20000.0))
 
 
 def convert(glb_path, objects_dir, textures_dir, external_textures_dir, pitch=0.0, yaw=0.0, roll=0.0,

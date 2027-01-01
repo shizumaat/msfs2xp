@@ -1,6 +1,7 @@
 """bgl_extractor.choose_lod: convert the most detailed MSFS level that
 fits a size-scaled triangle budget, never stepping into a level that
 loses LOD0's textures; and convert.draw_distance_m for small props."""
+import math
 import json
 import struct
 import unittest
@@ -87,7 +88,10 @@ class _B:
 class TestDrawDistance(unittest.TestCase):
     def test_props_fade_buildings_dont(self):
         self.assertEqual(convert_module.draw_distance_m([_B([(-0.5, 0, 0), (0.5, 0, 0)])]), 300)
-        self.assertEqual(convert_module.draw_distance_m([_B([(-5, 0, 0), (5, 0, 0)])]), 2000)
+        self.assertEqual(convert_module.draw_distance_m([_B([(-5, 0, 0), (5, 0, 0)])]), 2000)                                # a fence: a thin sheet
+        self.assertEqual(convert_module.draw_distance_m([_B([(-1.55, 0, -5.55), (1.55, 4.3, 5.55)])]), 6150)            # a de-icing truck
+        self.assertEqual(convert_module.draw_distance_m([_B([(-0.4, 0, -0.4), (0.4, 1.4, 0.4)])]), round(400 * math.dist((-.4, 0, -.4), (.4, 1.4, .4)) / 2))  # a person
+        self.assertEqual(convert_module.draw_distance_m([_B([(-25, 0, -25), (25, 20, 25)])]), 20000)
         self.assertIsNone(convert_module.draw_distance_m([_B([(-60, 0, 0), (60, 0, 0)])]))
 
 

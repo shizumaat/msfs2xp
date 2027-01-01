@@ -243,6 +243,11 @@
    "seq": 36,
    "feature": "far_models",
    "text": "X-Plane's own parked cars no longer stand inside the package's detailed ones."
+  },
+  {
+   "seq": 37,
+   "feature": "far_models",
+   "text": "Vehicles, stand equipment and small buildings stay visible two and a half times farther away."
   }
  ],
  "builds": {
