@@ -5,6 +5,7 @@ MSFS's own distances are no guide to that. Of EFHK's 732 changes 190 altered a p
 walls out, and MK-STUDIOS paints them in plain vertex colours that do not match the textured walls they stand for. So the painted
 triangles take the colours of the nearer model where they lie (repaint), and both are drawn as they look from a distance, from four
 sides, culled as X-Plane culls: a version takes over only where next to nothing of the picture changes, or never (settle)."""
+import itertools
 import math
 from pathlib import Path
 
@@ -17,6 +18,7 @@ LOOKS = ((5, .09), (15, .05))        # (pixels averaged over, change of a colour
 SEEN_PX, SEEN_SHARE = 150, .005      # so many changed pixels, or this share of the model's, pass
 FARTHEST_M, NEXT = 12_000.0, 1.5     # a version is not worth keeping for beyond this; the next one this many times farther out at least
 LEAST_GAIN, LEAST_SAVED = 0.8, 1000  # ... and with at most this share of the triangles drawn before it; a second one saves so many
+MOST = 2                  # versions of a model: at EFHK two save all but 3 % of what every one would, and each change is one more to see (owner)
 WIDEST = 1400             # pixels across: larger models are drawn coarser
 AZIMUTHS, ELEVATION = (0.5, 2.07, 3.64, 5.21), math.radians(8)
 SKY, CELL, MAX_COLOURS, BLOCK = np.array([.62, .68, .74], np.float32), 4, 1024, 2_000_000
@@ -183,24 +185,46 @@ def repaint(near, irs, obj_dir, name, cache):
     return made, gone
 
 
-def levels(job):
-    """One model. job: (obj_dir, {near stem: metres it is drawn to}, [(metres, name, [part stems], shift onto the near model's origin)]
-    nearest first). Repaints the versions; returns [(metres or None, [part stems])] in the same order."""
-    obj_dir, near, versions = job; obj_dir = Path(obj_dir); cache = {}; load = lambda s: mesh_ir.load(mesh_ir.sidecar_path_for(obj_dir / f"{s}.obj"))
-    now = [q for s, until in near.items() if (q := part(load(s), obj_dir, cache, until=until))]; close, out, last = now, [], 0.0
-    count = lambda parts: sum(len(p.T) for p in parts)
-    for metres, name, stems, shift in versions:
-        irs = {s: load(s) for s in stems}
-        for ir in irs.values():
-            ir.positions = np.asarray(ir.positions, float) + np.asarray(shift, float)
-        before = [p for p in now if p.until > metres]
-        had, has = count(before), sum(len(ir.indices) // 3 for ir in irs.values())
-        if not before or has > LEAST_GAIN * had or last and had - has < LEAST_SAVED:
-            out.append((None, stems)); continue
-        made, _ = repaint(close, irs, obj_dir, name, cache); far = [q for ir in irs.values() if (q := part(ir, obj_dir, cache))]
-        at = settle(before, far, max(metres, last * NEXT)) if far else None; out.append((at, list(irs)))
+def _chain(close, versions, parts_of):
+    """[metres or None] per version (metres, triangles): each takes over from the last that did"""
+    now, had, last, out = close, None, 0.0, []
+    for k, (metres, has) in enumerate(versions):
+        start = max(metres, last * NEXT); before = [p for p in now if p.until > start]; had = sum(len(p.T) for p in before)
+        if not before or not has or has > LEAST_GAIN * had or last and had - has < LEAST_SAVED:
+            out.append(None); continue
+        far = parts_of(k); at = settle(before, far, start) if far else None; out.append(at)
         if at:
             now, last = far, at
-        for s in made:                                     # back on its own origin: attach moves it
-            ir = irs[s]; ir.positions = np.asarray(ir.positions, float) - np.asarray(shift, float); mesh_ir.write_obj8(ir, obj_dir / f"{s}.obj"); mesh_ir.save(ir, mesh_ir.sidecar_path_for(obj_dir / f"{s}.obj"))
     return out
+
+
+def _best(close, versions, at):
+    """the MOST versions that draw least, over distances as far apart as they are far"""
+    usable = [k for k, d in enumerate(at) if d]; D = 30 * 1.25 ** np.arange(25)
+    if len(usable) <= MOST:
+        return usable
+    drawn = lambda ks: sum(min([close] + [versions[k][1] for k in ks if d >= at[k]]) for d in D)
+    return list(min(itertools.combinations(usable, MOST), key=drawn))
+
+
+def levels(job):
+    """One model. job: (obj_dir, {near stem: metres it is drawn to}, [(metres, name, [part stems], shift onto the near model's origin)]
+    nearest first). Repaints the versions; returns [(metres or None, [part stems])] in the same order, at most MOST with metres."""
+    obj_dir, near, versions = job; obj_dir = Path(obj_dir); cache = {}; load = lambda s: mesh_ir.load(mesh_ir.sidecar_path_for(obj_dir / f"{s}.obj"))
+    close = [q for s, until in near.items() if (q := part(load(s), obj_dir, cache, until=until))]; sets = [{s: load(s) for s in v[2]} for v in versions]; ready = {}
+    size = [(v[0], sum(len(ir.indices) // 3 for ir in irs.values())) for v, irs in zip(versions, sets)]
+
+    def parts_of(k):
+        if k not in ready:
+            _, name, _, shift = versions[k]; irs = sets[k]; shift = np.asarray(shift, float)
+            for ir in irs.values():
+                ir.positions = np.asarray(ir.positions, float) + shift
+            made, _ = repaint(close, irs, obj_dir, name, cache); ready[k] = [q for ir in irs.values() if (q := part(ir, obj_dir, cache))]
+            for s in made:                                 # back on its own origin: attach moves it
+                ir = irs[s]; ir.positions = np.asarray(ir.positions, float) - shift; mesh_ir.write_obj8(ir, obj_dir / f"{s}.obj"); mesh_ir.save(ir, mesh_ir.sidecar_path_for(obj_dir / f"{s}.obj"))
+        return ready[k]
+
+    at = _chain(close, size, parts_of); keep = _best(sum(len(p.T) for p in close), size, at)
+    if len(keep) < sum(a is not None for a in at):         # one between them is gone: look again at what now follows what
+        again = iter(_chain(close, [size[k] for k in keep], lambda j: parts_of(keep[j]))); at = [next(again) if k in keep else None for k in range(len(at))]
+    return [(a, list(irs)) for a, irs in zip(at, sets)]

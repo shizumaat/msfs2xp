@@ -76,6 +76,11 @@ class LevelLook(unittest.TestCase):
         self.assertEqual([g[0] for g in got], [None, 200, None])         # hardly lighter; fits; the last saves 990 triangles more: not worth it
         self.assertEqual(L.levels((str(self.o), {"near": 150}, [(200, "b", ["l1"], (0, 0, 0))]))[0][0], None)               # nothing is drawn there
 
+    def test_at_most_two_versions(self):
+        """Noah 2027-01-01: maybe we don't need as many versions"""
+        self.save("near", box("../textures/wall.png", cuts=60, uv=self.uv)); V = [(100 * 2 ** k, n, [self.save(n, box("../textures/wall.png", cuts=c, uv=self.uv))], (0, 0, 0)) for k, (n, c) in enumerate((("a", 50), ("b", 30), ("c", 18), ("d", 1)))]
+        got = [g[0] for g in L.levels((str(self.o), {"near": 1e5}, V))]; self.assertEqual(sum(g is not None for g in got), L.MOST); self.assertEqual(got, sorted(got, key=lambda g: g or 0) if None not in got[2:] else got)
+
 
 if __name__ == "__main__":
     unittest.main()
