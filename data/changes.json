@@ -211,6 +211,16 @@
    "seq": 30,
    "feature": "bridges",
    "text": "Thin road bridges keep their road deck instead of losing it to the ground below."
+  },
+  {
+   "seq": 31,
+   "feature": "objects",
+   "text": "Floors, ceilings and walls inside buildings no longer flicker between their picture and a plain copy meant for far away."
+  },
+  {
+   "seq": 32,
+   "feature": "ground_stains",
+   "text": "Stains and wear in the pavement are as dark as in MSFS, and taxi routes carry the tire wear that MSFS adds itself."
   }
  ],
  "builds": {

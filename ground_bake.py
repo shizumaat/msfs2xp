@@ -24,7 +24,7 @@ import functools, json, math, os, pickle, re, struct
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 import finish_pool
 import geo_transform
@@ -378,7 +378,7 @@ def _raster(cv, X, Y, mi, tex, UV, C, T, over=None):
         else: al = np.clip(s[:, 3] * fac[3] * col[:, 3], 0, 1)
         yy, xx = np.nonzero(m); yy += y0; xx += x0
         if over is not None:                               # darkens X-Plane's pavement by the share it darkens the package's own
-            v, l = over[yy, xx], _lum(rgb); k = (v > 0) & (l < v)
+            v, l = _light(over[yy, xx]), _lum(_light(rgb)); k = (v > 0) & (l < v)
             al = np.where(k, al * (1 - l / np.maximum(v, 1e-6)), al); rgb = np.where(k[:, None], 0, rgb)
         dst = cv[yy, xx]; al = al[:, None]
         oa = al + dst[:, 3:4] * (1 - al)
@@ -403,9 +403,9 @@ def _store(tex, path):
 @functools.lru_cache(maxsize=1)
 def _load_tile(path):
     with open(path, 'rb') as f:
-        placed, files, tone = pickle.load(f)
+        placed, files, tone, routes = pickle.load(f)
     # each layer's triangles' boxes once, not for every square
-    return [(E, N, mi, files.get(mi.get('smooth') or mi['albedo']), UV, C, T, E[T].min(1), E[T].max(1), N[T].min(1), N[T].max(1)) for E, N, mi, UV, C, T in placed], tone
+    return [(E, N, mi, files.get(mi.get('smooth') or mi['albedo']), UV, C, T, E[T].min(1), E[T].max(1), N[T].min(1), N[T].max(1)) for E, N, mi, UV, C, T in placed], tone, routes
 
 
 @functools.lru_cache(maxsize=None)
@@ -423,7 +423,6 @@ WEAR_M_PX, WEAR_DARK_MAX, WEAR_LIGHT_MAX = .15, .8, .35
 
 def _smooth_asphalt(tex, repeat_m):
     """the texture's brightness without its seams and grain, WEAR_M_PX a pixel, as an RGBA array (grey, solid)"""
-    from PIL import ImageFilter
     n = int(np.clip(round(repeat_m / WEAR_M_PX), 32, 1024))
     im = Image.fromarray((_lum(tex) * 255 + .5).astype(np.uint8), 'L').resize((n, n), Image.BOX)
     a = np.asarray(Image.fromarray(np.pad(np.asarray(im), 4, mode='wrap'), 'L').filter(ImageFilter.MedianFilter(5)), np.float32)[4:-4, 4:-4] / 255
@@ -437,16 +436,63 @@ def _repeat_m(P, UV, T):
     return float(math.sqrt(A / U)) if A > 0 and U > 0 else 20.0
 
 
+def _light(c):
+    """a picture's 0..1 values as light. Both simulators blend in light: at EFHK a stain of alpha .62 left 63 % of the slab's brightness
+    on screen (owner 2027-01-01), not 38 %, so a share worked out on the picture's own values came out half as dark as the author's."""
+    return np.clip(c, 0, None) ** 2.2
+
+
 def _wear(own, ref):
     """(H, W, 4): what the package's asphalt (brightness own) adds to a plain one (ref); clear where either is 0"""
-    k = (own > 0) & (ref > 0); r = np.where(k, ref, .5); d = np.where(k, own - r, 0)
+    k = (own > 0) & (ref > 0); own, ref = _light(own), _light(ref); r = np.where(k, ref, .5); d = np.where(k, own - r, 0)
     al = np.where(d < 0, np.minimum(-d / r, WEAR_DARK_MAX), np.minimum(d / (1 - r), WEAR_LIGHT_MAX))
     return np.dstack([np.repeat((d > 0).astype(np.float32)[..., None], 3, 2), al]).astype(np.float32)
 
 
+# Tyre wear along the taxi routes. MSFS 2024 lays it itself, along every taxi path, whatever the package paints (docs: Airport Archetype
+# Overrides, Taxiway Tire Stains; the pictured override is 13 m wide), so no file of the package holds it: EFHK's own sheets darken its
+# taxi lanes by 6 %, MSFS shows them 17 % darker than the asphalt beside them (owner 2027-01-01: "clearly darker wear along taxiway
+# centerlines"). ROUTE_DARK is that, as a share of the light. Only what the package's own wear lacks is added.
+ROUTE_W_M, ROUTE_DARK, ROUTE_PX = 13.0, .34, 4
+
+
+def taxi_routes(layout):
+    """[(lat, lon, lat, lon)] of the paths aircraft taxi on (no runways, vehicle roads or closed ones), stand lead-ins among them"""
+    out, pts = [], getattr(layout, 'taxi_points', None) or []
+    for p in getattr(layout, 'taxi_paths', None) or []:
+        ends = layout.parkings if p.kind == 3 else pts
+        if p.kind not in (1, 3, 4) or not (0 <= p.start < len(pts) and 0 <= p.end < len(ends)): continue
+        a, b = pts[p.start], ends[p.end]; out.append((a.lat, a.lon, b.lat, b.lon))
+    return out
+
+
+def _route_wear(cv, paved, routes, qe0, qn0, res):
+    """Darken cv (H, W, 4) along the routes (n, 4: east, north of both ends, m) up to ROUTE_DARK where paved"""
+    px = cv.shape[0]; S = px * res; h = ROUTE_W_M / 2
+    r = routes[(np.maximum(routes[:, 0], routes[:, 2]) > qe0 - h) & (np.minimum(routes[:, 0], routes[:, 2]) < qe0 + S + h)
+               & (np.maximum(routes[:, 1], routes[:, 3]) > qn0 - h) & (np.minimum(routes[:, 1], routes[:, 3]) < qn0 + S + h)]
+    if not len(r): return
+    n = px // ROUTE_PX; d = np.full((n, n), h, np.float32); step = S / n
+    for x0, y0, x1, y1 in r - np.array([qe0, qn0] * 2):           # the distance to the nearest route: joints and crossings are no darker
+        i0, i1 = (int(np.clip(v, 0, n)) for v in ((min(x0, x1) - h) / step, (max(x0, x1) + h) / step + 1))
+        j0, j1 = (int(np.clip(v, 0, n)) for v in ((S - max(y0, y1) - h) / step, (S - min(y0, y1) + h) / step + 1))
+        if i0 >= i1 or j0 >= j1: continue
+        gx, gy = np.meshgrid((np.arange(i0, i1) + .5) * step, S - (np.arange(j0, j1) + .5) * step)
+        ux, uy = x1 - x0, y1 - y0; t = np.clip(((gx - x0) * ux + (gy - y0) * uy) / max(ux * ux + uy * uy, 1e-9), 0, 1)
+        d[j0:j1, i0:i1] = np.minimum(d[j0:j1, i0:i1], np.hypot(gx - x0 - t * ux, gy - y0 - t * uy))
+    want = ROUTE_DARK * .5 * (1 + np.cos(np.pi * np.clip(d / h, 0, 1)))
+    def size(a, k): return np.asarray(Image.fromarray(a.astype(np.float32)).resize((k, k), Image.BOX if k < a.shape[0] else Image.BILINEAR))
+    dark = cv[..., 3] * (1 - _light(_lum(cv[..., :3])))
+    has = size(np.where(paved, dark, 0), n // 8) / np.maximum(size(paved, n // 8), .05)           # the package's own, over about 5 m
+    add = np.clip((want - size(has, n)) / np.maximum(1 - size(has, n), .05), 0, None)
+    add = (size(add, px) * paved)[..., None]
+    oa = add + cv[..., 3:4] * (1 - add)
+    cv[..., :3] = cv[..., :3] * cv[..., 3:4] * (1 - add) / np.maximum(oa, 1e-6); cv[..., 3:4] = oa
+
+
 def _bake_square(tile_file, qe0, qn0, res, px, out):
     """Paint one square of the ground (its south-west corner, m) into out; False when nothing is there"""
-    S = res * px; cv = own = None; items, tone = _load_tile(tile_file)
+    S = res * px; cv = own = None; items, tone, routes = _load_tile(tile_file)
     for E, N, mi, tex, UV, C, T, e_lo, e_hi, n_lo, n_hi in items:       # the package's pavement comes first
         keep = (e_hi >= qe0) & (e_lo <= qe0 + S) & (n_hi >= qn0) & (n_lo <= qn0 + S)
         if not keep.any(): continue
@@ -457,9 +503,18 @@ def _bake_square(tile_file, qe0, qn0, res, px, out):
         if cv is None: cv, v = _wear_square(own, tone, qe0, qn0, res, px)
         _raster(cv, X, Y, mi, tx, UV, C, T[keep], v if mi.get('stain') else None)
     if cv is None and own is not None: cv, _ = _wear_square(own, tone, qe0, qn0, res, px)
+    if routes is not None and own is not None: _route_wear(cv, own[..., 3] > .5, routes, qe0, qn0, res)
     if cv is None or cv[..., 3].max() <= 0.004: return False
     Image.fromarray((np.clip(cv, 0, 1) * 255 + .5).astype(np.uint8), 'RGBA').save(out, compress_level=3)
     return True
+
+
+def _no_slivers(w, px=7):
+    """without light strips under a metre wide: where a slab's edge and the coarser tone map part, its rim came out as white specks"""
+    light = Image.fromarray((w[..., 3] * (w[..., 0] > .5) * 255).astype(np.uint8))
+    if light.getextrema()[1] == 0: return w
+    o = np.asarray(light.filter(ImageFilter.MinFilter(px)).filter(ImageFilter.MaxFilter(px)), np.float32) / 255
+    w[..., 3] = np.where(w[..., 0] > .5, np.minimum(w[..., 3], o), w[..., 3]); return w
 
 
 def _wear_square(own, tone, qe0, qn0, res, px):
@@ -470,7 +525,7 @@ def _wear_square(own, tone, qe0, qn0, res, px):
     c = np.floor(ax * (qe0 + (np.arange(px) + .5) * res) + bx).astype(int); r = np.floor(ay * (qn0 + (px - np.arange(px) - .5) * res) + by).astype(int)
     ref = np.zeros((px, px), np.float32); ci, ri = (c >= 0) & (c < m.shape[1]), (r >= 0) & (r < m.shape[0])
     if ci.any() and ri.any(): ref[np.ix_(ri, ci)] = m[np.ix_(r[ri], c[ci])] / 255.0
-    return _wear(v, ref), v
+    return _no_slivers(_wear(v, ref)), v
 
 
 # X-Plane draws the pavement of apt.dat at 'taxiways 0', and layers at one level have no promised order: at 0 the baked stains lay under
@@ -490,8 +545,8 @@ def over_runways(polygons_dir, runways, log=print):
     return n
 
 
-def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15, px=2048, log=print, skip=None, last=(), tone=None):
-    """last: stems drawn over all others (stains); tone: surface_classifier's tone(), for the wear in the pavement that is skipped. ground: {model stem: primitives}; placements: [(stem, lat, lon, hdg)].
+def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15, px=2048, log=print, skip=None, last=(), tone=None, routes=()):
+    """routes: taxi_routes(), for the wear along them; last: stems drawn over all others (stains); tone: surface_classifier's tone(), for the wear in the pavement that is skipped. ground: {model stem: primitives}; placements: [(stem, lat, lon, hdg)].
     Writes textures and .pol files; returns {(tile_lat, tile_lon): [DSF polygon dicts]}"""
     tex_dir, polygons_dir = Path(tex_dir), Path(polygons_dir)
     texs = _Tex(tex_roots, scratch); S = res * px; out = {}
@@ -541,7 +596,8 @@ def bake(ground, placements, tex_roots, tex_dir, polygons_dir, scratch, res=0.15
             at = dict(map=str(Path(scratch) / 'bake_tone.npy'), x=(tone['m_lon'] / m_lon / r0, ((tl_lon - tone['lon0']) * tone['m_lon'] - tone['e0']) / r0),
                       y=(-tone['m_lat'] / m_lat / r0, (tone['n1'] - (tl_lat - tone['lat0']) * tone['m_lat']) / r0))
         with open(tile_file, 'wb') as f:
-            pickle.dump((placed, {n or None: q for n, q in stored.items()}, at), f, pickle.HIGHEST_PROTOCOL)
+            way = (np.array(routes, float)[:, [1, 0, 3, 2]] - np.array([tl_lon, tl_lat] * 2)) * np.array([m_lon, m_lat] * 2) if len(routes) else None
+            pickle.dump((placed, {n or None: q for n, q in stored.items()}, at, way), f, pickle.HIGHEST_PROTOCOL)
         squares = [(kx, kn) for kx in range(int(e0 // S), int(e1 // S) + 1) for kn in range(int(n0 // S), int(n1 // S) + 1)]
         names = [f'ground_bake_{tl_lat:+03d}{tl_lon:+04d}_{kx}_{kn}.png' for kx, kn in squares]
         drawn = finish_pool.each(_bake_square, [(str(tile_file), kx * S, kn * S, res, px, str(tex_dir / name))
@@ -1022,7 +1078,7 @@ def _plan_area(prims):
 
 
 def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tiles, obj_dir, tex_dir, pkg_roots,
-        polygons_dir, scratch, res=0.15, log=print, mode='overlay'):
+        polygons_dir, scratch, res=0.15, log=print, mode='overlay', layout=None):
     """Bake the blended ground layers, drop their converted non-paint OBJs, split paint per tile.
     mode 'overlay': base pavement materials left out (X-Plane pavement under it), 'full': everything baked.
     Returns ({(tile_lat, tile_lon): [polygons]} to add to the DSF, surface classifier or None)."""
@@ -1074,7 +1130,8 @@ def run(model_files, all_placements, resolve_stem, converted_stems_map, dsf_tile
         if st in ground or st in layers: pl.append((st, p['lat'], p['lon'], p['hdg']))
     classify = surface_classifier({**ground, **layers}, pl, pkg_roots, scratch, log=log) if overlay else None
     polys = bake(ground, [x for x in pl if x[0] in ground], pkg_roots, tex_dir, polygons_dir, scratch, res=res, log=log,
-                 skip=is_base if overlay else None, last=stains, tone=classify.tone() if hasattr(classify, 'tone') else None) if ground else {}
+                 skip=is_base if overlay else None, last=stains, tone=classify.tone() if hasattr(classify, 'tone') else None,
+                 routes=taxi_routes(layout)) if ground else {}
     # the converted OBJs of what the bake or X-Plane now draws come out of the DSF: every non-paint material of a blended
     # ground model (baked), the pavement and photo materials of a texture-blended layer (X-Plane pavement and terrain)
     def tex_of(mi): return Path(mi['albedo']).name.split('.')[0].lower()

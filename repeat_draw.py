@@ -16,7 +16,7 @@ BODY = re.compile(r'^(ATTR_\w+|ANIM_\w+|LIGHT_\w+|LIGHTS|LINES|TRIS|EMITTER|MAGN
 
 def rewrite(lines):
     """the object's lines with its one material in the header; None when parts of it differ or it has more than a mesh"""
-    tris = [i for i, l in enumerate(lines) if l.startswith('TRIS')]
+    tris = [i for i, l in enumerate(lines) if l.startswith('TRIS') and not ''.join(lines[i + 1:i + 2]).startswith('ATTR_LOD')]   # not a far model's nothing_near
     head = next((i for i, l in enumerate(lines) if l.startswith('POINT_COUNTS')), None)
     if len(tris) != 1 or head is None:
         return None

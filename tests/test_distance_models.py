@@ -55,10 +55,18 @@ class Attach(unittest.TestCase):
         n, o, stems, offs, pl, stem = self.build({"m": OBJ.format("ATTR_LOD 0 2000\n").replace("2 9 3", "2 3 3"), "lights": "I\n800\nOBJ\nPOINT_COUNTS 0 0 0 0\nLIGHT_PARAM x 0 0 0\n"})
         self.assertEqual((n, len(pl)), (1, 3)); far = pl[2]["_scaled_stem"]; self.assertEqual(pl[2]["lat"], 1); self.assertTrue(D.is_far(far))
         self.assertIn("IDX 2\nATTR_LOD 0 120\n", (o / f"{stem}_m.obj").read_text()); self.assertNotIn("ATTR_LOD", (o / f"{stem}_lights.obj").read_text())
-        t = (o / f"{stems[far][0]}.obj").read_text(); self.assertIn("ATTR_LOD 0 120\nATTR_LOD 120 2000\n", t)
+        t = (o / f"{stems[far][0]}.obj").read_text(); self.near_range_draws(t)
         self.assertIn("VT 1.50000 2.00000 5.00000", t); self.assertEqual(offs[far.lower()], offs[stem.lower()])      # on the near one's origin
         ir = mesh_ir.load(mesh_ir.sidecar_path_for(o / f"{stems[far][0]}.obj")); self.assertEqual((ir.lod_near, ir.lod_far), (120, 2000))
-        mesh_ir.write_obj8(ir, o / "x.obj"); self.assertIn("ATTR_LOD 0 120\nATTR_LOD 120 2000\n", (o / "x.obj").read_text())
+        ir.normals, ir.uvs = [[0, 1, 0]] * 3, [[0, 0]] * 3
+        mesh_ir.write_obj8(ir, o / "x.obj"); self.near_range_draws((o / "x.obj").read_text())
+
+    def near_range_draws(self, t):
+        """X-Plane passes over a range without geometry and drew the far model from 0: EFHK's floors flickered (2027-01-01)"""
+        self.assertIn("ATTR_LOD 0 120\nTRIS 3 3\nATTR_LOD 120 2000\n", t); self.assertIn("TRIS 0 3\n", t); self.assertIn("POINT_COUNTS 6 0 0 6\n", t)
+        L = t.splitlines(); V = np.array([l.split()[1:4] for l in L if l.startswith("VT ")], float); I = [int(l.split()[1]) for l in L if l.startswith("IDX ")]
+        self.assertEqual((len(V), I), (6, [0, 1, 2, 3, 4, 5])); self.assertLess(np.ptp(V[3:], 0).max(), .002)
+        self.assertGreater(np.linalg.norm(np.cross(V[4] - V[3], V[5] - V[3])), 0)          # a real triangle, not one that is thrown out
 
     def test_failed_far_keeps_the_near(self):
         n, o, stems, _, pl, stem = self.build({"m": OBJ.format("")}, far_ok=False)

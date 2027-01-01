@@ -132,6 +132,14 @@ def shiny_rat(shiny, normal_metalness=False) -> str:
     return f"{shiny:.2f}"
 
 
+def nothing_near(at):
+    """The VT lines of a 1 mm triangle at a point of a model: what a far model draws in its near range. X-Plane passes over a
+    range without geometry and draws the next one from 0 (Noah 2027-01-01, EFHK: floors and ceilings flickered between the near
+    model and the plain far one in the same place)."""
+    x, y, z = (float(v) for v in at)
+    return [f"VT {x + a:.5f} {y:.5f} {z + b:.5f} 0.00000 1.00000 0.00000 0.50000 0.50000\n" for a, b in ((0, 0), (0, .001), (.001, 0))]
+
+
 def write_obj8(ir: MeshIR, obj_path: Path) -> None:
     """Writes ir as a real OBJ8 .obj file. Format matches convert()'s own
     established conventions exactly (I/800/OBJ header; VT lines with 8
@@ -143,6 +151,7 @@ def write_obj8(ir: MeshIR, obj_path: Path) -> None:
     day/night/flash dataref selection already baked into each
     LightEntry.dataref by whichever caller built it)."""
     lines = ["I\n", "800\n", "OBJ\n", "\n"]
+    near = getattr(ir, "lod_near", None) if ir.lod_far and not ir.draped else None
 
     if ir.tilted:
         lines.append("TILTED\n")
@@ -160,22 +169,23 @@ def write_obj8(ir: MeshIR, obj_path: Path) -> None:
         if getattr(ir, "decal", None):
             lines.append(ir.decal + "\n")
         lines.append("\n")
-        lines.append(f"POINT_COUNTS {len(ir.positions)} 0 0 {len(ir.indices)}\n\n")
+        lines.append(f"POINT_COUNTS {len(ir.positions) + 3 * bool(near)} 0 0 {len(ir.indices) + 3 * bool(near)}\n\n")
         n = min(len(ir.positions), len(ir.normals), len(ir.uvs))
         rows = np.concatenate([np.asarray(a, dtype=np.float64).reshape(len(a), w)[:n]
                                for a, w in ((ir.positions, 3), (ir.normals, 3), (ir.uvs, 2))], axis=1)
         for k in range(0, n, 50_000):                            # in blocks: one format call for many lines is several times faster
             part = rows[k:k + 50_000]
             lines.append(("VT" + " %.5f" * 8 + "\n") * len(part) % tuple(part.ravel().tolist()))
+        if near:
+            lines += nothing_near(ir.positions[0])
         lines.append("\n")
-        idx = np.asarray(ir.indices).astype(np.int64).ravel().tolist()
+        idx = np.asarray(ir.indices).astype(np.int64).ravel().tolist() + [n, n + 1, n + 2] * bool(near)
         lines.append("IDX %d\n" * len(idx) % tuple(idx))
         lines.append("\n")
 
         if ir.lod_far and not ir.draped:
-            near = getattr(ir, "lod_near", None)
-            if near:                                       # X-Plane wants the first range to start at 0: an empty one
-                lines.append(f"ATTR_LOD 0 {near:.0f}\n")
+            if near:                                       # X-Plane wants the first range to start at 0 and to draw something
+                lines.append(f"ATTR_LOD 0 {near:.0f}\nTRIS {len(ir.indices)} 3\n")
             lines.append(f"ATTR_LOD {near or 0:.0f} {ir.lod_far:.0f}\n")
         if ir.double_sided:
             lines.append("ATTR_no_cull\n")

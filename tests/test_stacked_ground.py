@@ -80,12 +80,30 @@ class StackedGround(unittest.TestCase):
 
     def test_asphalt_wear_and_stains_keep_their_share(self):
         own = np.array([[.5, .4, .6, .5, 0]], np.float32); w = G._wear(own, np.array([[.5, .5, .5, 0, .5]], np.float32))
-        np.testing.assert_allclose(w[0, :, 3], [0, .2, .2, 0, 0], atol=1e-5); self.assertEqual(w[0, :3, 0].tolist(), [0, 0, 1])
+        np.testing.assert_allclose(w[0, :, 3], [0, .3879, .1373, 0, 0], atol=1e-3)      # shares of the light, as X-Plane blends; self.assertEqual(w[0, :3, 0].tolist(), [0, 0, 1])
         def px(over):
             cv = np.zeros((4, 4, 4), np.float32); mi = dict(_mi('Decal_01', 'BLEND'), factor=[.25, .25, .25, .8])
             G._raster(cv, np.array([-9, 30, -9.]), np.array([-9, -9, 30.]), mi, None, np.zeros((3, 2)), np.ones((3, 4), np.float32), np.array([[0, 1, 2]]), over)
             return cv[1, 1]
-        np.testing.assert_allclose(px(np.full((4, 4), .5)), [0, 0, 0, .4], atol=1e-3); np.testing.assert_allclose(px(None), [.25, .25, .25, .8], atol=1e-3)
+        np.testing.assert_allclose(px(np.full((4, 4), .5)), [0, 0, 0, .8 * (1 - .5 ** 2.2)], atol=1e-3); np.testing.assert_allclose(px(None), [.25, .25, .25, .8], atol=1e-3)
+
+    def test_wear_along_the_taxi_routes(self):
+        """MSFS lays it itself along every taxi path (owner 2027-01-01, EFHK: darker wear along the centerlines)"""
+        n = 512; paved = np.ones((n, n), bool); paved[:, :100] = False; way = np.array([[0, 38.4, 40, 38.4], [40, 38.4, 76.8, 38.4], [500, 0, 600, 0.]])
+        cv = np.zeros((n, n, 4), np.float32); G._route_wear(cv, paved, way, 0, 0, .15); a = cv[..., 3]; mid = n // 2
+        self.assertAlmostEqual(float(a[mid, 300]), G.ROUTE_DARK, 1); self.assertAlmostEqual(float(a[mid, 267]), float(a[mid, 400]), 2)      # no darker at a joint
+        self.assertEqual(float(a[mid, 50]), 0); self.assertEqual(float(a[mid - 60, 300]), 0); self.assertEqual(float(cv[..., :3].max()), 0)
+        cv = np.zeros((n, n, 4), np.float32); cv[..., 3] = .5; G._route_wear(cv, paved, way, 0, 0, .15); self.assertAlmostEqual(float(cv[mid, 300, 3]), .5, 2)     # enough of its own
+
+    def test_routes_are_where_aircraft_taxi(self):
+        from types import SimpleNamespace as O
+        at = lambda x: O(lat=60 + x, lon=25.); path = lambda s, e, k: O(start=s, end=e, kind=k)
+        L = O(taxi_points=[at(0), at(1)], parkings=[at(5)], taxi_paths=[path(0, 1, 1), path(0, 1, 4), path(1, 0, 3), path(0, 1, 2), path(0, 1, 6), path(0, 9, 1)])
+        self.assertEqual(G.taxi_routes(L), [(60, 25, 61, 25)] * 2 + [(61, 25, 65, 25)]); self.assertEqual(G.taxi_routes(None), [])
+
+    def test_no_white_rims_round_the_slabs(self):
+        w = np.zeros((64, 64, 4), np.float32); w[10:13, :] = w[30:50, :] = (1, 1, 1, .3); w[20:22, :] = (0, 0, 0, .4); w = G._no_slivers(w)
+        self.assertEqual(float(w[11, 30, 3]), 0); self.assertAlmostEqual(float(w[40, 30, 3]), .3, 2); self.assertAlmostEqual(float(w[21, 30, 3]), .4, 5)
 
     def test_seams_are_left_out_of_the_wear(self):
         t = np.full((1024, 1024, 4), .5, np.float32); t[..., 3] = 1; t[::128, :, :3] = 0; t[300:400, :, :3] = .4
@@ -99,7 +117,7 @@ class StackedGround(unittest.TestCase):
             pl = [('mesh', 60.5, 25.5, 0.0)]; tone = G.surface_classifier(g, pl, [d], d / 's', log=lambda *a: None).tone()
             out = G.bake(g, pl, [d], d, d / 'polygons', d / 's', res=.6, px=512, log=lambda *a: None, skip=G.is_base, tone=tone); self.assertTrue(out)
             a = np.concatenate([np.asarray(Image.open(f))[..., 3].ravel() for f in d.glob('ground_bake*.png')]); dark = 200 * 10 / .36
-            self.assertTrue(.8 * dark < ((a > 40) & (a < 70)).sum() < 1.2 * dark)
+            self.assertTrue(.8 * dark < ((a > 90) & (a < 190)).sum() < 1.2 * dark, np.bincount(a).argsort()[-4:])
 
 
 class BakeOverPavement(unittest.TestCase):

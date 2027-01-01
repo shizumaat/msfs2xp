@@ -126,12 +126,23 @@ def save_level(lods, xml, near, decode, sizes_of, node_matrix, mat_mul, out_path
 
 
 def _obj_range(text, near, far):
-    """The OBJ drawn only between near and far (m): ATTR_LOD must come first of its commands, and start at 0"""
+    """The OBJ drawn only between near and far (m): ATTR_LOD must come first of its commands, start at 0 and draw something
+    (mesh_ir.nothing_near)"""
     L = [l for l in text.split("\n") if not l.startswith("ATTR_LOD ")]
-    at = max((i for i, l in enumerate(L) if l.startswith(("IDX", "VT "))), default=None)
-    if at is None:
+    last = lambda *k: max((i for i, l in enumerate(L) if l.startswith(k)), default=None)
+    if last("IDX", "VT ") is None:
         return None
-    lod = [f"ATTR_LOD 0 {far:.0f}"] if not near else [f"ATTR_LOD 0 {near:.0f}", f"ATTR_LOD {near:.0f} {far:.0f}"]
+    if not near:
+        lod = [f"ATTR_LOD 0 {far:.0f}"]
+    else:
+        pc = next((i for i, l in enumerate(L) if l.startswith("POINT_COUNTS ")), None); vt = last("VT "); w = L[pc].split() if pc is not None else None
+        if vt is None or w is None:
+            return None
+        n, idx = int(w[1]), int(w[4]); L[pc] = f"POINT_COUNTS {n + 3} {w[2]} {w[3]} {idx + 3}"
+        L[vt + 1:vt + 1] = [l.rstrip("\n") for l in mesh_ir.nothing_near(L[vt].split()[1:4])]
+        at = last("IDX", "VT "); L[at + 1:at + 1] = [f"IDX {n + k}" for k in range(3)]
+        lod = [f"ATTR_LOD 0 {near:.0f}", f"TRIS {idx} 3", f"ATTR_LOD {near:.0f} {far:.0f}"]
+    at = last("IDX", "VT ")
     return "\n".join(L[:at + 1] + lod + L[at + 1:])
 
 

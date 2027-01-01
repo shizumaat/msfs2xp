@@ -3680,7 +3680,7 @@ def _run_pipeline(opts, hooks):
                     model_files, all_placements, _resolve_original_stem, converted_stems_map, dsf_tiles,
                     obj_dir, tex_dir, [pkg] + ([Path(msfs_install_root)] if msfs_install_root else []),
                     polygons_dir, temp_dir / "ground_bake", res=opts.ground_bake_res, log=hooks.log,
-                    mode=opts.ground_mode)
+                    mode=opts.ground_mode, layout=native_airport_layout)
                 try:
                     ground_bake.decal_decks(model_files, all_placements, _resolve_original_stem, converted_stems_map, dsf_tiles, obj_dir,
                                              tex_dir, [pkg] + ([Path(msfs_install_root)] if msfs_install_root else []),
