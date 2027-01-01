@@ -25,7 +25,8 @@
   "glass": "window glass (textures/*_glass*.png)",
   "plants": "forests (*.for)",
   "fences": "fences (*.fac)",
-  "bridges": "thin road bridges (objects/*bridge*.obj no thicker than 3 m that reach below their zero)"
+  "bridges": "thin road bridges (objects/*bridge*.obj no thicker than 3 m that reach below their zero)",
+  "far_models": "models with a plain copy for far away (objects named _FAR_)"
  },
  "changes": [
   {
@@ -214,7 +215,7 @@
   },
   {
    "seq": 31,
-   "feature": "objects",
+   "feature": "far_models",
    "text": "Floors, ceilings and walls inside buildings no longer flicker between their picture and a plain copy meant for far away."
   },
   {
