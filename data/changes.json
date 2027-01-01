@@ -223,6 +223,16 @@
    "seq": 32,
    "feature": "ground_stains",
    "text": "Stains and wear in the pavement are as dark as in MSFS, and taxi routes carry the tire wear that MSFS adds itself."
+  },
+  {
+   "seq": 33,
+   "feature": "far_models",
+   "text": "Vehicles, people, cars and terminals use all of the package's lighter versions at a distance, for better frame rates."
+  },
+  {
+   "seq": 34,
+   "feature": "far_models",
+   "text": "Floodlights on buildings keep shining when the building switches to its lighter version."
   }
  ],
  "builds": {

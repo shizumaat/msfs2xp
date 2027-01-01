@@ -2,8 +2,8 @@
 
 MSFS swaps a model for a lighter one as it gets smaller on screen (<LOD minSize="..">, percent of the screen's height). The
 converter kept one level, so a stand at LIRF drew about 30 M triangles where the package itself draws a third of that. plan()
-picks one coarser level and the distance it takes over from; it is converted as a model of its own (same origin as the near
-one, no lights, no draped ground) that X-Plane draws only beyond that distance, while the near one stops there."""
+picks the coarser levels and the distance each takes over from; each is converted as a model of its own (same origin as the near
+one, no lights, no draped ground) that X-Plane draws only between its distance and the next one's, while the near one stops at the first."""
 import hashlib
 import json
 import math
@@ -19,12 +19,13 @@ import numpy as np
 from mesh_convert import mesh_ir
 
 SCREEN_M = 137.0          # a model D m across fills minSize % of a 40 deg high view at D * SCREEN_M / minSize metres
-FARTHER = 2.0             # swap this many times farther out than MSFS at its default detail setting: nobody should see it
+FARTHER = 1.25            # swap this many times farther out than MSFS at its default detail setting (2.0 until 2027-01-01)
 ALWAYS_M = 100_000.0
-MIN_M, MIN_RADII = 80.0, 3.0      # never nearer than this
-MAX_RADIUS_M = 150.0      # larger models may be cut into buildings, each with an origin of its own (building_split)
+MIN_M, MIN_RADII = 50.0, 3.0      # never nearer than this
+MAX_RADIUS_M = 800.0      # larger ones are ground or line work (EFHK: 3,500 m); its terminals reach 575 m
 LEAST_TRIS, LEAST_GAIN = 600, 0.55       # worth an object of its own: the near level this heavy, the far one this much lighter
 USUAL_SIZES = (40.0, 20.0, 10.0, 5.0, 2.0)      # where a package names none (iniBuilds leaves them all 0)
+LEAST_SAVED, NEXT = 150, 1.25           # a further level saves this many triangles, this many times farther out than the one before
 LEAST_SHARE = 0.02        # a level with less than this is a placeholder
 _SKIP = ("KHR_animation", "animations", "skins")
 
@@ -81,22 +82,23 @@ def sizes(min_sizes, levels):
 
 
 def plan(st, min_sizes, near=0):
-    """(level, metres) of the coarser level to draw beyond that distance, or None. st: stats() per level; near: the level
-    converted for close up."""
+    """[(level, metres)], nearest first: every coarser level worth drawing and where it takes over from the one before. st: stats()
+    per level; near: the level converted for close up. One level alone left EFHK's tractors at 6,576 triangles to the horizon, where
+    the package has 420 (owner 2027-01-01: 20 frames a second)."""
     a = st[near]
     if a is None or a[4] or a[0] < LEAST_TRIS or not 0 < a[1] <= MAX_RADIUS_M:
-        return None
-    best = None; min_sizes = sizes(min_sizes, len(st))
+        return []
+    out, last = [], a[0]; min_sizes = sizes(min_sizes, len(st))
     for k in range(near + 1, min(len(st), len(min_sizes) + 1)):
         s, m = st[k], min_sizes[k - 1]
-        if s is None or not m or m <= 0 or s[4] or s[3] & a[2] or not LEAST_SHARE * a[0] <= s[0] <= LEAST_GAIN * a[0]:
+        if s is None or not m or m <= 0 or s[4] or s[3] & a[2] or not s[0] or s[0] > LEAST_GAIN * last or last - s[0] < LEAST_SAVED \
+                or (not out and s[0] < LEAST_SHARE * a[0]):
             continue
-        far = max(FARTHER * 2 * a[1] * SCREEN_M / m, MIN_RADII * a[1], MIN_M)
-        # the triangles each level saves, over the ground it saves them on (seen out to 1.5 km)
-        gain = (a[0] - s[0]) * max(0.0, 1.0 - far / 1500.0)
-        if gain > 0 and (best is None or gain > best[0]):
-            best = (gain, k, round(far))
-    return best and best[1:]
+        far = round(max(FARTHER * 2 * a[1] * SCREEN_M / m, MIN_RADII * a[1], MIN_M))
+        if out and far <= out[-1][1] * NEXT:                   # both would change at about one place: the coarser one alone
+            out.pop()
+        out.append((k, far)); last = s[0]
+    return out
 
 
 FAR_EXT, FAR_TAG = ".far", "_FAR_"
@@ -113,16 +115,14 @@ def _far_name(stem, k):
 
 
 def save_level(lods, xml, near, decode, sizes_of, node_matrix, mat_mul, out_path):
-    """Write the level plan() picks beside out_path (<model>.glb) as <model>.L<level>D<metres>.far"""
+    """Write the levels plan() picks beside out_path (<model>.glb) as <model>.L<level>D<metres>.far"""
     if len(lods) < 2:
-        return None
-    glbs = [decode(*l) for l in lods]
-    got = plan([stats(g, node_matrix, mat_mul) if g else None for g in glbs], sizes_of(xml), near)
-    if not got:
-        return None
-    p = out_path.with_name(f"{out_path.stem}.L{got[0]}D{got[1]}{FAR_EXT}")
-    tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex}"); tmp.write_bytes(glbs[got[0]]); os.replace(tmp, p)
-    return p
+        return []
+    glbs = [decode(*l) for l in lods]; out = []
+    for k, far in plan([stats(g, node_matrix, mat_mul) if g else None for g in glbs], sizes_of(xml), near):
+        p = out_path.with_name(f"{out_path.stem}.L{k}D{far}{FAR_EXT}")
+        tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex}"); tmp.write_bytes(glbs[k]); os.replace(tmp, p); out.append(p)
+    return out
 
 
 def _obj_range(text, near, far):
@@ -194,37 +194,42 @@ def attach(models_dir, obj_dir, stems, offsets, placements, resolve, convert, sk
             continue                                       # its lenses shine (xp_rules) and must do so from afar
         solid = [s for s, t in texts.items() if "\nTRIS" in t and "ATTR_draped" not in t]
         if solid:
-            jobs[near] = (f, int(m.group(2)), float(m.group(3)), solid, texts)
-    used = Counter(s for s in (resolve(p) for p in placements) if s in jobs); ready = {}
+            jobs.setdefault(near, (solid, texts, []))[2].append((float(m.group(3)), int(m.group(2)), f))
+    used = Counter(s for s in (resolve(p) for p in placements) if s in jobs); ready = []
     for near in [n for n in jobs if used[n]]:
-        f, k, dist, solid, texts = jobs[near]; far = _far_name(near, k); g = f.with_name(f"{far}.glb"); os.replace(f, g)
-        ready[near] = (g, far, dist, solid, texts)
-    made, n = {}, 0
-    for (near, (g, far, dist, solid, texts)), paths in zip(ready.items(), convert([r[0] for r in ready.values()])):
+        for dist, k, f in sorted(jobs[near][2]):
+            far = _far_name(near, k); g = f.with_name(f"{far}.glb"); os.replace(f, g); ready.append((near, dist, far, g))
+    levels = {}                                            # near model -> [(metres, far model, its parts, shift)], nearest first
+    for (near, dist, far, g), paths in zip(ready, convert([r[3] for r in ready])):
         parts = []
         for p in paths or ():
             t = p.read_text(encoding="utf-8")
             if "\nTRIS" in t and not any(b in t for b in _BLOCK):
                 parts.append(p.stem)
-        reach = max(_reach(texts[s]) for s in solid)
-        if not parts or reach <= dist:
+        solid, texts, _ = jobs[near]
+        if not parts or max(_reach(texts[s]) for s in solid) <= dist:
             continue
         side = obj_dir / f"{far}.originoffset.json"
         a = json.loads(side.read_text(encoding="utf-8")) if side.exists() else {}; a = [a.get(k, 0.0) for k in "xyz"]
-        b = offsets.get(near.lower(), (0.0, 0.0, 0.0)); shift = [x - y for x, y in zip(a, b)]
-        parts = [s for s in parts if _set_range(obj_dir, s, dist, reach, shift)]
-        if not parts:
-            continue
-        for s in solid:
-            _set_range(obj_dir, s, 0, min(dist, _reach(texts[s])))
-        stems[far] = parts; offsets[far.lower()] = b; made[near] = far
+        b = offsets.get(near.lower(), (0.0, 0.0, 0.0))
+        levels.setdefault(near, []).append((dist, far, parts, [x - y for x, y in zip(a, b)]))
+    made, n = {}, 0
+    for near, got in levels.items():
+        solid, texts, _ = jobs[near]; until = max(_reach(texts[s]) for s in solid)
+        for dist, far, parts, shift in reversed(got):      # from the farthest in: a level that fails leaves its range to the one before
+            parts = [s for s in parts if _set_range(obj_dir, s, dist, until, shift)]
+            if parts:
+                stems[far] = parts; offsets[far.lower()] = offsets.get(near.lower(), (0.0, 0.0, 0.0)); made.setdefault(near, []).append(far); until = dist
+        if near in made:
+            for s in solid:
+                _set_range(obj_dir, s, 0, min(until, _reach(texts[s])))
     more = []
     for p in placements:
         s = resolve(p)
-        if s in made:
-            more.append(dict(p, _scaled_stem=made[s])); n += 1
+        for far in made.get(s, ()):
+            more.append(dict(p, _scaled_stem=far)); n += 1
     placements += more
-    log(f"Distance models: {len(made)} model(s) switch to the package's own lighter version farther away ({n} placement(s)).", "info")
+    log(f"Distance models: {len(made)} model(s) switch to the package's own lighter versions farther away ({sum(map(len, made.values()))} version(s), {n} placement(s)).", "info")
     return len(made)
 
 
@@ -237,3 +242,38 @@ def _is_mast(texts):
             V = np.array(V, float); lo = np.minimum(lo, V.min(0)); hi = np.maximum(hi, V.max(0))
     s = hi - lo
     return bool(s[1] >= 6.0 and max(s[0], s[2]) <= s[1])
+
+
+_FLOOD = re.compile(r"^LIGHT_\w+ spot_params_")
+
+
+def keep_floods(obj_dir):
+    """A near model that stops where its lighter version takes over keeps its outdoor lamps beyond that (the last pass: the lamps are
+    worked out after attach). EFHK's Terminal 4 lost its floods 620 m away. Indoor lights stop with the rooms they light. Returns the lamps."""
+    reach, n = {}, 0
+    files = {p: p.name.split(FAR_TAG)[0] for p in Path(obj_dir).glob("*.obj")}
+    for p in files:
+        if is_far(p.stem):
+            m = re.findall(r"^ATTR_LOD \S+ (\S+)", p.read_text(encoding="utf-8", errors="replace"), re.M)
+            if m:
+                reach[files[p]] = max(reach.get(files[p], 0.0), float(m[-1]))
+    for p in files:
+        base = None if is_far(p.stem) else re.match(r"(.+?)_[0-9a-f]{32}", p.stem)
+        far = reach.get(base.group(1)) if base else None
+        if not far:
+            continue
+        L = p.read_text(encoding="utf-8", errors="replace").split("\n")
+        lamps = [l for l in L if _FLOOD.match(l)]; lod = [l.split() for l in L if l.startswith("ATTR_LOD ")]
+        if not lamps or len(lod) != 1 or float(lod[0][2]) >= far or any(l.startswith("ANIM_trans") or l.startswith("ANIM_rotate") for l in L):
+            continue
+        pc = next(i for i, l in enumerate(L) if l.startswith("POINT_COUNTS ")); w = L[pc].split(); v, idx = int(w[1]), int(w[4])
+        vt = max((i for i, l in enumerate(L) if l.startswith("VT ")), default=None)
+        if vt is None:
+            continue
+        L[pc] = f"POINT_COUNTS {v + 3} {w[2]} {w[3]} {idx + 3}"; L[vt + 1:vt + 1] = [l.rstrip("\n") for l in mesh_ir.nothing_near(L[vt].split()[1:4])]
+        at = max(i for i, l in enumerate(L) if l.startswith(("IDX", "VT "))); L[at + 1:at + 1] = [f"IDX {v + k}" for k in range(3)]
+        while L and not L[-1].strip():
+            L.pop()
+        L += [f"ATTR_LOD {lod[0][2]} {far:.0f}", f"TRIS {idx} 3"] + lamps
+        p.write_text("\n".join(L) + "\n", encoding="utf-8"); n += len(lamps)
+    return n

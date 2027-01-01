@@ -4620,6 +4620,14 @@ def _run_pipeline(opts, hooks):
         except Exception as e:
             hooks.log(f"Repeated objects pass skipped ({e}).", "warning")
 
+        try:                                       # the last pass on lamps: it repeats them in a second range
+            import distance_models
+            _n = distance_models.keep_floods(obj_dir)
+            if _n:
+                hooks.log(f"Distance models: {_n} outdoor lamp(s) keep shining beyond their near model.", "info")
+        except Exception as e:
+            hooks.log(f"Lamps of distance models skipped ({e}).", "warning")
+
         try:
             getattr(hooks, "stage", lambda n: None)("pow2")
             _pot = texture_budget.apply_pow2(out, log=hooks.log)
