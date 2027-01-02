@@ -45,6 +45,15 @@ class Fold(unittest.TestCase):
         out = repeat_draw.rewrite(t.splitlines()); self.assertIn("GLOBAL_no_blend 0.5", out); self.assertIn("GLOBAL_specular 0.50", out)
         self.assertFalse([l for l in out if l.startswith(("ATTR_no_blend", "ATTR_shiny"))]); self.assertEqual(ranges("\n".join(out)), ranges(t))
 
+    def test_glass_of_day_and_night(self):
+        """EFHK's vehicles: the panes of a lighter version have an ANIM_hide for day and one for night, in the range drawn for nothing too"""
+        n, f = f"Cart_{A}_g", f"Cart_FAR_1_{B}_g"; hide = lambda a, t: f"ANIM_begin\nANIM_hide {a} sim/graphics/scenery/sun_pitch_degrees\nTRIS {t}\nANIM_end\n"
+        two = lambda x, t: obj(x=x, lod=(0, 50)).split("ATTR_LOD")[0] + t
+        near = two(0, "ATTR_LOD 0 50\nATTR_blend\n" + hide("-90 -2", "0 3") + hide("-2 90", "3 3"))
+        far = two(100, "ATTR_LOD 0 50\n" + hide("-90 -2", "0 3") + hide("-2 90", "3 3") + "ATTR_LOD 50 200\nATTR_blend\n" + hide("-90 -2", "0 3") + hide("-2 90", "3 3"))
+        self.assertEqual(self.fold({n: near, f: far}), {f: n}); t = (self.d / f"objects/{n}.obj").read_text()
+        self.assertEqual(ranges(t), [(0, 50, [(0, 1), (3, 1)]), (50, 200, [(100, 1), (103, 1)])]); self.assertEqual(t.count("ANIM_hide"), 4)
+
     def test_what_stays_apart(self):
         n, f = f"Cart_{A}_m", f"Cart_FAR_1_{B}_m"
         self.assertEqual(self.fold({n: obj(), f: obj("other.png", lod=(50, 200))}), {})                                   # another picture

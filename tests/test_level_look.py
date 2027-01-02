@@ -44,16 +44,28 @@ class LevelLook(unittest.TestCase):
     def near(self, **k):
         return self.save("near", box("../textures/wall.png", cuts=20, uv=self.uv, **k))
 
-    def test_painted_walls_take_the_near_colours(self):
-        """EFHK's warehouses turned white 600 m away"""
-        self.near(); self.save("f0", box("../textures/a_flat.png", faces=(0, 1, 2), at=(5, 0, 0))); self.save("f1", box("../textures/b_flat.png", faces=(3, 4), at=(5, 0, 0)))
+    def painted(self):
+        self.save("f0", box("../textures/a_flat.png", faces=(0, 1, 2), at=(5, 0, 0))); self.save("f1", box("../textures/b_flat.png", faces=(3, 4), at=(5, 0, 0)))
         got = L.levels((str(self.o), {"near": 1e5}, [(300, "far", ["f0", "f1"], (-5, 0, 0))])); self.assertEqual(got, [(300, ["f0"])]); self.assertFalse((self.o / "f1.obj").exists())
-        ir = mesh_ir.load(mesh_ir.sidecar_path_for(self.o / "f0.obj")); im = np.asarray(Image.open(self.o / ir.texture)); self.assertEqual(len(ir.indices), 30)
-        self.assertEqual(im.shape[0] % 4 + im.shape[1] % 4, 0); np.testing.assert_allclose(ir.positions.min(0), (5, 0, 0), atol=1e-4)                # on its own origin still
+        ir = mesh_ir.load(mesh_ir.sidecar_path_for(self.o / "f0.obj")); im = np.asarray(Image.open(self.o / ir.texture).convert("RGB")); self.assertEqual(len(ir.indices), 30)
+        np.testing.assert_allclose(ir.positions.min(0), (5, 0, 0), atol=1e-4)                # on its own origin still
         for t in ir.indices.reshape(-1, 3):
-            u, v = ir.uvs[t[0]]; self.assertTrue((ir.uvs[t] == ir.uvs[t[0]]).all()); c = im[int((1 - v) * im.shape[0]), int(u * im.shape[1])]
-            a, b, e = ir.positions[t]; side = abs(np.cross(b - a, e - a)[0]) > 1; np.testing.assert_allclose(c, (30, 40, 120) if side else (160, 40, 30), atol=6)
-        self.assertIn("_colours.png", (self.o / "f0.obj").read_text())
+            a, b, e = ir.positions[t]; side = abs(np.cross(b - a, e - a)[0]) > 1
+            for u, v in ir.uvs[t]:
+                np.testing.assert_allclose(im[int((1 - v) * im.shape[0]), int(u * im.shape[1])], (30, 40, 120) if side else (160, 40, 30), atol=6)
+        return ir, im
+
+    def test_painted_walls_take_the_near_picture(self):
+        """EFHK's warehouses turned white 600 m away; its de-icing trucks came and went where an object of its own took over"""
+        near = box("../textures/wall.png", cuts=20, uv=self.uv); near.shiny, near.texture_normal = .7, "../textures/n.png"; self.save("near", near)
+        ir, _ = self.painted(); self.assertEqual((ir.texture, ir.texture_normal, ir.shiny), ("../textures/wall.png", "../textures/n.png", .7))
+        for t in ir.indices.reshape(-1, 3):                                                  # a normal map needs a direction
+            a, b, c = ir.uvs[t]; self.assertNotEqual((b - a)[0] * (c - a)[1] - (b - a)[1] * (c - a)[0], 0)
+
+    def test_or_its_colours_where_the_picture_cannot_carry_them(self):
+        im = np.asarray(Image.open(self.d / "textures/wall.png")).copy(); Image.fromarray(im).save(self.d / "textures/lit.png")         # all of it shines at night
+        near = box("../textures/wall.png", cuts=20, uv=self.uv); near.texture_lit = "../textures/lit.png"; self.save("near", near)
+        ir, im = self.painted(); self.assertIn("_colours.png", ir.texture); self.assertEqual(im.shape[0] % 4 + im.shape[1] % 4, 0)
 
     def test_a_lost_wall_waits_or_never_comes(self):
         """EFHK's terminals lost whole walls half a kilometre away"""

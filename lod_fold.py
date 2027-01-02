@@ -58,7 +58,10 @@ class Obj:
 
     def filler(self):
         """Is the first range only the triangle drawn for nothing?"""
-        return len(self.ranges) == 2 and [l.split()[0] for l in self.ranges[0][2]] == ["TRIS"] and self.ranges[0][2][0].split()[2] == "3"
+        if len(self.ranges) != 2:
+            return False
+        w = [l.split() for l in self.ranges[0][2]]; n = [int(l[2]) for l in w if l[0] == "TRIS"]           # twice where glass has a day and a night
+        return 0 < sum(n) <= 9 and all(l[0] in ("TRIS", "ANIM_begin", "ANIM_end", "ANIM_hide", "ANIM_show") for l in w)
 
     def text(self):
         out = self.head + [f"POINT_COUNTS {len(self.vt)} 0 0 {len(self.idx)}", ""] + self.vt

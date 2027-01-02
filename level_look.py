@@ -185,6 +185,74 @@ def repaint(near, irs, obj_dir, name, cache):
     return made, gone
 
 
+def host_of(irs, obj_dir, cache):
+    """The near model's part that may carry its painted versions: the largest solid one with a picture, or None"""
+    def size(ir):
+        p = part(ir, obj_dir, cache); return 0.0 if p is None else float(np.linalg.norm(_front(p.T), axis=1).sum())
+    able = [ir for ir in irs if ir.texture and ir.alpha_mode != "BLEND" and not ir.is_glass and not ir.draped and not ir.lights and not ir.tilted
+            and not ir.decal and max(picture(Path(obj_dir) / ir.texture, cache).shape[:2]) > 4]
+    return max(able, key=size, default=None)
+
+
+def _plain_cells(host, obj_dir, cache):
+    """cells of the host's picture (as picture() reduces it) that are one solid, unlit colour: (h, w) of bool"""
+    from PIL import Image
+    im = picture(Path(obj_dir) / host.texture, cache); h, w = im.shape[:2]
+    with Image.open(Path(obj_dir) / host.texture) as f:
+        full = np.asarray(f.convert("RGBA"), np.float32) / 255
+    k = max(1, max(full.shape[:2]) // 512); H, W = full.shape[0] // k, full.shape[1] // k; c = full[:H * k, :W * k].reshape(H, k, W, k, 4)
+    ok = np.zeros((h, w), bool); ok[:H, :W] = (np.ptp(c[..., :3], axis=(1, 3)).max(2) < .12) & (c[..., 3].min((1, 3)) > .9)
+    if host.texture_lit:
+        lit = picture(Path(obj_dir) / host.texture_lit, cache)[..., :3].max(2); y, x = np.indices((h, w))
+        ok &= lit[y * lit.shape[0] // h, x * lit.shape[1] // w] < .05
+    return ok
+
+
+def borrow(host, near, irs, obj_dir, cache):
+    """The painted ones of a lighter version's {stem: MeshIR} become one object with the near model's own picture and material, each
+    triangle on a spot of it that has its colour. lod_fold then makes it a range of that part. As an object of its own, EFHK's
+    de-icing trucks vanished and came back on the approach to runway 15 where it took over (owner 2027-01-01): X-Plane draws repeated
+    objects in groups, and nothing makes two objects change at the same moment. Returns as repaint, ([], []) where the colours are missing"""
+    import dataclasses
+    from scipy.spatial import cKDTree
+    obj_dir = Path(obj_dir); stems = [s for s, ir in irs.items() if is_painted(ir, obj_dir, cache)]
+    if host is None or not stems:
+        return [], []
+    V = []
+    for s in stems:
+        p = part(irs[s], obj_dir, cache)
+        if p is None:
+            return [], []
+        V.append(p.T)
+        if irs[s].double_sided and not host.double_sided:
+            back = p.T[:, ::-1].copy(); back[:, :, 3:6] *= -1; V.append(back)
+    V = np.concatenate(V); rgb = colours_from(near, V); own = part(host, obj_dir, cache)
+    if rgb is None or own is None:
+        return [], []
+    h, w = own.picture.shape[:2]; ok = _plain_cells(host, obj_dir, cache); a = np.linalg.norm(_front(own.T), axis=1); area = np.linalg.norm(_front(V), axis=1)
+    i, b = _spread(np.clip(np.ceil(a / max(a.sum(), 1e-9) * 120_000), 1, 400).astype(int), 5); q = np.einsum("ij,ijk->ik", b, own.T[i])
+    y, x = ((1 - q[:, 7] % 1) * h).astype(int) % h, (q[:, 6] % 1 * w).astype(int) % w; use = ok[y, x]
+    if not use.any() or not area.sum() > 0:
+        return [], []
+    q, y, x = q[use], y[use], x[use]; n = _front(own.T)[i[use]]; n /= np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]; C = own.picture[y, x, :3]
+    k = float(np.clip(np.ptp(q[:, :3], 0).max() * .015, 1.0, 4.0)); m = _front(V) / np.maximum(area, 1e-12)[:, None]; many = min(64, len(q))
+    _, j = cKDTree(np.c_[q[:, :3], n * k]).query(np.c_[V[:, :, :3].mean(1), m * k], k=many); j = j.reshape(len(V), many)
+    off = np.abs(C[j] - rgb[:, None]).max(2); best = j[np.arange(len(V)), off.argmin(1)]; off = off.min(1)     # a spot nearby: the same material too
+    far = off > .05
+    if far.any():
+        g = cKDTree(C).query(rgb[far], p=np.inf); best[far] = g[1]; off[far] = g[0]
+    if (off * area).sum() / area.sum() > .05:
+        return [], []
+    # a small triangle on the spot, not a point: a normal map needs a direction
+    V[:, :, 6] = (x[best, None] + .5 + np.array([-.2, .2, 0])) / w; V[:, :, 7] = 1 - (y[best, None] + .5 + np.array([.2, .2, -.2])) / h
+    rows, back = np.unique(V.reshape(-1, 8).round(5), axis=0, return_inverse=True); keep = irs[stems[0]]
+    irs[stems[0]] = dataclasses.replace(host, name=keep.name, positions=rows[:, :3], normals=rows[:, 3:6], uvs=rows[:, 6:],
+                                        indices=back.reshape(-1).astype(np.int64), lod_far=keep.lod_far, lod_near=keep.lod_near)
+    for s in stems[1:]:
+        (obj_dir / f"{s}.obj").unlink(missing_ok=True); mesh_ir.sidecar_path_for(obj_dir / f"{s}.obj").unlink(missing_ok=True); irs.pop(s)
+    return stems[:1], stems[1:]
+
+
 def _chain(close, versions, parts_of):
     """[metres or None] per version (metres, triangles): each takes over from the last that did"""
     now, had, last, out = close, None, 0.0, []
@@ -211,7 +279,8 @@ def levels(job):
     """One model. job: (obj_dir, {near stem: metres it is drawn to}, [(metres, name, [part stems], shift onto the near model's origin)]
     nearest first). Repaints the versions; returns [(metres or None, [part stems])] in the same order, at most MOST with metres."""
     obj_dir, near, versions = job; obj_dir = Path(obj_dir); cache = {}; load = lambda s: mesh_ir.load(mesh_ir.sidecar_path_for(obj_dir / f"{s}.obj"))
-    close = [q for s, until in near.items() if (q := part(load(s), obj_dir, cache, until=until))]; sets = [{s: load(s) for s in v[2]} for v in versions]; ready = {}
+    own = {s: load(s) for s in near}; host = host_of(own.values(), obj_dir, cache)
+    close = [q for s, until in near.items() if (q := part(own[s], obj_dir, cache, until=until))]; sets = [{s: load(s) for s in v[2]} for v in versions]; ready = {}
     size = [(v[0], sum(len(ir.indices) // 3 for ir in irs.values())) for v, irs in zip(versions, sets)]
 
     def parts_of(k):
@@ -219,7 +288,7 @@ def levels(job):
             _, name, _, shift = versions[k]; irs = sets[k]; shift = np.asarray(shift, float)
             for ir in irs.values():
                 ir.positions = np.asarray(ir.positions, float) + shift
-            made, _ = repaint(close, irs, obj_dir, name, cache); ready[k] = [q for ir in irs.values() if (q := part(ir, obj_dir, cache))]
+            made, _ = borrow(host, close, irs, obj_dir, cache); made = made or repaint(close, irs, obj_dir, name, cache)[0]; ready[k] = [q for ir in irs.values() if (q := part(ir, obj_dir, cache))]
             for s in made:                                 # back on its own origin: attach moves it
                 ir = irs[s]; ir.positions = np.asarray(ir.positions, float) - shift; mesh_ir.write_obj8(ir, obj_dir / f"{s}.obj"); mesh_ir.save(ir, mesh_ir.sidecar_path_for(obj_dir / f"{s}.obj"))
         return ready[k]

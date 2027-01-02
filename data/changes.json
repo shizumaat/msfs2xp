@@ -248,6 +248,11 @@
    "seq": 37,
    "feature": "far_models",
    "text": "Vehicles, stand equipment and small buildings stay visible two and a half times farther away."
+  },
+  {
+   "seq": 38,
+   "feature": "far_models",
+   "text": "Vehicles no longer disappear for a moment where a lighter version takes over: near and far are one object."
   }
  ],
  "builds": {
