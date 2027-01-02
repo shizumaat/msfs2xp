@@ -253,6 +253,11 @@
    "seq": 38,
    "feature": "far_models",
    "text": "Vehicles no longer disappear for a moment where a lighter version takes over: near and far are one object."
+  },
+  {
+   "seq": 39,
+   "feature": "far_models",
+   "text": "Vehicles and carts change to their simpler versions without a visible blink, and far windows stay as dark as near ones."
   }
  ],
  "builds": {

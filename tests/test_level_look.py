@@ -67,6 +67,27 @@ class LevelLook(unittest.TestCase):
         near = box("../textures/wall.png", cuts=20, uv=self.uv); near.texture_lit = "../textures/lit.png"; self.save("near", near)
         ir, im = self.painted(); self.assertIn("_colours.png", ir.texture); self.assertEqual(im.shape[0] % 4 + im.shape[1] % 4, 0)
 
+    def test_two_parts_share_what_neither_picture_has(self):
+        """EFHK's carts: red walls on one picture, blue ones on another"""
+        for n, c in (("red", (160, 40, 30)), ("blue", (30, 40, 120))):
+            Image.new("RGB", (64, 64), c).save(self.d / f"textures/{n}.png")
+        self.save("n0", box("../textures/red.png", cuts=20, faces=(0, 1, 4))); self.save("n1", box("../textures/blue.png", cuts=20, faces=(2, 3)))
+        self.save("f0", box("../textures/a_flat.png")); got = L.levels((str(self.o), {"n0": 1e5, "n1": 1e5}, [(300, "far", ["f0"], (0, 0, 0))]))[0]
+        irs = [mesh_ir.load(mesh_ir.sidecar_path_for(self.o / f"{s}.obj")) for s in got[1]]; self.assertEqual(got[0], 300)
+        self.assertEqual({i.texture: len(i.indices) for i in irs}, {"../textures/red.png": 18, "../textures/blue.png": 12}); self.assertTrue(all((self.o / f"{s}.obj").exists() for s in got[1]))
+
+    def test_windows_are_as_dark_as_in_the_finished_pack(self):
+        """EFHK's buses got light grey windows half a kilometre away: clear glass is light in the package"""
+        from xp_rules import DAY_RGBA
+        Image.new("RGBA", (2, 2), (163, 163, 163, 76)).save(self.d / "textures/pane.png"); Image.new("RGB", (8, 8), (10, 10, 10)).save(self.d / "textures/dark.png"); c = {}
+        g = box("../textures/pane.png", faces=(0,), at=(0, 0, -.1)); g.is_glass = True; near = [L.part(g, self.o, c), L.part(box("../textures/dark.png"), self.o, c)]
+        rgb = L.colours_seen(near, L.part(box("../textures/a_flat.png", faces=(0,)), self.o, c).T, False) * 255
+        self.assertTrue((rgb > 10).all() and (rgb < DAY_RGBA[0]).all(), rgb)
+
+    def test_little_may_change_on_a_small_thing(self):
+        """150 pixels were over half of a de-icing truck 680 m away"""
+        self.assertEqual([round(L.may_change(n)) for n in (50, 300, 2000, 100_000)], [20, 45, 150, 500])
+
     def test_a_lost_wall_waits_or_never_comes(self):
         """EFHK's terminals lost whole walls half a kilometre away"""
         self.near(); self.save("same", box("../textures/wall.png", uv=self.uv)); self.save("open", box("../textures/wall.png", uv=self.uv, faces=(0, 2, 3)))
